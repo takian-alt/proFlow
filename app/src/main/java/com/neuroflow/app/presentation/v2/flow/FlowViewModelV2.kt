@@ -1167,10 +1167,17 @@ class FlowViewModelV2 @Inject constructor(
 
     fun toggleBlueprintTask(taskId: String, isIncluded: Boolean) {
         val current = _blueprintIncludedTaskIds.value.toMutableSet()
+        val blueprint = _dailyBlueprint.value
+        val baseId = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(taskId)
+        val groupIds = blueprint?.items
+            ?.map { it.task.id }
+            ?.filter { com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(it) == baseId }
+            ?.ifEmpty { listOf(taskId) }
+            ?: listOf(taskId)
         if (isIncluded) {
-            current.add(taskId)
+            current.addAll(groupIds)
         } else {
-            current.remove(taskId)
+            current.removeAll(groupIds.toSet())
         }
         _blueprintIncludedTaskIds.value = current
     }

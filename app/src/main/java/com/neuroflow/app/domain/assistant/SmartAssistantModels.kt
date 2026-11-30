@@ -18,17 +18,23 @@ enum class CheckInLogType(
     val skipLabel: String,
     val supportsIntensity: Boolean = false,
     val supportsStimulantSubtype: Boolean = false,
-    val supportsDuration: Boolean = false
+    val supportsDuration: Boolean = false,
+    val windowDurationMinutes: Int = 210,
+    val quickActionLabel: String = "Just logged",
+    val impactHint: String = "Keeps your live energy curve accurate"
 ) {
     SLEEP_RECAP(
         displayName = "Sleep",
         emoji = "🌙",
         defaultMinuteOfDay = 8 * 60 + 30,
-        promptQuestion = "Ready to log last night's sleep?",
+        promptQuestion = "Confirm last night's sleep?",
         pastTimeQuestion = "When did you go to sleep & wake up?",
         primaryYesLabel = "Log sleep",
-        secondaryLaterLabel = "Remind later",
-        skipLabel = "Skip today"
+        secondaryLaterLabel = "Later · 25m",
+        skipLabel = "Skip today",
+        windowDurationMinutes = 360,
+        quickActionLabel = "Confirm sleep",
+        impactHint = "Sets today's baseline energy & dip curve"
     ),
     BREAKFAST(
         displayName = "Breakfast",
@@ -36,10 +42,13 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 9 * 60 + 30,
         promptQuestion = "Have you had breakfast yet?",
         pastTimeQuestion = "What time did you eat breakfast?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Not yet",
+        primaryYesLabel = "Just ate",
+        secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "Skipping breakfast",
-        supportsIntensity = true
+        supportsIntensity = true,
+        windowDurationMinutes = 210,
+        quickActionLabel = "Just had breakfast",
+        impactHint = "Anchors morning fuel & focus stamina"
     ),
     CAFFEINE(
         displayName = "Caffeine",
@@ -47,10 +56,13 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 10 * 60 + 30,
         promptQuestion = "Had coffee, tea, or a focus aid?",
         pastTimeQuestion = "What did you have and when?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Not yet",
+        primaryYesLabel = "Had coffee",
+        secondaryLaterLabel = "Not yet · 30m",
         skipLabel = "No caffeine today",
-        supportsStimulantSubtype = true
+        supportsStimulantSubtype = true,
+        windowDurationMinutes = 210,
+        quickActionLabel = "Log Coffee now",
+        impactHint = "Tracks alertness peak & crash shield"
     ),
     LUNCH(
         displayName = "Lunch",
@@ -58,21 +70,27 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 13 * 60 + 30,
         promptQuestion = "Have you had lunch yet?",
         pastTimeQuestion = "What time did you eat lunch?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Not yet",
+        primaryYesLabel = "Just ate lunch",
+        secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "Skipping lunch",
-        supportsIntensity = true
+        supportsIntensity = true,
+        windowDurationMinutes = 210,
+        quickActionLabel = "Just had lunch",
+        impactHint = "Predicts post-meal dip & afternoon rebound"
     ),
     NAP(
         displayName = "Nap",
         emoji = "😴",
         defaultMinuteOfDay = 15 * 60,
-        promptQuestion = "Did you take a nap or short rest?",
+        promptQuestion = "Did you take a quick nap?",
         pastTimeQuestion = "When did you nap and for how long?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Planning one",
+        primaryYesLabel = "Log 20m nap",
+        secondaryLaterLabel = "Later · 25m",
         skipLabel = "No nap today",
-        supportsDuration = true
+        supportsDuration = true,
+        windowDurationMinutes = 180,
+        quickActionLabel = "Log 20m nap",
+        impactHint = "Clears sleep pressure on your energy curve"
     ),
     SNACKS(
         displayName = "Snack",
@@ -80,22 +98,28 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 16 * 60 + 30,
         promptQuestion = "Had an afternoon snack?",
         pastTimeQuestion = "What time did you have a snack?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Not yet",
+        primaryYesLabel = "Had a snack",
+        secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "No snacks today",
-        supportsIntensity = true
+        supportsIntensity = true,
+        windowDurationMinutes = 180,
+        quickActionLabel = "Just had a snack",
+        impactHint = "Steadies afternoon focus & blood sugar"
     ),
     WORKOUT(
         displayName = "Workout",
         emoji = "🏃",
         defaultMinuteOfDay = 18 * 60 + 30,
-        promptQuestion = "Did you get a workout or walk in?",
+        promptQuestion = "Got a workout or walk in?",
         pastTimeQuestion = "When did you work out?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Later today",
+        primaryYesLabel = "Log 30m workout",
+        secondaryLaterLabel = "Later · 30m",
         skipLabel = "Rest day",
         supportsIntensity = true,
-        supportsDuration = true
+        supportsDuration = true,
+        windowDurationMinutes = 240,
+        quickActionLabel = "Log 30m workout",
+        impactHint = "Captures post-workout focus & recovery lift"
     ),
     DINNER(
         displayName = "Dinner",
@@ -103,17 +127,21 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 20 * 60 + 30,
         promptQuestion = "Have you had dinner yet?",
         pastTimeQuestion = "What time did you eat dinner?",
-        primaryYesLabel = "Yes, log it",
-        secondaryLaterLabel = "Not yet",
+        primaryYesLabel = "Just ate dinner",
+        secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "Skipping dinner",
-        supportsIntensity = true
+        supportsIntensity = true,
+        windowDurationMinutes = 210,
+        quickActionLabel = "Just had dinner",
+        impactHint = "Calibrates evening wind-down & sleep"
     )
 }
 
 data class CheckInConfigEntry(
     val type: CheckInLogType,
     val enabled: Boolean = true,
-    val defaultMinuteOfDay: Int = type.defaultMinuteOfDay
+    val defaultMinuteOfDay: Int = type.defaultMinuteOfDay,
+    val isUserCustomized: Boolean = false
 )
 
 enum class CheckInDailyStatus {
@@ -128,8 +156,21 @@ data class CheckInDailyRecord(
     val status: CheckInDailyStatus = CheckInDailyStatus.PENDING,
     val loggedAtMillis: Long? = null,
     val snoozedUntilMillis: Long? = null,
-    val detailLabel: String = ""
+    val detailLabel: String = "",
+    val retryCount: Int = 0
 )
+
+data class DueCheckInProposal(
+    val config: CheckInConfigEntry,
+    val effectiveStartMinute: Int,
+    val effectiveEndMinute: Int,
+    val contextBadge: String,
+    val reasonSubtitle: String,
+    val isFollowUp: Boolean = false,
+    val suggestedSnoozeMinutes: Int = 25
+) {
+    val type: CheckInLogType get() = config.type
+}
 
 data class DailyLogbookEntry(
     val type: CheckInLogType,
@@ -290,10 +331,17 @@ object SmartAssistantCodecs {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val type = runCatching { CheckInLogType.valueOf(obj.optString("type")) }.getOrNull() ?: continue
+                val configuredMinute = obj.optInt("defaultMinuteOfDay", type.defaultMinuteOfDay).coerceIn(0, 1439)
+                val isCustomized = if (obj.has("isUserCustomized")) {
+                    obj.optBoolean("isUserCustomized", false)
+                } else {
+                    configuredMinute != type.defaultMinuteOfDay
+                }
                 defaults[type] = CheckInConfigEntry(
                     type = type,
                     enabled = obj.optBoolean("enabled", true),
-                    defaultMinuteOfDay = obj.optInt("defaultMinuteOfDay", type.defaultMinuteOfDay).coerceIn(0, 1439)
+                    defaultMinuteOfDay = configuredMinute,
+                    isUserCustomized = isCustomized
                 )
             }
             CheckInLogType.entries.map { defaults[it]!! }
@@ -310,6 +358,7 @@ object SmartAssistantCodecs {
                     put("type", entry.type.name)
                     put("enabled", entry.enabled)
                     put("defaultMinuteOfDay", entry.defaultMinuteOfDay.coerceIn(0, 1439))
+                    if (entry.isUserCustomized) put("isUserCustomized", true)
                 }
             )
         }
@@ -335,7 +384,8 @@ object SmartAssistantCodecs {
                     status = status,
                     loggedAtMillis = loggedAt,
                     snoozedUntilMillis = snoozedUntil,
-                    detailLabel = obj.optString("detailLabel", "")
+                    detailLabel = obj.optString("detailLabel", ""),
+                    retryCount = obj.optInt("retryCount", 0).coerceAtLeast(0)
                 )
             }
             map
@@ -354,6 +404,7 @@ object SmartAssistantCodecs {
                     if (rec.loggedAtMillis != null) put("loggedAtMillis", rec.loggedAtMillis)
                     if (rec.snoozedUntilMillis != null) put("snoozedUntilMillis", rec.snoozedUntilMillis)
                     if (rec.detailLabel.isNotBlank()) put("detailLabel", rec.detailLabel)
+                    if (rec.retryCount > 0) put("retryCount", rec.retryCount)
                 }
             )
         }

@@ -240,9 +240,17 @@ class SchedulePreparationOrchestrator @Inject constructor(
     ): ReconciliationResult {
         if (tasks.isEmpty()) return ReconciliationResult(emptyList(), emptyList())
 
-        val dayStart = startOfLocalDay(dayDateMillis)
-        val wakeTimeMillis = dayStart + wakeHour.coerceIn(0, 23) * 3600_000L
-        val bedTimeMillis = dayStart + bedHour.coerceIn(wakeHour + 1, 24) * 3600_000L
+        val zoneId = ZoneId.systemDefault()
+        val localDate = Instant.ofEpochMilli(dayDateMillis).atZone(zoneId).toLocalDate()
+        val dayStart = localDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val safeWakeHour = wakeHour.coerceIn(0, 23)
+        val safeBedHour = bedHour.coerceIn(0, 24)
+        val wakeTimeMillis = localDate.atTime(safeWakeHour, 0).atZone(zoneId).toInstant().toEpochMilli()
+        val bedTimeMillis = when {
+            safeBedHour == 24 -> localDate.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            safeBedHour <= safeWakeHour -> localDate.plusDays(1).atTime(safeBedHour, 0).atZone(zoneId).toInstant().toEpochMilli()
+            else -> localDate.atTime(safeBedHour, 0).atZone(zoneId).toInstant().toEpochMilli()
+        }
 
         // Gather all external busy windows (from busyWindows and deltas)
         val externalBusyWindows = mutableListOf<TimeSlotWindow>()

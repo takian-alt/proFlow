@@ -1,0 +1,263 @@
+package com.neuroflow.app.domain.assistant
+
+import com.neuroflow.app.data.local.PhysiologicalEventType
+import com.neuroflow.app.data.local.UserPreferences
+import com.neuroflow.app.domain.service.ChronotypeProfile
+import com.neuroflow.app.domain.service.StimulantType
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+
+class SmartCheckInCoordinatorEnhancementTest {
+
+    private val zone: ZoneId = ZoneId.of("UTC")
+    private val testDate: LocalDate = LocalDate.of(2026, 11, 21)
+
+    private fun epochAt(hour: Int, minute: Int = 0): Long =
+        testDate.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+    private fun singleTypeConfig(
+        type: CheckInLogType,
+        minuteOfDay: Int = type.defaultMinuteOfDay,
+        isUserCustomized: Boolean = false
+    ): String = SmartAssistantCodecs.encodeCheckInConfigs(
+        CheckInLogType.entries.map {
+            CheckInConfigEntry(
+                type = it,
+                enabled = it == type,
+                defaultMinuteOfDay = if (it == type) minuteOfDay else it.defaultMinuteOfDay,
+                isUserCustomized = if (it == type) isUserCustomized else false
+            )
+        }
+    )
+
+    @Test
+    fun `stale morning prompts expire cleanly and never resurface at night`() {
+        // Only SLEEP_RECAP and BREAKFAST enabled; user opens app at 20:45
+        val configsJson = SmartAssistantCodecs.encodeCheckInConfigs(
+            CheckInLogType.entries.map {
+                CheckInConfigEntry(
+                    type = it,
+                    enabled = it == CheckInLogType.SLEEP_RECAP || it == CheckInLogType.BREAKFAST
+                )
+            }
+        )
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = configsJson,
+            wakeUpHour = 7,
+            sleepHour = 23
+        )
+
+        val dueAtNight = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = epochAt(20, 45),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull("Expired Sleep and Breakfast prompts must not fire at 8:45 PM", dueAtNight)
+    }
+
+    @Test
+    fun `windows adapt to wake time, bedtime, and chronotype unless explicitly user-customized`() {
+        val lunchCfg = CheckInConfigEntry(type = CheckInLogType.LUNCH, enabled = true, isUserCustomized = false)
+
+        val earlyBirdPrefs = UserPreferences(
+            wakeUpHour = 5,
+            sleepHour = 21,
+            manualChronotype = ChronotypeProfile.DEFINITE_MORNING.name
+        )
+        val nightOwlPrefs = UserPreferences(
+            wakeUpHour = 10,
+            sleepHour = 2,
+            manualChronotype = ChronotypeProfile.DEFINITE_EVENING.name
+        )
+
+        val (earlyStart, _) = ProactiveCheckInCoordinator.resolveEffectiveWindow(lunchCfg, earlyBirdPrefs)
+        val (owlStart, _) = ProactiveCheckInCoordinator.resolveEffectiveWindow(lunchCfg, nightOwlPrefs)
+
+        assertTrue(
+            "Early riser lunch ($earlyStart) must open significantly earlier than night owl lunch ($owlStart)",
+            earlyStart + 240 < owlStart
+        )
+
+        // Explicitly customized time must override adaptive calculation
+        val customLunchCfg = CheckInConfigEntry(
+            type = CheckInLogType.LUNCH,
+            enabled = true,
+            defaultMinuteOfDay = 12 * 60 + 15,
+            isUserCustomized = true
+        )
+        val (customStart, _) = ProactiveCheckInCoordinator.resolveEffectiveWindow(customLunchCfg, nightOwlPrefs)
+        assertEquals(12 * 60 + 15, customStart)
+    }
+
+    @Test
+    fun `late caffeine prompt is hidden past safe circadian cutoff and when daily intake already high`() {
+        // User sleeps at 21:00 -> safe caffeine cutoff is ~13:26
+        val prefsLate = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = singleTypeConfig(
+                type = CheckInLogType.CAFFEINE,
+                minuteOfDay = 15 * 60, // customized to 3 PM (past safe cutoff for 9 PM bedtime)
+                isUserCustomized = true
+            ),
+            wakeUpHour = 6,
+            sleepHour = 21
+        )
+
+        val lateCaffeine = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefsLate,
+            nowMillis = epochAt(15, 10),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull("Caffeine prompt past safe cutoff must be hidden", lateCaffeine)
+
+        // Snoozed caffeine must also hide if user already consumed >= 250mg today
+        val epochDay = testDate.toEpochDay()
+        val snoozedState = SmartAssistantCodecs.encodeDailyCheckInState(
+            epochDay = epochDay,
+            records = mapOf(
+                CheckInLogType.CAFFEINE to CheckInDailyRecord(
+                    type = CheckInLogType.CAFFEINE,
+                    status = CheckInDailyStatus.SNOOZED,
+                    snoozedUntilMillis = epochAt(11, 0)
+                )
+            )
+        )
+        val heavyCaffeineJson = JSONArray().put(
+            JSONObject().apply {
+                put("type", StimulantType.CAFFEINE.name)
+                put("timestampMillis", epochAt(8, 30))
+                put("doseMg", 260.0)
+            }
+        ).toString()
+        val prefsHighIntake = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = singleTypeConfig(CheckInLogType.CAFFEINE),
+            dailyCheckInStateJson = snoozedState,
+            stimulantLogsJson = heavyCaffeineJson,
+            wakeUpHour = 7,
+            sleepHour = 23
+        )
+        val highIntakePrompt = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefsHighIntake,
+            nowMillis = epochAt(11, 5),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull("Caffeine prompt must hide when daily caffeine already logged", highIntakePrompt)
+    }
+
+    @Test
+    fun `unneeded nap prompt is hidden when energy is high and sleep pressure is low, or within 6h of bedtime`() {
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = singleTypeConfig(CheckInLogType.NAP),
+            wakeUpHour = 7,
+            sleepHour = 23 // 6h cutoff is 17:00
+        )
+
+        // At 15:15 with high energy & low sleep pressure -> hidden
+        val energizedNap = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = epochAt(15, 15),
+            isFocusSessionActive = false,
+            zoneId = zone,
+            usableEnergy = 78,
+            sleepPressureS = 0.30
+        )
+        assertNull("Nap prompt must hide when energy is high and sleep pressure is low", energizedNap)
+
+        // At 15:15 with afternoon dip & higher sleep pressure -> shown!
+        val tiredNap = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = epochAt(15, 15),
+            isFocusSessionActive = false,
+            zoneId = zone,
+            usableEnergy = 46,
+            sleepPressureS = 0.62
+        )
+        assertNotNull("Nap prompt should appear during afternoon dip with elevated sleep pressure", tiredNap)
+        assertEquals(CheckInLogType.NAP, tiredNap?.type)
+
+        // At 17:15 (< 6h before 23:00 bedtime) -> hidden even if tired
+        val tooCloseToBedNap = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = epochAt(17, 15),
+            isFocusSessionActive = false,
+            zoneId = zone,
+            usableEnergy = 40,
+            sleepPressureS = 0.70
+        )
+        assertNull("Nap prompt must never appear within 6h of bedtime", tooCloseToBedNap)
+    }
+
+    @Test
+    fun `snack prompt hides when a meal was logged within the last 120 minutes`() {
+        val recentMealJson = JSONArray().put(
+            JSONObject().apply {
+                put("type", PhysiologicalEventType.MEAL.name)
+                put("timestampMillis", epochAt(15, 30)) // 50 mins before 16:20
+                put("durationMinutes", 30)
+                put("intensity", 1.0)
+            }
+        ).toString()
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = singleTypeConfig(CheckInLogType.SNACKS),
+            quickPhysiologicalLogsJson = recentMealJson,
+            wakeUpHour = 7,
+            sleepHour = 23
+        )
+
+        val snackRightAfterMeal = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = epochAt(16, 20),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull("Snack prompt should not fire right after a recent meal", snackRightAfterMeal)
+    }
+
+    @Test
+    fun `global cross-popup cooldown blocks fresh check-ins for 20m after any popup dismissal`() {
+        val nowLunch = epochAt(13, 40)
+        val prefsAfterWellnessDismiss = UserPreferences(
+            checkInsMasterEnabled = true,
+            lastWellnessNudgeDismissedAtMillis = nowLunch - 10 * 60_000L // 10m ago
+        )
+
+        assertTrue(ProactiveCheckInCoordinator.isInGlobalPopupCooldown(prefsAfterWellnessDismiss, nowLunch))
+        val suppressed = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefsAfterWellnessDismiss,
+            nowMillis = nowLunch,
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull("Fresh check-in must pause during 20m global cooldown after another popup", suppressed)
+
+        // 21 minutes later -> cooldown cleared and Lunch proposal fires cleanly
+        val afterCooldown = nowLunch + 11 * 60_000L
+        assertFalse(ProactiveCheckInCoordinator.isInGlobalPopupCooldown(prefsAfterWellnessDismiss, afterCooldown))
+        val due = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefsAfterWellnessDismiss,
+            nowMillis = afterCooldown,
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNotNull(due)
+        assertEquals(CheckInLogType.LUNCH, due?.type)
+        assertTrue(due!!.contextBadge.isNotBlank())
+        assertTrue(due.reasonSubtitle.isNotBlank())
+    }
+}

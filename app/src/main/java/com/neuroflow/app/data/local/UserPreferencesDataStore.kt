@@ -1407,7 +1407,8 @@ class UserPreferencesDataStore @Inject constructor(
             prefs.copy(
                 dailyCheckInStateJson = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
                     .encodeDailyCheckInState(epochDay, current),
-                lastCheckInPromptAtMillis = promptHandledAtMillis
+                lastCheckInPromptAtMillis = promptHandledAtMillis,
+                lastWellnessNudgeDismissedAtMillis = maxOf(prefs.lastWellnessNudgeDismissedAtMillis, promptHandledAtMillis)
             )
         }
     }
@@ -1439,6 +1440,7 @@ class UserPreferencesDataStore @Inject constructor(
                 todayHydrationCount = nextCount,
                 todayHydrationEpochDay = epochDay,
                 lastHydrationLoggedAtMillis = nowMillis,
+                lastCheckInPromptAtMillis = maxOf(prefs.lastCheckInPromptAtMillis, nowMillis),
                 lastWellnessNudgeDismissedAtMillis = nowMillis,
                 lastEnergyBoosterNudgeAtMillis = nowMillis,
                 quickPhysiologicalLogsJson = jsonArr.toString()
@@ -1453,6 +1455,7 @@ class UserPreferencesDataStore @Inject constructor(
         val safeMinutes = snoozeMinutes.coerceIn(15, 240)
         updatePreferences { prefs ->
             prefs.copy(
+                lastCheckInPromptAtMillis = maxOf(prefs.lastCheckInPromptAtMillis, nowMillis),
                 lastEnergyBoosterNudgeAtMillis = nowMillis,
                 snoozedEnergyBoosterUntilMillis = nowMillis + safeMinutes * 60_000L,
                 lastWellnessNudgeDismissedAtMillis = nowMillis
@@ -1463,6 +1466,7 @@ class UserPreferencesDataStore @Inject constructor(
     suspend fun dismissWellnessNudge(nowMillis: Long = System.currentTimeMillis()) {
         updatePreferences { prefs ->
             prefs.copy(
+                lastCheckInPromptAtMillis = maxOf(prefs.lastCheckInPromptAtMillis, nowMillis),
                 lastWellnessNudgeDismissedAtMillis = nowMillis,
                 lastEnergyBoosterNudgeAtMillis = nowMillis
             )
@@ -1498,6 +1502,7 @@ class UserPreferencesDataStore @Inject constructor(
                 .encodeRestBreakLogs(listOf(newLog) + existing)
             prefs.copy(
                 restBreakLogsJson = encoded,
+                lastCheckInPromptAtMillis = maxOf(prefs.lastCheckInPromptAtMillis, completedAtMillis),
                 lastRestCheckInPromptAtMillis = completedAtMillis,
                 nextRestCheckInAllowedAtMillis = 0L,
                 lastWellnessNudgeDismissedAtMillis = completedAtMillis
@@ -1512,8 +1517,10 @@ class UserPreferencesDataStore @Inject constructor(
         val safeFollowUp = followUpMinutes.coerceIn(15, 45)
         updatePreferences { prefs ->
             prefs.copy(
+                lastCheckInPromptAtMillis = maxOf(prefs.lastCheckInPromptAtMillis, nowMillis),
                 lastRestCheckInPromptAtMillis = nowMillis,
-                nextRestCheckInAllowedAtMillis = nowMillis + safeFollowUp * 60_000L
+                nextRestCheckInAllowedAtMillis = nowMillis + safeFollowUp * 60_000L,
+                lastWellnessNudgeDismissedAtMillis = maxOf(prefs.lastWellnessNudgeDismissedAtMillis, nowMillis)
             )
         }
     }

@@ -322,7 +322,7 @@ fun SmartAssistantCheckInSettingsSection(
                     onClick = {
                         val newMin = (timePickerState.hour * 60 + timePickerState.minute).coerceIn(0, 1439)
                         val updated = configs.map {
-                            if (it.type == target.type) it.copy(defaultMinuteOfDay = newMin) else it
+                            if (it.type == target.type) it.copy(defaultMinuteOfDay = newMin, isUserCustomized = true) else it
                         }
                         onUpdatePreferences {
                             it.copy(checkInConfigJson = SmartAssistantCodecs.encodeCheckInConfigs(updated))

@@ -321,7 +321,9 @@ class DailyBlueprintOrchestrator(
         val hasUrgentTomorrowMorningTask = isToday && schedulableTasks.any { t ->
             t.deadlineMillis != null && t.deadlineMillis in dayNowMillis..tomorrowWorkStartMillis
         }
-        val effectiveWorkDayEnd = if (isOvertimeToday || hasUrgentTomorrowMorningTask) {
+        val effectiveWorkDayEnd = if (prefs.workDayEnd == 0) {
+            0
+        } else if (isOvertimeToday || hasUrgentTomorrowMorningTask) {
             maxOf(prefs.workDayEnd, prefs.sleepHour.coerceIn(21, 23))
         } else {
             prefs.workDayEnd
@@ -332,7 +334,7 @@ class DailyBlueprintOrchestrator(
             remainingCapacity
         }
 
-        val outcome = if (schedulableTasks.isNotEmpty() && effectiveRemainingCapacity > 0) {
+        val outcome = if (schedulableTasks.isNotEmpty() && (effectiveRemainingCapacity > 0 || schedulableTasks.any { it.isLocked || it.energyDemand == com.neuroflow.app.domain.service.EnergyDemand.LOW })) {
             schedulerService.scheduleDayWithOutcome(
                 tasks = schedulableTasks,
                 dayDate = targetDate,
@@ -556,12 +558,17 @@ class DailyBlueprintOrchestrator(
                 .thenBy { it.earliestStartMillis }
         )
 
+        var accumulatedCognitiveMinutes = 0
         for (group in placementGroups) {
-            if (!group.sourceTask.isScheduleLocked && accumulatedMinutes + group.groupDuration > remainingCapacity) {
+            val isGroupCognitive = isCognitiveDemand(group.sourceTask)
+            if (!group.sourceTask.isScheduleLocked && isGroupCognitive && accumulatedCognitiveMinutes + group.groupDuration > effectiveRemainingCapacity) {
                 if (overflowTaskList.none { it.id == group.sourceTask.id }) {
                     overflowTaskList.add(group.sourceTask)
                 }
             } else {
+                if (!group.sourceTask.isScheduleLocked && isGroupCognitive) {
+                    accumulatedCognitiveMinutes += group.groupDuration
+                }
                 for (partPlacement in group.placements) {
                     val isSplitPart = group.isDynamicSplit || (partPlacement.task.id != group.sourceTask.id &&
                         (partPlacement.task.id.contains("#part") || partPlacement.task.id.contains("_part")))
@@ -603,9 +610,13 @@ class DailyBlueprintOrchestrator(
             nowMillis = dayNowMillis,
             zoneId = zoneId
         )
-        val effectiveWorkEndMillis = targetDate
-            .atTime(java.time.LocalTime.of(effectiveWorkDayEnd.coerceIn(12, 23), 45))
-            .atZone(zoneId).toInstant().toEpochMilli()
+        val effectiveWorkEndMillis = when {
+            effectiveWorkDayEnd == 0 -> dayEnd
+            effectiveWorkDayEnd <= prefs.workDayStart -> dayEnd
+            else -> targetDate
+                .atTime(java.time.LocalTime.of(effectiveWorkDayEnd.coerceIn(1, 23), 0))
+                .atZone(zoneId).toInstant().toEpochMilli()
+        }
         val protectedBusyWindows = dayCtx.protectedSlots.map { it.resolveForDate(targetDate, zoneId) }
         val burnoutOptimized = BurnoutGuardEngine.optimizeBlueprintForBurnout(
             items = includedItems,
@@ -684,80 +695,111 @@ class DailyBlueprintOrchestrator(
         blueprint: DailyBlueprint,
         includedTaskIds: Set<String>
     ): BlueprintApplyResult = withContext(ioDispatcher) {
-        val tasksToApply = blueprint.items.filter { it.task.id in includedTaskIds }
+        val rawTasksToApply = blueprint.items.filter { it.task.id in includedTaskIds }
+        val blueprintGroupsByBaseId = blueprint.items.groupBy { SchedulableTaskMapper.cleanSplitTaskId(it.task.id) }
+        val includedGroupsByBaseId = rawTasksToApply.groupBy { SchedulableTaskMapper.cleanSplitTaskId(it.task.id) }
         val committedTaskIds = mutableListOf<String>()
         val now = System.currentTimeMillis()
-        val hasSplitPartByBaseId = tasksToApply
-            .groupBy { SchedulableTaskMapper.cleanSplitTaskId(it.task.id) }
-            .mapValues { (_, items) -> items.any { it.task.id.contains("#part") || it.task.id.contains("_part") } }
+        val zoneId = ZoneId.systemDefault()
 
-        for (item in tasksToApply) {
-            val isPart2 = item.task.id.endsWith("#part2") || item.task.id.endsWith("_part2")
-            val isPart1 = item.task.id.contains("#part1") || item.task.id.contains("_part1")
-            val baseId = SchedulableTaskMapper.cleanSplitTaskId(item.task.id)
-            val persistId = if (isPart2) item.task.id else baseId
-            val existing = taskRepository.getById(persistId)
-                ?: if (!isPart2) taskRepository.getById(item.task.id) else null
-            val startDay = com.neuroflow.app.data.local.entity.startOfLocalDay(item.proposedStartMillis)
-            val timeOffset = (item.proposedStartMillis - startDay).coerceAtLeast(0L)
-            val durMinutes = ((item.proposedEndMillis - item.proposedStartMillis) / 60_000L).toInt().coerceAtLeast(1)
+        for ((baseId, groupItems) in includedGroupsByBaseId) {
+            val allGroupItems = blueprintGroupsByBaseId[baseId].orEmpty()
+            val hasDynamicSplitPairInBlueprint = allGroupItems.size > 1 && allGroupItems.any {
+                it.task.id.contains("#part") || it.task.id.contains("_part")
+            }
+            val hasPart1Included = groupItems.any {
+                !it.task.id.endsWith("#part2") && !it.task.id.endsWith("_part2")
+            }
+            val hasPart2Included = groupItems.any {
+                it.task.id.endsWith("#part2") || it.task.id.endsWith("_part2")
+            }
 
-            if (isPart2 && existing == null) {
-                val baseTask = taskRepository.getById(baseId) ?: item.task
-                val cleanTitle = baseTask.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").trim()
-                val part2Title = if (item.task.title.contains("(Part")) item.task.title else "$cleanTitle (Part 2/2)"
-                val part2Task = baseTask.copy(
-                    id = item.task.id,
-                    title = part2Title,
-                    parentTaskId = baseId,
-                    dependsOnTaskIds = baseId,
-                    estimatedDurationMinutes = durMinutes,
-                    plannedBlockMinutes = durMinutes,
-                    scheduledDate = startDay,
-                    scheduledTime = timeOffset,
-                    isAutoScheduled = true,
-                    isFrog = false,
-                    recurrence = com.neuroflow.app.domain.model.Recurrence.NONE,
-                    recurrenceIntervalDays = 0,
-                    isHabitual = false,
-                    habitDate = null,
-                    lastAutoScheduledAt = now,
-                    lastStabilizedAt = now,
-                    updatedAt = now
-                )
-                taskRepository.insert(part2Task)
-                calendarSyncRepository?.handleTaskStateChanged(part2Task)
-                committedTaskIds.add(part2Task.id)
+            // Atomic split-pair guard:
+            // - If a dynamically split task has ONLY Part 2 checked without Part 1 (and parent isn't already scheduled),
+            //   skip creating an orphaned Part 2.
+            // - If ONLY Part 1 is checked without Part 2, persist as a single unsplit task with clean title and full duration.
+            val applyAsSplitPair = hasDynamicSplitPairInBlueprint && hasPart1Included && hasPart2Included
+            val itemsToPersist = if (hasDynamicSplitPairInBlueprint && !hasPart1Included && hasPart2Included) {
+                val existingParent = taskRepository.getById(baseId)
+                if (existingParent != null && existingParent.scheduledTime != null) groupItems else emptyList()
             } else {
-                val targetTask = existing ?: item.task
-                val cleanTitle = targetTask.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").trim()
-                val isSplitGroup = hasSplitPartByBaseId[baseId] == true
-                val titleToUse = when {
-                    isPart2 -> if (item.task.title.contains("(Part")) item.task.title else "$cleanTitle (Part 2/2)"
-                    isPart1 || (isSplitGroup && !isPart2) -> "$cleanTitle (Part 1/2)"
-                    else -> cleanTitle
-                }
-                val updatedTask = targetTask.copy(
-                    title = titleToUse,
-                    scheduledDate = startDay,
-                    scheduledTime = timeOffset,
-                    habitDate = if (targetTask.recurrence != com.neuroflow.app.domain.model.Recurrence.NONE) startDay else targetTask.habitDate,
-                    isAutoScheduled = true,
-                    plannedBlockMinutes = if (isPart2 || isPart1) durMinutes else targetTask.plannedBlockMinutes,
-                    lastAutoScheduledAt = now,
-                    lastStabilizedAt = now,
-                    updatedAt = now
-                )
-                taskRepository.update(updatedTask)
-                calendarSyncRepository?.handleTaskStateChanged(updatedTask)
-                committedTaskIds.add(updatedTask.id)
+                groupItems
+            }
 
-                if (!isPart2 && !isPart1) {
-                    val stalePart2 = taskRepository.getById("${baseId}#part2")
-                        ?: taskRepository.getById("${baseId}_part2")
-                    if (stalePart2 != null && stalePart2.status != TaskStatus.COMPLETED) {
-                        calendarSyncRepository?.deleteTaskEvent(stalePart2.id)
-                        taskRepository.delete(stalePart2)
+            for (item in itemsToPersist) {
+                val isPart2 = item.task.id.endsWith("#part2") || item.task.id.endsWith("_part2")
+                val isPart1 = item.task.id.contains("#part1") || item.task.id.contains("_part1")
+                val persistId = if (isPart2) item.task.id else baseId
+                val existing = taskRepository.getById(persistId)
+                    ?: if (!isPart2) taskRepository.getById(item.task.id) else null
+                val (startDay, timeOffset) = com.neuroflow.app.worker.ScheduleAutoTasksWorker.splitMillisToDateAndTime(
+                    item.proposedStartMillis,
+                    zoneId
+                )
+                val durMinutes = ((item.proposedEndMillis - item.proposedStartMillis) / 60_000L).toInt().coerceAtLeast(1)
+
+                if (isPart2 && existing == null) {
+                    val baseTask = taskRepository.getById(baseId) ?: item.task
+                    val cleanTitle = baseTask.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").trim()
+                    val part2Title = if (item.task.title.contains("(Part")) item.task.title else "$cleanTitle (Part 2/2)"
+                    val part2Task = baseTask.copy(
+                        id = item.task.id,
+                        title = part2Title,
+                        parentTaskId = baseId,
+                        dependsOnTaskIds = baseId,
+                        estimatedDurationMinutes = durMinutes,
+                        plannedBlockMinutes = durMinutes,
+                        scheduledDate = startDay,
+                        scheduledTime = timeOffset,
+                        isAutoScheduled = true,
+                        isFrog = false,
+                        recurrence = com.neuroflow.app.domain.model.Recurrence.NONE,
+                        recurrenceIntervalDays = 0,
+                        isHabitual = false,
+                        habitDate = null,
+                        lastAutoScheduledAt = now,
+                        lastStabilizedAt = now,
+                        updatedAt = now
+                    )
+                    taskRepository.insert(part2Task)
+                    calendarSyncRepository?.handleTaskStateChanged(part2Task)
+                    committedTaskIds.add(part2Task.id)
+                } else {
+                    val targetTask = existing ?: item.task
+                    val cleanTitle = targetTask.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").trim()
+                    val titleToUse = when {
+                        isPart2 -> if (item.task.title.contains("(Part")) item.task.title else "$cleanTitle (Part 2/2)"
+                        applyAsSplitPair -> "$cleanTitle (Part 1/2)"
+                        else -> cleanTitle
+                    }
+                    val resolvedPlannedMinutes = when {
+                        isPart2 -> durMinutes
+                        applyAsSplitPair -> durMinutes
+                        isPart1 && !applyAsSplitPair -> targetTask.estimatedDurationMinutes.takeIf { it > 0 } ?: durMinutes
+                        else -> targetTask.plannedBlockMinutes
+                    }
+                    val updatedTask = targetTask.copy(
+                        title = titleToUse,
+                        scheduledDate = startDay,
+                        scheduledTime = timeOffset,
+                        habitDate = if (targetTask.recurrence != com.neuroflow.app.domain.model.Recurrence.NONE) startDay else targetTask.habitDate,
+                        isAutoScheduled = true,
+                        plannedBlockMinutes = resolvedPlannedMinutes,
+                        lastAutoScheduledAt = now,
+                        lastStabilizedAt = now,
+                        updatedAt = now
+                    )
+                    taskRepository.update(updatedTask)
+                    calendarSyncRepository?.handleTaskStateChanged(updatedTask)
+                    committedTaskIds.add(updatedTask.id)
+
+                    if (!isPart2 && !applyAsSplitPair) {
+                        val stalePart2 = taskRepository.getById("${baseId}#part2")
+                            ?: taskRepository.getById("${baseId}_part2")
+                        if (stalePart2 != null && stalePart2.status != TaskStatus.COMPLETED) {
+                            calendarSyncRepository?.deleteTaskEvent(stalePart2.id)
+                            taskRepository.delete(stalePart2)
+                        }
                     }
                 }
             }

@@ -1,27 +1,34 @@
 package com.neuroflow.app.presentation.v2.assistant
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,13 +36,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.domain.assistant.ActiveBreakTimerState
 import com.neuroflow.app.domain.assistant.BurnoutRiskLevel
 import com.neuroflow.app.domain.assistant.CheckInLogType
+import com.neuroflow.app.domain.assistant.DueCheckInProposal
+import com.neuroflow.app.domain.assistant.ProactiveCheckInCoordinator
 import com.neuroflow.app.domain.assistant.RestCheckInProposal
 import com.neuroflow.app.domain.assistant.SmartAssistantCodecs
 import com.neuroflow.app.domain.assistant.WellnessNudgeProposal
@@ -59,6 +70,174 @@ private enum class SleepTimePickerTarget {
     WAKE_TIME
 }
 
+@Composable
+private fun checkInSemanticAccent(type: CheckInLogType): Color = when (type) {
+    CheckInLogType.SLEEP_RECAP -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+    CheckInLogType.BREAKFAST,
+    CheckInLogType.LUNCH,
+    CheckInLogType.SNACKS,
+    CheckInLogType.DINNER -> NeuroFlowThemeV2Colors.WarmAmber
+    CheckInLogType.CAFFEINE -> NeuroFlowPaletteV2.ReboundCyan
+    CheckInLogType.NAP,
+    CheckInLogType.WORKOUT -> NeuroFlowPaletteV2.OptimalEmerald
+}
+
+/**
+ * Unified visual shell shared by all 4 proactive assistant popup cards (Smart Check-In,
+ * Burnout Guard Rest Check-In, Energy Coach Booster Nudge, and Wellness Care Nudge) for
+ * consistent shape, semantic accent bar, circular icon badge, tabular metadata pill, and
+ * accessible 48dp dismiss control.
+ */
+@Composable
+private fun UnifiedAssistantPopupCard(
+    eyebrow: String,
+    title: String,
+    accentColor: Color,
+    onClose: () -> Unit,
+    closeContentDescription: String,
+    cardTestTag: String,
+    modifier: Modifier = Modifier,
+    badgeEmoji: String? = null,
+    badgeIcon: ImageVector? = null,
+    contextPillText: String? = null,
+    subtitle: String? = null,
+    closeTestTag: String? = null,
+    leadingAction: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag(cardTestTag),
+        shape = RoundedCornerShape(20.dp),
+        color = NeuroFlowPaletteV2.SurfaceCard,
+        tonalElevation = 8.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Subtle semantic top accent strip
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(accentColor.copy(alpha = 0.85f))
+            )
+
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (leadingAction != null) {
+                            leadingAction()
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor.copy(alpha = 0.14f))
+                            ) {
+                                when {
+                                    badgeIcon != null -> Icon(
+                                        imageVector = badgeIcon,
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    badgeEmoji != null -> Text(
+                                        text = badgeEmoji,
+                                        fontSize = 19.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = eyebrow,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accentColor,
+                                    letterSpacing = 0.8.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!contextPillText.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = accentColor.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            text = contextPillText,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFeatureSettings = "tnum",
+                                                fontSize = 10.sp
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .then(if (closeTestTag != null) Modifier.testTag(closeTestTag) else Modifier)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = closeContentDescription,
+                            tint = NeuroFlowThemeV2Colors.TextTertiary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        lineHeight = 18.sp
+                    )
+                }
+
+                content()
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SmartCheckInPopupCard(
@@ -71,7 +250,8 @@ fun SmartCheckInPopupCard(
     onLogSleep: (bedtimeMillis: Long, wakeMillis: Long) -> Unit = { _, _ -> },
     defaultBedHour: Int = 23,
     defaultWakeHour: Int = 7,
-    initialStep: Int = 0 // 0 = ASK, 1 = PICK_PAST_TIME (used when editing from Vault Logbook)
+    initialStep: Int = 0, // 0 = ASK, 1 = PICK_PAST_TIME (used when editing from Vault Logbook)
+    proposal: DueCheckInProposal? = null
 ) {
     var step by remember(type, initialStep) {
         mutableStateOf(if (initialStep == 1) CheckInPromptStep.PICK_PAST_TIME else CheckInPromptStep.ASK)
@@ -89,7 +269,7 @@ fun SmartCheckInPopupCard(
         mutableIntStateOf(
             when (type) {
                 CheckInLogType.NAP -> 20
-                CheckInLogType.WORKOUT -> 45
+                CheckInLogType.WORKOUT -> 30
                 else -> 30
             }
         )
@@ -111,306 +291,570 @@ fun SmartCheckInPopupCard(
     var exactPickerIsFuture by remember { mutableStateOf(false) }
 
     val zoneId = remember { ZoneId.systemDefault() }
+    val accent = checkInSemanticAccent(type)
+    val onAccent = NeuroFlowPaletteV2.onAccentColor(accent)
+    val quickSnoozeMins = proposal?.suggestedSnoozeMinutes ?: ProactiveCheckInCoordinator.DEFAULT_QUICK_SNOOZE_MINUTES
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .testTag("smart_checkin_popup_card"),
-        shape = RoundedCornerShape(22.dp),
-        color = NeuroFlowPaletteV2.SurfaceCard,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp,
-        border = BorderStroke(1.25.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.55f))
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(type.emoji, fontSize = 20.sp)
-                    Column {
-                        Text(
-                            text = "SMART CHECK-IN · ${type.displayName.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                            letterSpacing = 0.8.sp
-                        )
-                        Text(
-                            text = when (step) {
-                                CheckInPromptStep.ASK -> type.promptQuestion
-                                CheckInPromptStep.PICK_PAST_TIME -> type.pastTimeQuestion
-                                CheckInPromptStep.PICK_FUTURE_TIME -> "When should I check back in?"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
-                    }
-                }
+    val headerTitle = when (step) {
+        CheckInPromptStep.ASK -> type.promptQuestion
+        CheckInPromptStep.PICK_PAST_TIME -> type.pastTimeQuestion
+        CheckInPromptStep.PICK_FUTURE_TIME -> "When should I check back in?"
+    }
+    val headerSubtitle = when (step) {
+        CheckInPromptStep.ASK -> proposal?.reasonSubtitle ?: type.impactHint
+        else -> null
+    }
+    val showBackButton = initialStep == 0 && step != CheckInPromptStep.ASK
+
+    UnifiedAssistantPopupCard(
+        eyebrow = type.displayName.uppercase(Locale.US),
+        title = headerTitle,
+        accentColor = accent,
+        badgeEmoji = type.emoji,
+        contextPillText = proposal?.contextBadge,
+        subtitle = headerSubtitle,
+        onClose = onDismiss,
+        closeContentDescription = "Dismiss check-in",
+        cardTestTag = "smart_checkin_popup_card",
+        closeTestTag = "checkin_dismiss_btn",
+        leadingAction = if (showBackButton) {
+            {
                 IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(48.dp).testTag("checkin_dismiss_btn")
+                    onClick = {
+                        timeValidationError = null
+                        step = CheckInPromptStep.ASK
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("checkin_back_btn")
                 ) {
                     Icon(
-                        Icons.Default.Close,
-                        contentDescription = "Dismiss check-in",
-                        tint = NeuroFlowThemeV2Colors.TextTertiary,
-                        modifier = Modifier.size(18.dp)
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to quick check-in",
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-
-            when (step) {
-                CheckInPromptStep.ASK -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                selectedPastMillis = System.currentTimeMillis()
-                                selectedPastChipIndex = 0
-                                timeValidationError = null
-                                step = CheckInPromptStep.PICK_PAST_TIME
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("checkin_yes_btn")
-                        ) {
-                            Text(type.primaryYesLabel, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                timeValidationError = null
-                                step = CheckInPromptStep.PICK_FUTURE_TIME
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("checkin_not_yet_btn")
-                        ) {
-                            Text(
-                                type.secondaryLaterLabel,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                color = NeuroFlowThemeV2Colors.TextPrimary
+        } else {
+            null
+        },
+        modifier = modifier
+    ) {
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                fadeIn(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) togetherWith
+                    fadeOut(animationSpec = spring(stiffness = Spring.StiffnessMedium))
+            },
+            label = "checkin_step_transition"
+        ) { currentStep ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (currentStep) {
+                    CheckInPromptStep.ASK -> {
+                        if (type == CheckInLogType.SLEEP_RECAP) {
+                            // 1-tap direct Sleep confirmation right on the first screen
+                            val freshNow = System.currentTimeMillis()
+                            val (bedMillis, wakeMillis) = SmartAssistantCodecs.resolveLastNightSleepInterval(
+                                bedHour = bedHour,
+                                bedMinute = bedMinute,
+                                wakeHour = wakeHour,
+                                wakeMinute = wakeMinute,
+                                nowMillis = freshNow,
+                                zoneId = zoneId
                             )
-                        }
-                    }
-                    TextButton(
-                        onClick = onSkipToday,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .heightIn(min = 48.dp)
-                            .testTag("checkin_skip_btn")
-                    ) {
-                        Text(
-                            text = type.skipLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NeuroFlowThemeV2Colors.TextSecondary
-                        )
-                    }
-                }
+                            val durationMinutes = ((wakeMillis - bedMillis) / 60_000L).toInt()
+                            val isValidSleep = durationMinutes in 15..SleepPressureRepository.MAX_SLEEP_LOG_DURATION_MINUTES
+                            val compactDur = SmartAssistantCodecs.formatDurationCompact(durationMinutes)
 
-                CheckInPromptStep.PICK_PAST_TIME -> {
-                    if (type == CheckInLogType.SLEEP_RECAP) {
-                        // Dedicated Bedtime + Wake Time flow
-                        val freshNow = System.currentTimeMillis()
-                        val (bedMillis, wakeMillis) = SmartAssistantCodecs.resolveLastNightSleepInterval(
-                            bedHour = bedHour,
-                            bedMinute = bedMinute,
-                            wakeHour = wakeHour,
-                            wakeMinute = wakeMinute,
-                            nowMillis = freshNow,
-                            zoneId = zoneId
-                        )
-                        val durationMinutes = ((wakeMillis - bedMillis) / 60_000L).toInt()
-                        val isValidSleep = durationMinutes in 15..SleepPressureRepository.MAX_SLEEP_LOG_DURATION_MINUTES
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SleepTimeSelectorTile(
-                                label = "Bedtime",
-                                formattedTime = SmartAssistantCodecs.formatMinuteOfDay(bedHour * 60 + bedMinute),
-                                icon = Icons.Default.Bedtime,
-                                accentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                onClick = { activeSleepPicker = SleepTimePickerTarget.BEDTIME },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("checkin_sleep_bedtime_btn")
+                            SleepIntervalEditorBlock(
+                                bedHour = bedHour,
+                                bedMinute = bedMinute,
+                                wakeHour = wakeHour,
+                                wakeMinute = wakeMinute,
+                                bedMillis = bedMillis,
+                                wakeMillis = wakeMillis,
+                                durationMinutes = durationMinutes,
+                                isValidSleep = isValidSleep,
+                                zoneId = zoneId,
+                                onPickBedtime = { activeSleepPicker = SleepTimePickerTarget.BEDTIME },
+                                onPickWakeTime = { activeSleepPicker = SleepTimePickerTarget.WAKE_TIME }
                             )
-                            SleepTimeSelectorTile(
-                                label = "Wake Time",
-                                formattedTime = SmartAssistantCodecs.formatMinuteOfDay(wakeHour * 60 + wakeMinute),
-                                icon = Icons.Default.WbSunny,
-                                accentColor = NeuroFlowThemeV2Colors.WarmAmber,
-                                onClick = { activeSleepPicker = SleepTimePickerTarget.WAKE_TIME },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("checkin_sleep_waketime_btn")
-                            )
-                        }
 
-                        // Live duration summary or validation error
-                        val bedLabel = SmartAssistantCodecs.formatTimestampShort(bedMillis, zoneId)
-                        val wakeLabel = SmartAssistantCodecs.formatTimestampShort(wakeMillis, zoneId)
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isValidSleep) {
-                                NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.12f)
-                            } else {
-                                NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (isValidSleep) {
-                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.35f)
-                                } else {
-                                    NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val (finalBed, finalWake) = SmartAssistantCodecs.resolveLastNightSleepInterval(
+                                            bedHour = bedHour,
+                                            bedMinute = bedMinute,
+                                            wakeHour = wakeHour,
+                                            wakeMinute = wakeMinute,
+                                            nowMillis = System.currentTimeMillis(),
+                                            zoneId = zoneId
+                                        )
+                                        onLogSleep(finalBed, finalWake)
+                                    },
+                                    enabled = isValidSleep,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent,
+                                        contentColor = onAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1.25f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_save_sleep_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (isValidSleep) "Confirm $compactDur" else "Confirm Sleep",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1
+                                    )
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        onSnoozeUntil(System.currentTimeMillis() + quickSnoozeMins * 60_000L)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_not_yet_btn")
+                                ) {
+                                    Text(
+                                        text = "Later · ${quickSnoozeMins}m",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        timeValidationError = null
+                                        step = CheckInPromptStep.PICK_FUTURE_TIME
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = NeuroFlowThemeV2Colors.TextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Pick reminder",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onSkipToday,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_skip_btn")
+                                ) {
+                                    Text(
+                                        text = type.skipLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary
+                                    )
+                                }
+                            }
+                        } else {
+                            // 1-tap Fast Log + 1-tap Timely Follow-Up for Meals, Snacks, Caffeine, Nap, Workout
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        onLogAtTime(
+                                            System.currentTimeMillis(),
+                                            selectedDetail,
+                                            if (type.supportsDuration) selectedDurationMinutes else null
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent,
+                                        contentColor = onAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1.25f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_yes_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = type.quickActionLabel,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onSnoozeUntil(System.currentTimeMillis() + quickSnoozeMins * 60_000L)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_not_yet_btn")
+                                ) {
+                                    Text(
+                                        text = "Not yet · ${quickSnoozeMins}m",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            // Compact utility footer: Adjust time/details · Pick reminder · Skip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        selectedPastMillis = System.currentTimeMillis()
+                                        selectedPastChipIndex = 0
+                                        timeValidationError = null
+                                        step = CheckInPromptStep.PICK_PAST_TIME
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_adjust_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Adjust",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        timeValidationError = null
+                                        step = CheckInPromptStep.PICK_FUTURE_TIME
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = NeuroFlowThemeV2Colors.TextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Pick time",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onSkipToday,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_skip_btn")
+                                ) {
+                                    Text(
+                                        text = "Skip",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    CheckInPromptStep.PICK_PAST_TIME -> {
+                        if (type == CheckInLogType.SLEEP_RECAP) {
+                            val freshNow = System.currentTimeMillis()
+                            val (bedMillis, wakeMillis) = SmartAssistantCodecs.resolveLastNightSleepInterval(
+                                bedHour = bedHour,
+                                bedMinute = bedMinute,
+                                wakeHour = wakeHour,
+                                wakeMinute = wakeMinute,
+                                nowMillis = freshNow,
+                                zoneId = zoneId
                             )
-                        ) {
-                            Text(
-                                text = if (isValidSleep) {
-                                    "Last night · $bedLabel → $wakeLabel (${SmartAssistantCodecs.formatDurationCompact(durationMinutes)})"
-                                } else {
-                                    "Sleep duration must be between 15m and 16h — adjust bedtime or wake time."
+                            val durationMinutes = ((wakeMillis - bedMillis) / 60_000L).toInt()
+                            val isValidSleep = durationMinutes in 15..SleepPressureRepository.MAX_SLEEP_LOG_DURATION_MINUTES
+
+                            SleepIntervalEditorBlock(
+                                bedHour = bedHour,
+                                bedMinute = bedMinute,
+                                wakeHour = wakeHour,
+                                wakeMinute = wakeMinute,
+                                bedMillis = bedMillis,
+                                wakeMillis = wakeMillis,
+                                durationMinutes = durationMinutes,
+                                isValidSleep = isValidSleep,
+                                zoneId = zoneId,
+                                onPickBedtime = { activeSleepPicker = SleepTimePickerTarget.BEDTIME },
+                                onPickWakeTime = { activeSleepPicker = SleepTimePickerTarget.WAKE_TIME }
+                            )
+
+                            Button(
+                                onClick = {
+                                    val (finalBed, finalWake) = SmartAssistantCodecs.resolveLastNightSleepInterval(
+                                        bedHour = bedHour,
+                                        bedMinute = bedMinute,
+                                        wakeHour = wakeHour,
+                                        wakeMinute = wakeMinute,
+                                        nowMillis = System.currentTimeMillis(),
+                                        zoneId = zoneId
+                                    )
+                                    onLogSleep(finalBed, finalWake)
                                 },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isValidSleep) NeuroFlowThemeV2Colors.TextPrimary else NeuroFlowThemeV2Colors.RoseCoral
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                val (finalBed, finalWake) = SmartAssistantCodecs.resolveLastNightSleepInterval(
-                                    bedHour = bedHour,
-                                    bedMinute = bedMinute,
-                                    wakeHour = wakeHour,
-                                    wakeMinute = wakeMinute,
-                                    nowMillis = System.currentTimeMillis(),
-                                    zoneId = zoneId
-                                )
-                                onLogSleep(finalBed, finalWake)
-                            },
-                            enabled = isValidSleep,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("checkin_save_sleep_btn")
-                        ) {
-                            Text(
-                                text = "Save Sleep Log",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                        }
-                    } else {
-                        // Optional intensity or stimulant type selector
-                        if (type.supportsIntensity) {
-                            val options = if (type == CheckInLogType.WORKOUT) {
-                                listOf("Light", "Normal", "Intense")
-                            } else {
-                                listOf("Light", "Normal", "Heavy")
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                options.forEach { opt ->
-                                    FilterChip(
-                                        selected = selectedDetail == opt,
-                                        onClick = { selectedDetail = opt },
-                                        label = { Text(opt, fontSize = 12.sp) },
-                                        modifier = Modifier.heightIn(min = 40.dp)
-                                    )
-                                }
-                            }
-                        } else if (type.supportsStimulantSubtype) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                enabled = isValidSleep,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = onAccent
+                                ),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                            ) {
-                                listOf("Coffee", "Tea", "Med IR", "Med XR").forEach { opt ->
-                                    FilterChip(
-                                        selected = selectedDetail == opt,
-                                        onClick = { selectedDetail = opt },
-                                        label = { Text(opt, fontSize = 12.sp) },
-                                        modifier = Modifier.heightIn(min = 40.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Optional duration selector for Nap & Workout
-                        if (type.supportsDuration) {
-                            val durationOptions = if (type == CheckInLogType.NAP) {
-                                listOf(15, 20, 30, 45, 60)
-                            } else {
-                                listOf(20, 30, 45, 60)
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
+                                    .heightIn(min = 48.dp)
+                                    .testTag("checkin_save_sleep_btn")
                             ) {
                                 Text(
-                                    text = "Length:",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "Save Sleep Log",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
                                 )
-                                durationOptions.forEach { mins ->
+                            }
+                        } else {
+                            // Optional intensity or stimulant subtype selector
+                            if (type.supportsIntensity) {
+                                val options = if (type == CheckInLogType.WORKOUT) {
+                                    listOf("Light", "Normal", "Intense")
+                                } else {
+                                    listOf("Light", "Normal", "Heavy")
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    options.forEach { opt ->
+                                        FilterChip(
+                                            selected = selectedDetail == opt,
+                                            onClick = { selectedDetail = opt },
+                                            label = { Text(opt, fontSize = 12.sp) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            } else if (type.supportsStimulantSubtype) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                ) {
+                                    listOf("Coffee", "Tea", "Med IR", "Med XR").forEach { opt ->
+                                        FilterChip(
+                                            selected = selectedDetail == opt,
+                                            onClick = { selectedDetail = opt },
+                                            label = { Text(opt, fontSize = 12.sp) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Optional duration selector for Nap & Workout
+                            if (type.supportsDuration) {
+                                val durationOptions = if (type == CheckInLogType.NAP) {
+                                    listOf(15, 20, 30, 45, 60)
+                                } else {
+                                    listOf(20, 30, 45, 60)
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                ) {
+                                    Text(
+                                        text = "Length:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    durationOptions.forEach { mins ->
+                                        FilterChip(
+                                            selected = selectedDurationMinutes == mins,
+                                            onClick = { selectedDurationMinutes = mins },
+                                            label = { Text("${mins}m", fontSize = 12.sp) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Quick past-time selection chips + Pick exact clock time
+                            val timePills = listOf(
+                                "Just now" to 0L,
+                                "15m ago" to 15 * 60_000L,
+                                "30m ago" to 30 * 60_000L,
+                                "1h ago" to 60 * 60_000L,
+                                "2h ago" to 120 * 60_000L
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                timePills.forEachIndexed { idx, (label, offsetMs) ->
                                     FilterChip(
-                                        selected = selectedDurationMinutes == mins,
-                                        onClick = { selectedDurationMinutes = mins },
-                                        label = { Text("${mins}m", fontSize = 12.sp) },
-                                        modifier = Modifier.heightIn(min = 40.dp)
+                                        selected = selectedPastChipIndex == idx,
+                                        onClick = {
+                                            selectedPastChipIndex = idx
+                                            selectedPastMillis = System.currentTimeMillis() - offsetMs
+                                            timeValidationError = null
+                                        },
+                                        label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        exactPickerIsFuture = false
+                                        showExactTimePicker = true
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_pick_exact_time_btn")
+                                ) {
+                                    Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Pick time", fontSize = 12.sp)
+                                }
+                            }
+
+                            timeValidationError?.let { errorMsg ->
+                                Text(
+                                    text = errorMsg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowThemeV2Colors.RoseCoral,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            val selectedTimeText = SmartAssistantCodecs.formatTimestampShort(selectedPastMillis, zoneId)
+                            Button(
+                                onClick = {
+                                    val tsToSave = if (selectedPastChipIndex == 0) {
+                                        System.currentTimeMillis()
+                                    } else {
+                                        selectedPastMillis
+                                    }
+                                    onLogAtTime(
+                                        tsToSave,
+                                        selectedDetail,
+                                        if (type.supportsDuration) selectedDurationMinutes else null
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = onAccent
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("checkin_confirm_log_btn")
+                            ) {
+                                Text(
+                                    text = "Log ${type.displayName} at $selectedTimeText",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
                             }
                         }
 
-                        // Quick past-time selection chips + Pick exact clock time
-                        val timePills = listOf(
-                            "Just now" to 0L,
-                            "15m ago" to 15 * 60_000L,
-                            "30m ago" to 30 * 60_000L,
-                            "1h ago" to 60 * 60_000L,
-                            "2h ago" to 120 * 60_000L
+                        if (initialStep == 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        timeValidationError = null
+                                        step = CheckInPromptStep.PICK_FUTURE_TIME
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Remind later", fontSize = 12.sp, color = NeuroFlowThemeV2Colors.TextSecondary)
+                                }
+                                TextButton(
+                                    onClick = onSkipToday,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text(type.skipLabel, fontSize = 12.sp, color = NeuroFlowThemeV2Colors.RoseCoral)
+                                }
+                            }
+                        }
+                    }
+
+                    CheckInPromptStep.PICK_FUTURE_TIME -> {
+                        val snoozePills = listOf(
+                            "In 15m" to 15 * 60_000L,
+                            "In 30m" to 30 * 60_000L,
+                            "In 1h" to 60 * 60_000L,
+                            "In 2h" to 120 * 60_000L
                         )
                         Row(
                             modifier = Modifier
@@ -418,28 +862,30 @@ fun SmartCheckInPopupCard(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            timePills.forEachIndexed { idx, (label, offsetMs) ->
-                                FilterChip(
-                                    selected = selectedPastChipIndex == idx,
-                                    onClick = {
-                                        selectedPastChipIndex = idx
-                                        selectedPastMillis = System.currentTimeMillis() - offsetMs
-                                        timeValidationError = null
-                                    },
-                                    label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            snoozePills.forEach { (label, delayMs) ->
+                                FilledTonalButton(
+                                    onClick = { onSnoozeUntil(System.currentTimeMillis() + delayMs) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = accent.copy(alpha = 0.16f),
+                                        contentColor = accent
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
-                                )
+                                ) {
+                                    Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
-                                    exactPickerIsFuture = false
+                                    exactPickerIsFuture = true
                                     showExactTimePicker = true
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .testTag("checkin_pick_exact_time_btn")
+                                    .testTag("checkin_pick_future_time_btn")
                             ) {
                                 Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -455,109 +901,6 @@ fun SmartCheckInPopupCard(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-
-                        val selectedTimeText = SmartAssistantCodecs.formatTimestampShort(selectedPastMillis, zoneId)
-                        Button(
-                            onClick = {
-                                val tsToSave = if (selectedPastChipIndex == 0) {
-                                    System.currentTimeMillis()
-                                } else {
-                                    selectedPastMillis
-                                }
-                                onLogAtTime(
-                                    tsToSave,
-                                    selectedDetail,
-                                    if (type.supportsDuration) selectedDurationMinutes else null
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("checkin_confirm_log_btn")
-                        ) {
-                            Text(
-                                text = "Log ${type.displayName} at $selectedTimeText",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                        }
-                    }
-
-                    if (initialStep == 1) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    timeValidationError = null
-                                    step = CheckInPromptStep.PICK_FUTURE_TIME
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text("Remind later", fontSize = 12.sp, color = NeuroFlowThemeV2Colors.TextSecondary)
-                            }
-                            TextButton(
-                                onClick = onSkipToday,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text(type.skipLabel, fontSize = 12.sp, color = NeuroFlowThemeV2Colors.RoseCoral)
-                            }
-                        }
-                    }
-                }
-
-                CheckInPromptStep.PICK_FUTURE_TIME -> {
-                    val snoozePills = listOf(
-                        "In 30m" to 30 * 60_000L,
-                        "In 1h" to 60 * 60_000L,
-                        "In 2h" to 120 * 60_000L
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        snoozePills.forEach { (label, delayMs) ->
-                            FilledTonalButton(
-                                onClick = { onSnoozeUntil(System.currentTimeMillis() + delayMs) },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                exactPickerIsFuture = true
-                                showExactTimePicker = true
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("checkin_pick_future_time_btn")
-                        ) {
-                            Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Pick time", fontSize = 12.sp)
-                        }
-                    }
-
-                    timeValidationError?.let { errorMsg ->
-                        Text(
-                            text = errorMsg,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeuroFlowThemeV2Colors.RoseCoral,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
             }
@@ -658,7 +1001,7 @@ fun SmartCheckInPopupCard(
                             }
                         } else {
                             if (pickedMillis > confirmNow + 60_000L) {
-                                timeValidationError = "That time hasn't happened yet today — choose an earlier time or tap Remind later."
+                                timeValidationError = "That time hasn't happened yet today — choose an earlier time or tap Pick time."
                             } else {
                                 selectedPastMillis = pickedMillis
                                 selectedPastChipIndex = -1
@@ -680,10 +1023,83 @@ fun SmartCheckInPopupCard(
 }
 
 @Composable
+private fun SleepIntervalEditorBlock(
+    bedHour: Int,
+    bedMinute: Int,
+    wakeHour: Int,
+    wakeMinute: Int,
+    bedMillis: Long,
+    wakeMillis: Long,
+    durationMinutes: Int,
+    isValidSleep: Boolean,
+    zoneId: ZoneId,
+    onPickBedtime: () -> Unit,
+    onPickWakeTime: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SleepTimeSelectorTile(
+            label = "Bedtime",
+            formattedTime = SmartAssistantCodecs.formatMinuteOfDay(bedHour * 60 + bedMinute),
+            icon = Icons.Default.Bedtime,
+            accentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+            onClick = onPickBedtime,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("checkin_sleep_bedtime_btn")
+        )
+        SleepTimeSelectorTile(
+            label = "Wake Time",
+            formattedTime = SmartAssistantCodecs.formatMinuteOfDay(wakeHour * 60 + wakeMinute),
+            icon = Icons.Default.WbSunny,
+            accentColor = NeuroFlowThemeV2Colors.WarmAmber,
+            onClick = onPickWakeTime,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("checkin_sleep_waketime_btn")
+        )
+    }
+
+    val bedLabel = SmartAssistantCodecs.formatTimestampShort(bedMillis, zoneId)
+    val wakeLabel = SmartAssistantCodecs.formatTimestampShort(wakeMillis, zoneId)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isValidSleep) {
+            NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.12f)
+        } else {
+            NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (isValidSleep) {
+                NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.35f)
+            } else {
+                NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f)
+            }
+        )
+    ) {
+        Text(
+            text = if (isValidSleep) {
+                "Last night · $bedLabel → $wakeLabel (${SmartAssistantCodecs.formatDurationCompact(durationMinutes)})"
+            } else {
+                "Sleep duration must be between 15m and 16h — adjust bedtime or wake time."
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            color = if (isValidSleep) NeuroFlowThemeV2Colors.TextPrimary else NeuroFlowThemeV2Colors.RoseCoral
+        )
+    }
+}
+
+@Composable
 private fun SleepTimeSelectorTile(
     label: String,
     formattedTime: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -720,7 +1136,7 @@ private fun SleepTimeSelectorTile(
             }
             Text(
                 text = formattedTime,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = NeuroFlowThemeV2Colors.TextPrimary
             )
@@ -741,109 +1157,65 @@ fun WellnessNudgePopupCard(
         WellnessNudgeType.LOW_ENERGY_REST, WellnessNudgeType.CRASH_EASY_WIN -> NeuroFlowThemeV2Colors.WarmAmber
     }
 
-    Surface(
+    UnifiedAssistantPopupCard(
+        eyebrow = "ENERGY & FOCUS CARE",
+        title = nudge.title,
+        accentColor = accent,
+        badgeEmoji = nudge.emoji,
+        subtitle = nudge.message,
+        onClose = onDismissLater,
+        closeContentDescription = "Dismiss wellness nudge",
+        cardTestTag = "wellness_nudge_popup_card",
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .testTag("wellness_nudge_popup_card"),
-        shape = RoundedCornerShape(20.dp),
-        color = NeuroFlowPaletteV2.SurfaceCard,
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.25.dp, accent.copy(alpha = 0.55f))
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(nudge.emoji, fontSize = 20.sp)
-                    Column {
-                        Text(
-                            text = "ENERGY & FOCUS CARE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = accent,
-                            letterSpacing = 0.8.sp
-                        )
-                        Text(
-                            text = nudge.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
+            Button(
+                onClick = {
+                    if (nudge.type == WellnessNudgeType.CRASH_EASY_WIN) {
+                        onOpenEasyWins()
+                        onDismissLater()
+                    } else {
+                        onDrinkWater()
                     }
-                }
-                IconButton(onClick = onDismissLater, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = "Dismiss wellness nudge",
-                        tint = NeuroFlowThemeV2Colors.TextTertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = nudge.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = NeuroFlowThemeV2Colors.TextSecondary,
-                lineHeight = 18.sp
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = NeuroFlowPaletteV2.onAccentColor(accent)
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
             ) {
-                Button(
-                    onClick = {
-                        if (nudge.type == WellnessNudgeType.CRASH_EASY_WIN) {
+                Text(nudge.primaryActionLabel, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = {
+                    when (nudge.type) {
+                        WellnessNudgeType.CRASH_EASY_WIN -> onDrinkWater()
+                        WellnessNudgeType.LOW_ENERGY_REST -> {
                             onOpenEasyWins()
                             onDismissLater()
-                        } else {
-                            onDrinkWater()
                         }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accent,
-                        contentColor = NeuroFlowPaletteV2.onAccentColor(accent)
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                ) {
-                    Text(nudge.primaryActionLabel, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-                OutlinedButton(
-                    onClick = {
-                        when (nudge.type) {
-                            WellnessNudgeType.CRASH_EASY_WIN -> onDrinkWater()
-                            WellnessNudgeType.LOW_ENERGY_REST -> {
-                                onOpenEasyWins()
-                                onDismissLater()
-                            }
-                            else -> onDismissLater()
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                ) {
-                    Text(
-                        nudge.secondaryActionLabel,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = NeuroFlowThemeV2Colors.TextPrimary
-                    )
-                }
+                        else -> onDismissLater()
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+            ) {
+                Text(
+                    nudge.secondaryActionLabel,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -866,188 +1238,137 @@ fun BurnoutRestCheckInCard(
         NeuroFlowThemeV2Colors.WarmAmber
     }
     val restAccent = NeuroFlowPaletteV2.OptimalEmerald
+    val loadPill = if (proposal.riskState.unbrokenLoadMinutes > 0) {
+        "${proposal.riskState.unbrokenLoadMinutes}M LOAD"
+    } else {
+        null
+    }
 
-    Surface(
+    UnifiedAssistantPopupCard(
+        eyebrow = "BURNOUT GUARD",
+        title = proposal.title,
+        accentColor = accent,
+        badgeIcon = Icons.Default.SelfImprovement,
+        contextPillText = loadPill,
+        subtitle = proposal.message,
+        onClose = onNotYet,
+        closeContentDescription = "Ask again in ${proposal.followUpMinutes} minutes",
+        cardTestTag = "burnout_rest_checkin_card",
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .testTag("burnout_rest_checkin_card"),
-        shape = RoundedCornerShape(22.dp),
-        color = NeuroFlowPaletteV2.SurfaceCard,
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.25.dp, accent.copy(alpha = 0.55f))
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Button(
+                onClick = { showDurationPicker = !showDurationPicker },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = restAccent,
+                    contentColor = NeuroFlowPaletteV2.onAccentColor(restAccent)
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("rest_checkin_yes_button")
             ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Yes, I rested", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = { onStartBreakTimer(proposal.recommendedRestMinutes) },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, restAccent.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = restAccent),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("rest_checkin_timer_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Timer,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    "Start ${proposal.recommendedRestMinutes}m Break",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = showDurationPicker) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Tap how long you rested to log & reset burnout load:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SelfImprovement,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "BURNOUT GUARD · REST CHECK-IN",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = accent,
-                            letterSpacing = 0.8.sp
-                        )
-                        Text(
-                            text = proposal.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onNotYet,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Ask again in ${proposal.followUpMinutes} minutes",
-                        tint = NeuroFlowThemeV2Colors.TextTertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = proposal.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = NeuroFlowThemeV2Colors.TextSecondary,
-                lineHeight = 18.sp
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = { showDurationPicker = !showDurationPicker },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = restAccent,
-                        contentColor = NeuroFlowPaletteV2.onAccentColor(restAccent)
-                    ),
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("rest_checkin_yes_button")
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Yes, I rested", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
-                }
-
-                OutlinedButton(
-                    onClick = { onStartBreakTimer(proposal.recommendedRestMinutes) },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, restAccent.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = restAccent),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("rest_checkin_timer_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Timer,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        "Start ${proposal.recommendedRestMinutes}m Break",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = showDurationPicker) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Tap how long you rested to log & reset burnout load:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NeuroFlowThemeV2Colors.TextSecondary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(5, 10, 15, 20, 30).forEach { mins ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = restAccent.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, restAccent.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .testTag("rest_duration_chip_$mins")
-                                    .clickable { onLogRestBreak(mins) }
+                    listOf(5, 10, 15, 20, 30).forEach { mins ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = restAccent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, restAccent.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .testTag("rest_duration_chip_$mins")
+                                .clickable { onLogRestBreak(mins) }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = "${mins}m",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontFeatureSettings = "tnum"
-                                        ),
-                                        color = restAccent
-                                    )
-                                }
+                                Text(
+                                    text = "${mins}m",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = restAccent
+                                )
                             }
                         }
                     }
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = onNotYet,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("rest_checkin_not_yet_button")
             ) {
-                TextButton(
-                    onClick = onNotYet,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("rest_checkin_not_yet_button")
-                ) {
-                    Text(
-                        text = "Not yet · ask in ${proposal.followUpMinutes}m",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NeuroFlowThemeV2Colors.TextSecondary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                Text(
+                    text = "Not yet · ask in ${proposal.followUpMinutes}m",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }
@@ -1171,154 +1492,86 @@ fun EnergyBoosterNudgeCard(
 ) {
     val rec = proposal.recommendation
     val emerald = NeuroFlowPaletteV2.OptimalEmerald
-    Surface(
+
+    UnifiedAssistantPopupCard(
+        eyebrow = "ENERGY COACH",
+        title = proposal.headline,
+        accentColor = emerald,
+        badgeEmoji = rec.emoji,
+        contextPillText = rec.boostBadgeLabel,
+        subtitle = proposal.body,
+        onClose = onSnoozeLater,
+        closeContentDescription = "Snooze energy suggestion",
+        cardTestTag = "energy_booster_nudge_card",
+        closeTestTag = "energy_booster_nudge_dismiss_btn",
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .testTag("energy_booster_nudge_card"),
-        shape = RoundedCornerShape(22.dp),
-        color = NeuroFlowPaletteV2.SurfaceCard,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp,
-        border = BorderStroke(1.25.dp, emerald.copy(alpha = 0.55f))
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Button(
+                onClick = { onCompleteBooster(rec) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = emerald,
+                    contentColor = NeuroFlowPaletteV2.onAccentColor(emerald)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("energy_booster_nudge_done_btn")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(text = rec.emoji, fontSize = 22.sp)
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "ENERGY COACH",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = emerald,
-                                letterSpacing = 0.8.sp
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = emerald.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = rec.boostBadgeLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
-                                    color = emerald,
-                                    fontSize = 10.sp,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = proposal.headline,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onSnoozeLater,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("energy_booster_nudge_dismiss_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Snooze energy suggestion",
-                        tint = NeuroFlowThemeV2Colors.TextTertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Log ${rec.title}",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.sp,
+                    maxLines = 1
+                )
             }
 
-            Text(
-                text = proposal.body,
-                style = MaterialTheme.typography.bodySmall,
-                color = NeuroFlowThemeV2Colors.TextSecondary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = { onCompleteBooster(rec) },
+            if (rec.supportsTimer) {
+                FilledTonalButton(
+                    onClick = { onStartTimer(rec.durationMinutes) },
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = emerald,
-                        contentColor = Color(0xFF042F2E)
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = emerald.copy(alpha = 0.16f),
+                        contentColor = emerald
                     ),
                     modifier = Modifier
-                        .weight(1f)
                         .heightIn(min = 48.dp)
-                        .testTag("energy_booster_nudge_done_btn")
+                        .testTag("energy_booster_nudge_timer_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Check,
+                        imageVector = Icons.Default.Timer,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Log ${rec.title}",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp,
-                        maxLines = 1
-                    )
+                    Text("${rec.durationMinutes}m", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
-
-                if (rec.supportsTimer) {
-                    FilledTonalButton(
-                        onClick = { onStartTimer(rec.durationMinutes) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = emerald.copy(alpha = 0.16f),
-                            contentColor = emerald
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("energy_booster_nudge_timer_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Timer,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("${rec.durationMinutes}m", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onSnoozeLater,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("energy_booster_nudge_later_btn")
-                    ) {
-                        Text(
-                            text = "Later",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
-                    }
+            } else {
+                OutlinedButton(
+                    onClick = onSnoozeLater,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("energy_booster_nudge_later_btn")
+                ) {
+                    Text(
+                        text = "Later",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
                 }
             }
         }
@@ -1347,7 +1600,8 @@ fun SmartAssistantOverlayHost(
     onCompleteEnergyBoosterNudge: (com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation) -> Unit = {},
     onSnoozeEnergyBoosterNudge: () -> Unit = {}
 ) {
-    val due = state.dueCheckIn
+    val dueProposal = state.dueCheckInProposal
+    val due = dueProposal?.config ?: state.dueCheckIn
     val restCheckIn = state.activeRestCheckIn
     val boosterNudge = state.activeEnergyBoosterNudge
     val nudge = state.activeWellnessNudge
@@ -1356,7 +1610,10 @@ fun SmartAssistantOverlayHost(
 
     AnimatedVisibility(
         visible = hasCard,
-        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+        enter = slideInVertically(
+            initialOffsetY = { it / 2 },
+            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+        ) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
         modifier = modifier
     ) {
@@ -1372,6 +1629,7 @@ fun SmartAssistantOverlayHost(
             if (due != null) {
                 SmartCheckInPopupCard(
                     type = due.type,
+                    proposal = dueProposal,
                     onLogAtTime = { ts, detail, dur -> onLogCheckIn(due.type, ts, detail, dur) },
                     onLogSleep = onLogSleep,
                     onSnoozeUntil = { target -> onSnoozeCheckIn(due.type, target) },

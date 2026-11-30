@@ -6,31 +6,146 @@ import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.entity.SleepLogEntity
 import com.neuroflow.app.data.local.parsePhysiologicalLogs
 import com.neuroflow.app.data.local.parseStimulantLogs
+import com.neuroflow.app.domain.scheduler.SchedulingContextFactory
+import com.neuroflow.app.domain.service.ChronotypeProfile
 import com.neuroflow.app.domain.service.StimulantDoseBout
+import com.neuroflow.app.domain.service.computeLatestSafeStimulantCutoffMinute
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.abs
 
 object ProactiveCheckInCoordinator {
 
-    private const val PROMPT_SPACING_COOLDOWN_MS = 20 * 60_000L
+    const val GLOBAL_POPUP_COOLDOWN_MS = 20 * 60_000L
+    const val MAX_GENTLE_RETRIES = 2
+    const val DEFAULT_QUICK_SNOOZE_MINUTES = 25
+    const val DISMISS_FOLLOW_UP_MINUTES = 35
+    private const val SNOOZE_EXPIRY_GRACE_MINUTES = 45
+    private const val MAX_DAILY_CAFFEINE_MG_FOR_PROMPT = 250.0
+    private const val MIN_MINUTES_BEFORE_BED_FOR_NAP = 360
+    private const val RECENT_MEAL_SNACK_SUPPRESSION_MS = 120 * 60_000L
 
     /**
-     * Evaluates whether a proactive in-app check-in prompt is currently due.
-     *
-     * Rules:
-     * - Never interrupts an active focus timer session.
-     * - Respects master switch and per-log enabled flags.
-     * - Prompts after [CheckInConfigEntry.defaultMinuteOfDay] for PENDING items,
-     *   or immediately after [CheckInDailyRecord.snoozedUntilMillis] for SNOOZED items.
-     * - Enforces a 20-minute spacing cooldown between consecutive non-snoozed prompts.
+     * Unified timestamp of the most recent interaction with ANY proactive assistant popup
+     * (Check-In, Wellness Nudge, Energy Booster Nudge, or Burnout Rest Check-In).
+     */
+    fun lastGlobalPopupInteractionMillis(prefs: UserPreferences): Long = maxOf(
+        prefs.lastCheckInPromptAtMillis,
+        prefs.lastWellnessNudgeDismissedAtMillis,
+        prefs.lastEnergyBoosterNudgeAtMillis,
+        prefs.lastRestCheckInPromptAtMillis
+    )
+
+    /**
+     * Returns true when any proactive popup was recently logged, snoozed, skipped, or dismissed
+     * within [GLOBAL_POPUP_COOLDOWN_MS] so multiple popups never pile up back-to-back.
+     */
+    fun isInGlobalPopupCooldown(prefs: UserPreferences, nowMillis: Long): Boolean {
+        val lastInteraction = lastGlobalPopupInteractionMillis(prefs)
+        return lastInteraction > 0L && (nowMillis - lastInteraction) in 0 until GLOBAL_POPUP_COOLDOWN_MS
+    }
+
+    /**
+     * Resolves the active clock-minute window `(startMinute, endMinute)` for a check-in.
+     * - If the user explicitly customized this check-in's time in Settings, respects [CheckInConfigEntry.defaultMinuteOfDay].
+     * - Otherwise adapts dynamically to the user's `wakeUpHour`, `sleepHour`, and resolved chronotype.
+     * - Caps `CAFFEINE` at the safe circadian stimulant cutoff and `NAP` at 6 hours before bedtime.
+     */
+    fun resolveEffectiveWindow(
+        cfg: CheckInConfigEntry,
+        prefs: UserPreferences
+    ): Pair<Int, Int> {
+        val wakeMin = prefs.wakeUpHour.coerceIn(0, 23) * 60
+        val rawBedMin = prefs.sleepHour.coerceIn(0, 23) * 60
+        val bedMinForSchedule = if (rawBedMin <= wakeMin) rawBedMin + 1440 else rawBedMin
+
+        val chronotypeShift = when (SchedulingContextFactory.resolveChronotype(prefs)) {
+            ChronotypeProfile.DEFINITE_MORNING -> -30
+            ChronotypeProfile.MODERATE_MORNING -> -15
+            ChronotypeProfile.INTERMEDIATE -> 0
+            ChronotypeProfile.MODERATE_EVENING -> 20
+            ChronotypeProfile.DEFINITE_EVENING -> 35
+        }
+
+        val startMin = if (cfg.isUserCustomized) {
+            cfg.defaultMinuteOfDay.coerceIn(0, 1439)
+        } else {
+            val baseStart = when (cfg.type) {
+                CheckInLogType.SLEEP_RECAP -> wakeMin + 30
+                CheckInLogType.BREAKFAST -> wakeMin + 120
+                CheckInLogType.CAFFEINE -> wakeMin + 180
+                CheckInLogType.LUNCH -> wakeMin + 360
+                CheckInLogType.NAP -> wakeMin + 480
+                CheckInLogType.SNACKS -> wakeMin + 540
+                CheckInLogType.WORKOUT -> wakeMin + 660
+                CheckInLogType.DINNER -> bedMinForSchedule - 180
+            }
+            val shifted = baseStart + chronotypeShift
+            if (cfg.type == CheckInLogType.SLEEP_RECAP) {
+                shifted.coerceIn(maxOf(wakeMin + 15, 0), 1420)
+            } else {
+                shifted.coerceIn(0, 1420)
+            }
+        }
+
+        val rawEndMin = (startMin + cfg.type.windowDurationMinutes).coerceAtMost(1439)
+        val cappedEndMin = when (cfg.type) {
+            CheckInLogType.CAFFEINE -> {
+                val safeCutoff = computeLatestSafeStimulantCutoffMinute(prefs.sleepHour)
+                if (safeCutoff >= wakeMin) minOf(rawEndMin, safeCutoff) else rawEndMin
+            }
+            CheckInLogType.NAP -> {
+                val latestSafeNapMin = (bedMinForSchedule - MIN_MINUTES_BEFORE_BED_FOR_NAP).coerceAtMost(1439)
+                minOf(rawEndMin, latestSafeNapMin)
+            }
+            else -> rawEndMin
+        }
+
+        return startMin to cappedEndMin
+    }
+
+    /**
+     * Backward-compatible entry point returning the due [CheckInConfigEntry], if any.
      */
     fun evaluateNextDueCheckIn(
         prefs: UserPreferences,
         nowMillis: Long,
         isFocusSessionActive: Boolean,
         sleepLogs: List<SleepLogEntity> = emptyList(),
-        zoneId: ZoneId = ZoneId.systemDefault()
-    ): CheckInConfigEntry? {
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        usableEnergy: Int? = null,
+        sleepPressureS: Double? = null
+    ): CheckInConfigEntry? = evaluateNextDueCheckInProposal(
+        prefs = prefs,
+        nowMillis = nowMillis,
+        isFocusSessionActive = isFocusSessionActive,
+        sleepLogs = sleepLogs,
+        zoneId = zoneId,
+        usableEnergy = usableEnergy,
+        sleepPressureS = sleepPressureS
+    )?.config
+
+    /**
+     * Evaluates the highest-priority timely, relevant proactive check-in with rich UI context.
+     *
+     * Rules:
+     * 1. Never interrupts an active focus timer session.
+     * 2. Respects master switch and per-log enabled flags.
+     * 3. Matured snoozes / gentle follow-ups fire promptly (overriding global cooldown) as long as
+     *    the item is still unlogged, contextually relevant, and within the window + grace period.
+     * 4. Pending check-ins respect the unified 20-minute cross-popup cooldown, expire automatically
+     *    once past their active window (no stale morning prompts in the evening), adapt to wake/bed/
+     *    chronotype, and suppress irrelevant prompts (late caffeine, unneeded nap, post-meal snack).
+     */
+    fun evaluateNextDueCheckInProposal(
+        prefs: UserPreferences,
+        nowMillis: Long,
+        isFocusSessionActive: Boolean,
+        sleepLogs: List<SleepLogEntity> = emptyList(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        usableEnergy: Int? = null,
+        sleepPressureS: Double? = null
+    ): DueCheckInProposal? {
         if (!prefs.checkInsMasterEnabled || isFocusSessionActive) return null
 
         val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
@@ -48,48 +163,106 @@ object ProactiveCheckInCoordinator {
             it.source != "AUTO_DEFAULT" && it.endAt >= dayStartMillis - 4 * 3600_000L
         }
 
-        val inCooldown = prefs.lastCheckInPromptAtMillis > 0L &&
-            (nowMillis - prefs.lastCheckInPromptAtMillis) in 0 until PROMPT_SPACING_COOLDOWN_MS
-
-        // 1. Check matured snoozes first (user explicitly asked to be re-prompted after a chosen time)
+        // 1. Matured snoozes / timely follow-ups first (bypass global cooldown when the user asked
+        //    to be reminded or dismissed without logging yet), still subject to telemetry & window expiry.
         val maturedSnooze = configs
             .filter { it.enabled }
-            .firstOrNull { cfg ->
-                val rec = records[cfg.type]
-                rec?.status == CheckInDailyStatus.SNOOZED &&
-                    rec.snoozedUntilMillis != null &&
-                    nowMillis >= rec.snoozedUntilMillis
+            .mapNotNull { cfg ->
+                val rec = records[cfg.type] ?: return@mapNotNull null
+                if (rec.status != CheckInDailyStatus.SNOOZED || rec.snoozedUntilMillis == null) {
+                    return@mapNotNull null
+                }
+                if (nowMillis < rec.snoozedUntilMillis) return@mapNotNull null
+
+                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs)
+                if (effectiveEnd < effectiveStart) return@mapNotNull null
+                if (nowMinuteOfDay > effectiveEnd + SNOOZE_EXPIRY_GRACE_MINUTES) return@mapNotNull null
+
+                if (isAlreadyCoveredByTelemetry(
+                        type = cfg.type,
+                        effectiveStartMinute = effectiveStart,
+                        physLogsToday = physLogsToday,
+                        stimLogsToday = stimLogsToday,
+                        hasSleepLogToday = hasSleepLogToday,
+                        zoneId = zoneId
+                    )
+                ) return@mapNotNull null
+
+                if (!isContextuallyRelevant(
+                        type = cfg.type,
+                        prefs = prefs,
+                        nowMillis = nowMillis,
+                        nowMinuteOfDay = nowMinuteOfDay,
+                        physLogsToday = physLogsToday,
+                        stimLogsToday = stimLogsToday,
+                        usableEnergy = usableEnergy,
+                        sleepPressureS = sleepPressureS
+                    )
+                ) return@mapNotNull null
+
+                buildProposal(
+                    cfg = cfg,
+                    effectiveStart = effectiveStart,
+                    effectiveEnd = effectiveEnd,
+                    nowMinuteOfDay = nowMinuteOfDay,
+                    isFollowUp = true,
+                    retryCount = rec.retryCount
+                )
             }
+            .maxByOrNull { it.effectiveStartMinute }
+
         if (maturedSnooze != null) return maturedSnooze
 
-        if (inCooldown) return null
+        // 2. Enforce unified global cooldown across all popup families for fresh prompts.
+        if (isInGlobalPopupCooldown(prefs, nowMillis)) return null
 
-        // 2. Check pending enabled check-ins whose configured clock time has passed today
-        val dueCandidates = configs
-            .filter { it.enabled && nowMinuteOfDay >= it.defaultMinuteOfDay }
-            .filter { cfg ->
+        // 3. Evaluate pending enabled check-ins strictly inside their active, relevant window.
+        val activeDueCandidates = configs
+            .filter { it.enabled }
+            .mapNotNull { cfg ->
                 val rec = records[cfg.type]
                 if (rec != null && rec.status != CheckInDailyStatus.PENDING) {
-                    return@filter false
+                    return@mapNotNull null
                 }
-                // Avoid re-asking if already logged via manual quick-log earlier today
-                !isAlreadyCoveredByTelemetry(
-                    type = cfg.type,
-                    defaultMinuteOfDay = cfg.defaultMinuteOfDay,
-                    physLogsToday = physLogsToday,
-                    stimLogsToday = stimLogsToday,
-                    hasSleepLogToday = hasSleepLogToday,
-                    zoneId = zoneId
+
+                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs)
+                if (effectiveEnd < effectiveStart) return@mapNotNull null
+                if (nowMinuteOfDay !in effectiveStart..effectiveEnd) return@mapNotNull null
+
+                if (isAlreadyCoveredByTelemetry(
+                        type = cfg.type,
+                        effectiveStartMinute = effectiveStart,
+                        physLogsToday = physLogsToday,
+                        stimLogsToday = stimLogsToday,
+                        hasSleepLogToday = hasSleepLogToday,
+                        zoneId = zoneId
+                    )
+                ) return@mapNotNull null
+
+                if (!isContextuallyRelevant(
+                        type = cfg.type,
+                        prefs = prefs,
+                        nowMillis = nowMillis,
+                        nowMinuteOfDay = nowMinuteOfDay,
+                        physLogsToday = physLogsToday,
+                        stimLogsToday = stimLogsToday,
+                        usableEnergy = usableEnergy,
+                        sleepPressureS = sleepPressureS
+                    )
+                ) return@mapNotNull null
+
+                buildProposal(
+                    cfg = cfg,
+                    effectiveStart = effectiveStart,
+                    effectiveEnd = effectiveEnd,
+                    nowMinuteOfDay = nowMinuteOfDay,
+                    isFollowUp = false,
+                    retryCount = rec?.retryCount ?: 0
                 )
             }
 
-        // Prioritize the most recently passed window (within the last 4 hours) so morning items
-        // don't hijack an evening session when opening the app late.
-        val recentDue = dueCandidates
-            .filter { (nowMinuteOfDay - it.defaultMinuteOfDay) <= 240 }
-            .maxByOrNull { it.defaultMinuteOfDay }
-
-        return recentDue ?: dueCandidates.maxByOrNull { it.defaultMinuteOfDay }
+        // Prioritize the most recently opened active window so current meals/events take precedence.
+        return activeDueCandidates.maxByOrNull { it.effectiveStartMinute }
     }
 
     fun buildTodayLogbookEntries(
@@ -113,6 +286,7 @@ object ProactiveCheckInCoordinator {
             .maxByOrNull { it.endAt }
 
         return configs.map { cfg ->
+            val (effectiveStart, _) = resolveEffectiveWindow(cfg, prefs)
             val rec = records[cfg.type]
             if (rec != null && rec.status != CheckInDailyStatus.PENDING) {
                 DailyLogbookEntry(
@@ -121,12 +295,12 @@ object ProactiveCheckInCoordinator {
                     loggedAtMillis = rec.loggedAtMillis,
                     snoozedUntilMillis = rec.snoozedUntilMillis,
                     detailLabel = rec.detailLabel,
-                    defaultMinuteOfDay = cfg.defaultMinuteOfDay
+                    defaultMinuteOfDay = effectiveStart
                 )
             } else {
                 val inferredTs = findMatchingTelemetryTimestamp(
                     type = cfg.type,
-                    defaultMinuteOfDay = cfg.defaultMinuteOfDay,
+                    effectiveStartMinute = effectiveStart,
                     physLogsToday = physLogsToday,
                     stimLogsToday = stimLogsToday,
                     latestSleep = latestSleep,
@@ -146,22 +320,99 @@ object ProactiveCheckInCoordinator {
                         status = CheckInDailyStatus.LOGGED,
                         loggedAtMillis = inferredTs,
                         detailLabel = inferredDetail,
-                        defaultMinuteOfDay = cfg.defaultMinuteOfDay
+                        defaultMinuteOfDay = effectiveStart
                     )
                 } else {
                     DailyLogbookEntry(
                         type = cfg.type,
                         status = CheckInDailyStatus.PENDING,
-                        defaultMinuteOfDay = cfg.defaultMinuteOfDay
+                        defaultMinuteOfDay = effectiveStart
                     )
                 }
             }
         }
     }
 
+    private fun buildProposal(
+        cfg: CheckInConfigEntry,
+        effectiveStart: Int,
+        effectiveEnd: Int,
+        nowMinuteOfDay: Int,
+        isFollowUp: Boolean,
+        retryCount: Int
+    ): DueCheckInProposal {
+        val remainingMinutes = (effectiveEnd - nowMinuteOfDay).coerceAtLeast(0)
+        val suggestedSnooze = if (remainingMinutes in 15..35) 15 else DEFAULT_QUICK_SNOOZE_MINUTES
+
+        val contextBadge = when {
+            isFollowUp && retryCount > 0 -> "FOLLOW-UP"
+            isFollowUp -> "REMINDER"
+            remainingMinutes in 1..45 -> "CLOSING IN ${remainingMinutes}M"
+            cfg.type == CheckInLogType.SLEEP_RECAP -> "MORNING RECAP"
+            else -> "${SmartAssistantCodecs.formatMinuteOfDay(effectiveStart)} WINDOW"
+        }
+
+        val reasonSubtitle = if (isFollowUp) {
+            "Checking back in — ${cfg.type.impactHint.replaceFirstChar { it.lowercase() }}"
+        } else {
+            cfg.type.impactHint
+        }
+
+        return DueCheckInProposal(
+            config = cfg,
+            effectiveStartMinute = effectiveStart,
+            effectiveEndMinute = effectiveEnd,
+            contextBadge = contextBadge,
+            reasonSubtitle = reasonSubtitle,
+            isFollowUp = isFollowUp,
+            suggestedSnoozeMinutes = suggestedSnooze
+        )
+    }
+
+    private fun isContextuallyRelevant(
+        type: CheckInLogType,
+        prefs: UserPreferences,
+        nowMillis: Long,
+        nowMinuteOfDay: Int,
+        physLogsToday: List<PhysiologicalEventLog>,
+        stimLogsToday: List<StimulantDoseBout>,
+        usableEnergy: Int?,
+        sleepPressureS: Double?
+    ): Boolean {
+        val wakeMin = prefs.wakeUpHour.coerceIn(0, 23) * 60
+        val rawBedMin = prefs.sleepHour.coerceIn(0, 23) * 60
+        val bedMin = if (rawBedMin <= wakeMin) rawBedMin + 1440 else rawBedMin
+
+        return when (type) {
+            CheckInLogType.CAFFEINE -> {
+                val safeCutoff = computeLatestSafeStimulantCutoffMinute(prefs.sleepHour)
+                val pastSafeCutoff = safeCutoff >= wakeMin && nowMinuteOfDay > safeCutoff
+                val totalCaffeineMgToday = stimLogsToday.sumOf { it.doseMg }
+                !pastSafeCutoff && totalCaffeineMgToday < MAX_DAILY_CAFFEINE_MG_FOR_PROMPT
+            }
+            CheckInLogType.NAP -> {
+                val minutesUntilBedtime = bedMin - nowMinuteOfDay
+                if (minutesUntilBedtime < MIN_MINUTES_BEFORE_BED_FOR_NAP) return false
+                val highEnergyLowPressure = usableEnergy != null &&
+                    sleepPressureS != null &&
+                    usableEnergy > 68 &&
+                    sleepPressureS < 0.45
+                !highEnergyLowPressure
+            }
+            CheckInLogType.SNACKS -> {
+                val ateMealRecently = physLogsToday.any { log ->
+                    log.type == PhysiologicalEventType.MEAL &&
+                        (nowMillis - log.timestampMillis) in 0L..RECENT_MEAL_SNACK_SUPPRESSION_MS
+                }
+                !ateMealRecently
+            }
+            else -> true
+        }
+    }
+
     private fun isAlreadyCoveredByTelemetry(
         type: CheckInLogType,
-        defaultMinuteOfDay: Int,
+        effectiveStartMinute: Int,
         physLogsToday: List<PhysiologicalEventLog>,
         stimLogsToday: List<StimulantDoseBout>,
         hasSleepLogToday: Boolean,
@@ -178,7 +429,7 @@ object ProactiveCheckInCoordinator {
                         log.type == PhysiologicalEventType.MEAL && run {
                             val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
                             val m = z.hour * 60 + z.minute
-                            kotlin.math.abs(m - defaultMinuteOfDay) <= 135
+                            abs(m - effectiveStartMinute) <= 135
                         }
                     )
                 }
@@ -188,7 +439,7 @@ object ProactiveCheckInCoordinator {
                     if (log.type != PhysiologicalEventType.MEAL) return@any false
                     val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
                     val m = z.hour * 60 + z.minute
-                    kotlin.math.abs(m - defaultMinuteOfDay) <= 135
+                    abs(m - effectiveStartMinute) <= 135
                 }
             }
         }
@@ -196,7 +447,7 @@ object ProactiveCheckInCoordinator {
 
     private fun findMatchingTelemetryTimestamp(
         type: CheckInLogType,
-        defaultMinuteOfDay: Int,
+        effectiveStartMinute: Int,
         physLogsToday: List<PhysiologicalEventLog>,
         stimLogsToday: List<StimulantDoseBout>,
         latestSleep: SleepLogEntity?,
@@ -216,7 +467,7 @@ object ProactiveCheckInCoordinator {
                         .firstOrNull { log ->
                             val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
                             val m = z.hour * 60 + z.minute
-                            kotlin.math.abs(m - defaultMinuteOfDay) <= 135
+                            abs(m - effectiveStartMinute) <= 135
                         }?.timestampMillis
             }
             CheckInLogType.BREAKFAST, CheckInLogType.LUNCH, CheckInLogType.DINNER -> {
@@ -224,7 +475,7 @@ object ProactiveCheckInCoordinator {
                     .firstOrNull { log ->
                         val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
                         val m = z.hour * 60 + z.minute
-                        kotlin.math.abs(m - defaultMinuteOfDay) <= 135
+                        abs(m - effectiveStartMinute) <= 135
                     }?.timestampMillis
             }
         }

@@ -17,6 +17,7 @@ import com.neuroflow.app.domain.assistant.CheckInDailyRecord
 import com.neuroflow.app.domain.assistant.CheckInDailyStatus
 import com.neuroflow.app.domain.assistant.CheckInLogType
 import com.neuroflow.app.domain.assistant.DailyLogbookEntry
+import com.neuroflow.app.domain.assistant.DueCheckInProposal
 import com.neuroflow.app.domain.assistant.ProactiveCheckInCoordinator
 import com.neuroflow.app.domain.assistant.RestBreakSource
 import com.neuroflow.app.domain.assistant.RestCheckInProposal
@@ -48,7 +49,8 @@ import java.time.ZoneId
 import javax.inject.Inject
 
 data class SmartAssistantUiState(
-    val dueCheckIn: CheckInConfigEntry? = null,
+    val dueCheckInProposal: DueCheckInProposal? = null,
+    val dueCheckIn: CheckInConfigEntry? = dueCheckInProposal?.config,
     val activeRestCheckIn: RestCheckInProposal? = null,
     val burnoutRiskState: BurnoutRiskState = BurnoutRiskState(),
     val breakTimer: ActiveBreakTimerState = ActiveBreakTimerState(),
@@ -104,14 +106,25 @@ class SmartAssistantViewModel @Inject constructor(
         val epochDay = SmartAssistantCodecs.currentEpochDay(nowMillis, zoneId)
         val isFocusRunning = activeFocus != null && !activeFocus.isPaused
 
-        val rawDue = ProactiveCheckInCoordinator.evaluateNextDueCheckIn(
+        val (snapshot, _) = computeEnergyUiState(
+            circadianEnergyService = circadianEnergyService,
+            sleepTelemetryRepository = sleepTelemetryRepository,
+            prefs = prefs,
+            sleepLogs = sleepLogs,
+            nowMillis = nowMillis
+        )
+
+        val rawDueProposal = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
             prefs = prefs,
             nowMillis = nowMillis,
             isFocusSessionActive = isFocusRunning,
             sleepLogs = sleepLogs,
-            zoneId = zoneId
+            zoneId = zoneId,
+            usableEnergy = snapshot.usableEnergy,
+            sleepPressureS = snapshot.homeostaticPressureS
         )
-        val dueCheckIn = rawDue?.takeUnless { it.type in dismissedTypes }
+        val dueCheckInProposal = rawDueProposal?.takeUnless { it.type in dismissedTypes }
+        val dueCheckIn = dueCheckInProposal?.config
 
         val todayLogbook = ProactiveCheckInCoordinator.buildTodayLogbookEntries(
             prefs = prefs,
@@ -120,13 +133,7 @@ class SmartAssistantViewModel @Inject constructor(
             zoneId = zoneId
         )
 
-        val (snapshot, _) = computeEnergyUiState(
-            circadianEnergyService = circadianEnergyService,
-            sleepTelemetryRepository = sleepTelemetryRepository,
-            prefs = prefs,
-            sleepLogs = sleepLogs,
-            nowMillis = nowMillis
-        )
+        val inGlobalPopupCooldown = ProactiveCheckInCoordinator.isInGlobalPopupCooldown(prefs, nowMillis)
 
         val burnoutRiskState = BurnoutGuardEngine.evaluateBurnoutRisk(
             prefs = prefs,
@@ -138,7 +145,8 @@ class SmartAssistantViewModel @Inject constructor(
             zoneId = zoneId
         )
 
-        val activeRestCheckIn = if (dueCheckIn == null) {
+        val hasMaturedRestSnooze = prefs.nextRestCheckInAllowedAtMillis in 1L..nowMillis
+        val activeRestCheckIn = if (dueCheckIn == null && (!inGlobalPopupCooldown || hasMaturedRestSnooze)) {
             BurnoutGuardEngine.evaluatePersistentRestCheckIn(
                 prefs = prefs,
                 riskState = burnoutRiskState,
@@ -172,7 +180,12 @@ class SmartAssistantViewModel @Inject constructor(
                 )
             }
 
-        val activeEnergyBoosterNudge = if (dueCheckIn == null && activeRestCheckIn == null && !breakTimer.isActive) {
+        val activeEnergyBoosterNudge = if (
+            dueCheckIn == null &&
+            activeRestCheckIn == null &&
+            !breakTimer.isActive &&
+            !inGlobalPopupCooldown
+        ) {
             val recs = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recommendBoosters(
                 prefs = prefs,
                 snapshot = snapshot,
@@ -194,7 +207,13 @@ class SmartAssistantViewModel @Inject constructor(
             null
         }
 
-        val wellnessNudge = if (dueCheckIn == null && activeRestCheckIn == null && activeEnergyBoosterNudge == null && !breakTimer.isActive) {
+        val wellnessNudge = if (
+            dueCheckIn == null &&
+            activeRestCheckIn == null &&
+            activeEnergyBoosterNudge == null &&
+            !breakTimer.isActive &&
+            !inGlobalPopupCooldown
+        ) {
             WellnessNudgeEvaluator.evaluateWellnessNudge(
                 prefs = prefs,
                 usableEnergy = snapshot.usableEnergy,
@@ -211,6 +230,7 @@ class SmartAssistantViewModel @Inject constructor(
         val hydrationCount = if (prefs.todayHydrationEpochDay == epochDay) prefs.todayHydrationCount else 0
 
         SmartAssistantUiState(
+            dueCheckInProposal = dueCheckInProposal,
             dueCheckIn = dueCheckIn,
             activeRestCheckIn = activeRestCheckIn,
             burnoutRiskState = burnoutRiskState,
@@ -396,18 +416,33 @@ class SmartAssistantViewModel @Inject constructor(
         }
     }
 
+    fun quickSnoozeCheckIn(
+        type: CheckInLogType,
+        minutes: Int = ProactiveCheckInCoordinator.DEFAULT_QUICK_SNOOZE_MINUTES
+    ) {
+        val safeMins = minutes.coerceIn(10, 120)
+        snoozeCheckInUntil(type, System.currentTimeMillis() + safeMins * 60_000L)
+    }
+
     fun snoozeCheckInUntil(type: CheckInLogType, targetMillis: Long) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val zoneId = ZoneId.systemDefault()
             val epochDay = SmartAssistantCodecs.currentEpochDay(now, zoneId)
             val safeTarget = maxOf(targetMillis, now + 5 * 60_000L)
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val existingRetry = SmartAssistantCodecs.parseDailyCheckInState(
+                prefs.dailyCheckInStateJson,
+                epochDay
+            )[type]?.retryCount ?: 0
+
             preferencesDataStore.updateDailyCheckInRecord(
                 epochDay = epochDay,
                 record = CheckInDailyRecord(
                     type = type,
                     status = CheckInDailyStatus.SNOOZED,
-                    snoozedUntilMillis = safeTarget
+                    snoozedUntilMillis = safeTarget,
+                    retryCount = existingRetry
                 ),
                 promptHandledAtMillis = now
             )
@@ -435,7 +470,53 @@ class SmartAssistantViewModel @Inject constructor(
     }
 
     fun dismissCheckInTemporarily(type: CheckInLogType) {
-        _sessionDismissedTypes.value = _sessionDismissedTypes.value + type
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val zoneId = ZoneId.systemDefault()
+            val zdt = java.time.Instant.ofEpochMilli(now).atZone(zoneId)
+            val epochDay = zdt.toLocalDate().toEpochDay()
+            val nowMinute = zdt.hour * 60 + zdt.minute
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val configs = SmartAssistantCodecs.parseCheckInConfigs(prefs.checkInConfigJson)
+            val cfg = configs.firstOrNull { it.type == type } ?: CheckInConfigEntry(type)
+            val (_, effectiveEnd) = ProactiveCheckInCoordinator.resolveEffectiveWindow(cfg, prefs)
+            val existingRetry = SmartAssistantCodecs.parseDailyCheckInState(
+                prefs.dailyCheckInStateJson,
+                epochDay
+            )[type]?.retryCount ?: 0
+
+            val remainingMinutes = effectiveEnd - nowMinute
+            val followUpMinutes = ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES
+            val canScheduleFollowUp = existingRetry < ProactiveCheckInCoordinator.MAX_GENTLE_RETRIES &&
+                remainingMinutes >= followUpMinutes
+
+            if (canScheduleFollowUp) {
+                val followUpTarget = now + followUpMinutes * 60_000L
+                preferencesDataStore.updateDailyCheckInRecord(
+                    epochDay = epochDay,
+                    record = CheckInDailyRecord(
+                        type = type,
+                        status = CheckInDailyStatus.SNOOZED,
+                        snoozedUntilMillis = followUpTarget,
+                        retryCount = existingRetry + 1
+                    ),
+                    promptHandledAtMillis = now
+                )
+                _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
+                _toastMessage.value = "Okay — I'll check back about ${type.displayName.lowercase()} in ${followUpMinutes}m"
+            } else {
+                preferencesDataStore.updateDailyCheckInRecord(
+                    epochDay = epochDay,
+                    record = CheckInDailyRecord(
+                        type = type,
+                        status = CheckInDailyStatus.SKIPPED,
+                        retryCount = existingRetry
+                    ),
+                    promptHandledAtMillis = now
+                )
+                _sessionDismissedTypes.value = _sessionDismissedTypes.value + type
+            }
+        }
     }
 
     fun logHydrationDrink() {
@@ -625,6 +706,8 @@ class SmartAssistantViewModel @Inject constructor(
                     )
                 }
             }
+            // Enforce unified global popup cooldown after completing any booster from the popup
+            preferencesDataStore.snoozeEnergyBoosterNudge(snoozeMinutes = 20, nowMillis = now)
             _toastMessage.value = "${rec.emoji} ${rec.title} logged — energy curve updated!"
         }
     }

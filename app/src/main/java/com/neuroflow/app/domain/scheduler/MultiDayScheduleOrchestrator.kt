@@ -178,7 +178,12 @@ class MultiDayScheduleOrchestrator @Inject constructor(
             val allBlockedForCapacity = busyWindows +
                 resolvedDay.protectedSlots.map { it.resolveForDate(currentDate, zoneId) } +
                 resolvedDay.naps.map { TimeSlotWindow(it.startMillis, it.endMillis) } +
-                resolvedDay.physiologicalBlocks.map { it.toTimeSlotWindow(currentDate, zoneId) }
+                resolvedDay.physiologicalBlocks
+                    .filter {
+                        it.category != com.neuroflow.app.domain.service.CognitiveBlockCategory.HYDRATION &&
+                            it.category != com.neuroflow.app.domain.service.CognitiveBlockCategory.SNACK
+                    }
+                    .map { it.toTimeSlotWindow(currentDate, zoneId) }
             val openCalendarMinutes = computeOpenMinutesInWindow(effectiveStart, workEndMillis, allBlockedForCapacity)
 
             DayHorizonContext(

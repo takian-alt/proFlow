@@ -760,10 +760,17 @@ class PlanViewModelV2 @Inject constructor(
 
     fun toggleBlueprintTask(taskId: String, isIncluded: Boolean) {
         val current = _blueprintIncludedTaskIds.value.toMutableSet()
+        val blueprint = _dailyBlueprint.value
+        val baseId = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(taskId)
+        val groupIds = blueprint?.items
+            ?.map { it.task.id }
+            ?.filter { com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(it) == baseId }
+            ?.ifEmpty { listOf(taskId) }
+            ?: listOf(taskId)
         if (isIncluded) {
-            current.add(taskId)
+            current.addAll(groupIds)
         } else {
-            current.remove(taskId)
+            current.removeAll(groupIds.toSet())
         }
         _blueprintIncludedTaskIds.value = current
     }
@@ -1143,6 +1150,7 @@ class PlanViewModelV2 @Inject constructor(
                         existingPart2.id !in focusedTaskIds
                     ) {
                         context?.let { AutonomyNudgeEngine.cancelNudge(it, existingPart2.id) }
+                        calendarSyncRepository?.deleteTaskEvent(existingPart2.id)
                         taskRepository.delete(existingPart2)
                     }
 
@@ -1462,9 +1470,9 @@ class PlanViewModelV2 @Inject constructor(
                         ) continue
 
                         placedBaseIds.add(baseId)
-                        val (startDay, timeOffset) = ScheduleAutoTasksWorker.splitMillisToDateAndTime(primary.window.startMillis)
+                        val (startDay, timeOffset) = ScheduleAutoTasksWorker.splitMillisToDateAndTime(primary.window.startMillis, zoneId)
                         val cleanTitle = fresh.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").trim()
-                        val isSplit = placements.size > 1 || primary.task.id.contains("#part1")
+                        val isSplit = placements.size > 1 || primary.task.id.contains(Regex("""[#_]part1"""))
                         val part2Placement = placements.getOrNull(1)
                         val titleToUse = when {
                             isSplit -> "$cleanTitle (Part 1/2)"

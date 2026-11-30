@@ -131,7 +131,7 @@ object SchedulingContextFactory {
             zoneId = zoneId
         ).mondayMorningPhaseLagHours
 
-        val chronotype = ChronotypeProfile.fromString(prefs.quizChronotype ?: prefs.manualChronotype)
+        val chronotype = resolveChronotype(prefs)
         val manualPeakStartHour = if (prefs.manualPeakProfileEnabled) {
             (prefs.manualPeakAnchorMinuteOfDay / 60).coerceIn(0, 23)
         } else null
@@ -273,5 +273,25 @@ object SchedulingContextFactory {
             physiologicalBlocks = physiologicalBlocks,
             stimulantDoses = stimulantDoses
         )
+    }
+
+    /**
+     * Canonical chronotype resolution shared across auto-scheduling and proactive check-in windows:
+     * 1. Explicit manual override in Settings
+     * 2. Quiz chronotype (when non-blank and quiz peak is enabled)
+     * 3. MEQ score band (when recorded)
+     * 4. INTERMEDIATE default
+     */
+    fun resolveChronotype(prefs: UserPreferences): ChronotypeProfile = when {
+        !prefs.manualChronotype.isNullOrBlank() -> ChronotypeProfile.fromString(prefs.manualChronotype)
+        prefs.quizPeakEnabled && !prefs.quizChronotype.isNullOrBlank() -> ChronotypeProfile.fromString(prefs.quizChronotype)
+        prefs.meqScore > 0 -> when {
+            prefs.meqScore >= 70 -> ChronotypeProfile.DEFINITE_MORNING
+            prefs.meqScore >= 59 -> ChronotypeProfile.MODERATE_MORNING
+            prefs.meqScore >= 42 -> ChronotypeProfile.INTERMEDIATE
+            prefs.meqScore >= 31 -> ChronotypeProfile.MODERATE_EVENING
+            else -> ChronotypeProfile.DEFINITE_EVENING
+        }
+        else -> ChronotypeProfile.INTERMEDIATE
     }
 }

@@ -652,7 +652,12 @@ class DefaultTaskSchedulerService @Inject constructor(
         val horizonStart = if (isPast) dayEndMillis else if (isToday) max(nowMillis - 15 * 60_000L, effectiveWakeStart) else effectiveWakeStart
         var freeIntervals = mutableListOf(TimeSlotWindow(horizonStart, dayEndMillis))
         val napWindows = naps.map { TimeSlotWindow(it.startMillis, it.endMillis) }
-        val physioWindows = physiologicalBlocks.map { it.toTimeSlotWindow(dayDate, zoneId) }
+        val physioWindows = physiologicalBlocks
+            .filter {
+                it.category != CognitiveBlockCategory.HYDRATION &&
+                    it.category != CognitiveBlockCategory.SNACK
+            }
+            .map { it.toTimeSlotWindow(dayDate, zoneId) }
         val allBlocked = busyWindows + protectedSlots.map { it.resolveForDate(dayDate, zoneId) } + napWindows + physioWindows
         for (blocked in allBlocked) {
             freeIntervals = subtractInterval(freeIntervals, blocked)

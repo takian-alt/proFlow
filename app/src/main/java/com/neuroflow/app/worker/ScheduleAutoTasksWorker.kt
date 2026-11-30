@@ -107,17 +107,58 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             return anchor.toInstant().toEpochMilli()
         }
 
-        internal fun splitMillisToDateAndTime(millis: Long): Pair<Long, Long> {
-            val dateStart = Calendar.getInstance().apply {
-                timeInMillis = millis
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val dateMillis = dateStart.timeInMillis
-            val timeOffset = millis - dateMillis
+        internal fun splitMillisToDateAndTime(
+            millis: Long,
+            zoneId: ZoneId = ZoneId.systemDefault()
+        ): Pair<Long, Long> {
+            val zdt = Instant.ofEpochMilli(millis).atZone(zoneId)
+            val dateMillis = zdt.toLocalDate().atStartOfDay(zoneId).toInstant().toEpochMilli()
+            val timeOffset = (millis - dateMillis).coerceIn(
+                0L,
+                com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS - 1L
+            )
             return dateMillis to timeOffset
+        }
+
+        internal fun isPartBlocked(
+            task: TaskEntity,
+            activeTaskIds: Set<String>,
+            allActiveTasks: List<TaskEntity> = emptyList()
+        ): Boolean {
+            val partNumMatch = Regex("""[#_]part(\d+)""").find(task.id)
+            val partNum = partNumMatch?.groupValues?.get(1)?.toIntOrNull()
+                ?: Regex("""\(Part (\d+)/""").find(task.title)?.groupValues?.get(1)?.toIntOrNull()
+            val isContinuation = (partNum != null && partNum >= 2) ||
+                task.id.endsWith("_part2") ||
+                task.id.contains("#part2")
+            if (!isContinuation) return false
+
+            val parentSlug = task.parentTaskId ?: task.id.replace(Regex("""[#_]part\d+.*$"""), "")
+            val isParentActive = (task.parentTaskId != null && task.parentTaskId in activeTaskIds) ||
+                (parentSlug != task.id && parentSlug in activeTaskIds)
+            val hasPartRegex = task.id.contains(Regex("""[#_]part\d+"""))
+            val isPart1Active = if (hasPartRegex) {
+                val part1Id = task.id.replace(Regex("""([#_]part)\d+"""), "$1" + "1")
+                part1Id != task.id && part1Id in activeTaskIds
+            } else {
+                false
+            }
+            val isPrecedingPartActive = if (hasPartRegex && partNum != null) {
+                (1 until partNum).any { prevPart ->
+                    val prevId = task.id.replace(Regex("""([#_]part)\d+"""), "$1$prevPart")
+                    prevId != task.id && prevId in activeTaskIds
+                }
+            } else if (task.parentTaskId != null && partNum != null && partNum > 1) {
+                allActiveTasks.any { other ->
+                    other.id != task.id &&
+                        other.id in activeTaskIds &&
+                        (other.parentTaskId == task.parentTaskId || other.id == task.parentTaskId) &&
+                        (Regex("""\(Part (\d+)/""").find(other.title)?.groupValues?.get(1)?.toIntOrNull() ?: 1) < partNum
+                }
+            } else {
+                false
+            }
+            return isParentActive || isPart1Active || isPrecedingPartActive
         }
 
         internal fun buildBlockedTaskIds(
@@ -274,7 +315,7 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             for ((candidateId, prevWin) in prevWindows) {
                 val overlapsBusy = busyWindows.any { b -> overlaps(b, prevWin) }
                 val overlapsOtherPlacement = placements.any { p ->
-                    val baseId = if (p.task.id.contains("#part")) p.task.id.substringBefore("#part") else p.task.id
+                    val baseId = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(p.task.id)
                     baseId != candidateId && overlaps(p.window, prevWin)
                 }
                 val overlapsOtherPrev = prevWindows.any { (otherId, otherWin) ->
@@ -364,24 +405,7 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             val blockedTaskIds = buildBlockedTaskIds(allTasks, allKnownTasks, dayEnd)
             val activeTaskIds = allTasks.map { it.id }.toSet()
             val isPartBlocked: (TaskEntity) -> Boolean = { task ->
-                val partNumMatch = Regex("""[#_]part(\d+)""").find(task.id)
-                val partNum = partNumMatch?.groupValues?.get(1)?.toIntOrNull()
-                    ?: Regex("""\(Part (\d+)/""").find(task.title)?.groupValues?.get(1)?.toIntOrNull()
-                val isContinuation = (partNum != null && partNum >= 2) ||
-                    task.id.contains(Regex("""[#_]part\d+""")) ||
-                    task.parentTaskId != null
-                if (!isContinuation) {
-                    false
-                } else {
-                    val parentSlug = task.parentTaskId ?: task.id.replace(Regex("""[#_]part\d+.*$"""), "")
-                    val isParentActive = (task.parentTaskId != null && task.parentTaskId in activeTaskIds) ||
-                        (parentSlug != task.id && parentSlug in activeTaskIds)
-                    val isPart1Active = task.id.replace(Regex("""([#_]part)\d+"""), "$1" + "1") in activeTaskIds
-                    val isPrecedingPartActive = partNum != null && (1 until partNum).any { prevPart ->
-                        task.id.replace(Regex("""([#_]part)\d+"""), "$1$prevPart") in activeTaskIds
-                    }
-                    isParentActive || isPart1Active || isPrecedingPartActive
-                }
+                isPartBlocked(task, activeTaskIds, allTasks)
             }
             val openSessions = sessionRepository.getOpenSessions()
             val focusedTaskIds = openSessions.filter { session ->
@@ -533,20 +557,54 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
                     busyWindows = totalBusyWindows + protectedBusyWindows,
                     nowMillis = nowMillis
                 )
+                val dependentsCountById = mutableMapOf<String, Int>()
+                for (p in placements) {
+                    for (prereqId in p.task.prerequisiteIds) {
+                        dependentsCountById[prereqId] = (dependentsCountById[prereqId] ?: 0) + 1
+                    }
+                }
                 val previousSlotUtilities = mutableMapOf<String, Double>()
                 for (candidate in replanCandidates) {
                     if (candidate.id in conflictingPreviousIds) continue
                     val prevStart = candidate.resolveScheduledEpochMillis(nowMillis) ?: continue
                     val prevDuration = TaskBlockPlan.plannedMinutes(candidate).coerceAtLeast(5)
+                    val prevEnd = prevStart + prevDuration * 60_000L
                     val placementMatch = placements.firstOrNull { p ->
-                        val baseId = if (p.task.id.contains("#part")) p.task.id.substringBefore("#part") else p.task.id
-                        baseId == candidate.id
+                        com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(p.task.id) == candidate.id
                     } ?: continue
-                    val prevSnap = circadianEnergyService.evaluateSnapshotWithStimulants(
-                        timestampMillis = prevStart + (prevDuration * 30_000L),
+
+                    // Symmetric fatigue & energy sampling at previous slot so old afternoon slots
+                    // aren't artificially inflated relative to the solver's new placement score.
+                    val priorPlacements = placements.filter { p ->
+                        com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(p.task.id) != candidate.id &&
+                            p.window.endMillis <= prevStart
+                    }.sortedBy { it.window.startMillis }
+                    var simulatedFocusMinutes = 0
+                    var prevEndCursor: Long? = null
+                    for (prior in priorPlacements) {
+                        val gapMinutes = if (prevEndCursor != null) ((prior.window.startMillis - prevEndCursor) / 60_000L).toInt() else 0
+                        if (gapMinutes >= 15) {
+                            simulatedFocusMinutes = 0
+                        }
+                        simulatedFocusMinutes += prior.window.durationMinutes
+                        prevEndCursor = prior.window.endMillis
+                    }
+                    if (prevEndCursor != null && ((prevStart - prevEndCursor) / 60_000L) >= 15L) {
+                        simulatedFocusMinutes = 0
+                    }
+                    val cumulativeCognitiveLoadMinutes = priorPlacements.sumOf { p ->
+                        val weight = when (p.task.energyDemand) {
+                            com.neuroflow.app.domain.service.EnergyDemand.HIGH -> 1.25
+                            com.neuroflow.app.domain.service.EnergyDemand.MODERATE -> 0.85
+                            com.neuroflow.app.domain.service.EnergyDemand.LOW -> 0.35
+                        }
+                        p.window.durationMinutes * weight
+                    }
+                    fun evalSnapAt(ts: Long) = circadianEnergyService.evaluateSnapshotWithStimulants(
+                        timestampMillis = ts,
                         wakeTimeMillis = dayCtx.wakeTimeMillis,
                         lastSleepDurationMinutes = dayCtx.lastSleepDurationMinutes,
-                        continuousActiveFocusMinutes = 0,
+                        continuousActiveFocusMinutes = simulatedFocusMinutes,
                         zoneId = zoneId,
                         naps = dayCtx.naps,
                         chronotype = horizonCtx.chronotype,
@@ -557,12 +615,19 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
                         stimulantDoses = dayCtx.stimulantDoses,
                         socialJetlagLagHours = horizonCtx.socialJetlagLagHours
                     )
+                    val sStart = evalSnapAt(prevStart)
+                    val sMid = evalSnapAt(prevStart + (prevEnd - prevStart) / 2L)
+                    val sEnd = evalSnapAt(prevEnd)
+                    val simpsonEnergy = ((sStart.usableEnergy + 4 * sMid.usableEnergy + sEnd.usableEnergy) / 6.0).toInt().coerceIn(5, 100)
+                    val prevSnap = sMid.copy(usableEnergy = simpsonEnergy)
                     val prevScore = taskSchedulerService.evaluateTaskScoreWithFatigue(
                         task = placementMatch.task,
                         snapshot = prevSnap,
+                        dependentCount = dependentsCountById[placementMatch.task.id] ?: 0,
                         calibrationRatio = horizonCtx.calibrationRatioFor(placementMatch.task.category),
                         weights = horizonCtx.priorityWeights,
-                        referenceNowMillis = nowMillis
+                        referenceNowMillis = nowMillis,
+                        cumulativeCognitiveLoadMinutes = cumulativeCognitiveLoadMinutes
                     ).totalScore
                     val prevHour = Instant.ofEpochMilli(prevStart).atZone(zoneId).hour
                     val prevIsWeekend = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.isWeekendDay(prevStart, zoneId)
@@ -589,11 +654,11 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
 
             // ADR-031: Deferral handling & reconciliation cleanup in background worker to prevent orphaned or stale blocks
             val placedBaseIds = placements.map {
-                if (it.task.id.contains("#part")) it.task.id.substringBefore("#part") else it.task.id
+                com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(it.task.id)
             }.toSet()
             val deferredTaskIds = outcome.deferrals.map { it.taskId }.toSet()
             val tasksToReconcile = targetTasks.filter { task ->
-                val baseId = if (task.id.contains("#part")) task.id.substringBefore("#part") else task.id
+                val baseId = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(task.id)
                 baseId !in placedBaseIds || task.id in deferredTaskIds
             }
 
@@ -667,11 +732,7 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             elapsedMs < maxDurationMs
         }.map { it.taskId }.toSet()
         val placementsByBaseId = placements.groupBy { placement ->
-            if (placement.task.id.contains("#part")) {
-                placement.task.id.substringBefore("#part")
-            } else {
-                placement.task.id
-            }
+            com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.cleanSplitTaskId(placement.task.id)
         }
 
         for ((baseTaskId, taskPlacements) in placementsByBaseId) {
@@ -692,12 +753,12 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
                 continue
             }
 
-            val (scheduledDate, scheduledTime) = splitMillisToDateAndTime(primaryPlacement.window.startMillis)
+            val (scheduledDate, scheduledTime) = splitMillisToDateAndTime(primaryPlacement.window.startMillis, zoneId)
             val previousStartMillis = freshTask.resolveScheduledEpochMillis()
             val blockLengthChanged = freshTask.plannedBlockMinutes != primaryPlacement.window.durationMinutes
 
             val cleanTitle = freshTask.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").trim()
-            val isSplit = taskPlacements.size > 1 || primaryPlacement.task.id.endsWith("#part1")
+            val isSplit = taskPlacements.size > 1 || primaryPlacement.task.id.contains(Regex("""[#_]part1"""))
             val isExistingContinuation = freshTask.parentTaskId != null ||
                 freshTask.id.contains(Regex("""[#_]part\d+""")) ||
                 freshTask.title.contains(Regex("""\(Part [2-9]/"""))
@@ -711,7 +772,7 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             val part2Id = "${baseTaskId}#part2"
             val part2Placement = taskPlacements.getOrNull(1)
             val existingPart2 = if (!isExistingContinuation) (taskRepository.getById(part2Id) ?: taskRepository.getById("${baseTaskId}_part2")) else null
-            val part2NeedsUpdate = if (isSplit && part2Placement != null && part2Placement.task.id.endsWith("#part2")) {
+            val part2NeedsUpdate = if (isSplit && part2Placement != null && part2Placement.task.id.contains(Regex("""[#_]part2"""))) {
                 (existingPart2 == null ||
                     existingPart2.resolveScheduledEpochMillis() != part2Placement.window.startMillis ||
                     existingPart2.plannedBlockMinutes != part2Placement.window.durationMinutes) &&
@@ -756,7 +817,7 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             }
 
             val nextStartHour = Instant.ofEpochMilli(primaryPlacement.window.startMillis)
-                .atZone(ZoneId.systemDefault()).hour
+                .atZone(zoneId).hour
             val clearedRejection = freshTask.userSchedulingRating == -1 &&
                 freshTask.schedulingRejectedSlotHour != nextStartHour
             val updatedTask = freshTask.copy(
