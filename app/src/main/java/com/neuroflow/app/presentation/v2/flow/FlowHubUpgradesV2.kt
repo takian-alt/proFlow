@@ -107,7 +107,7 @@ fun FlowSpotlightHeroCard(
     onLogRestBreak: ((Int) -> Unit)? = null
 ) {
     val phaseAccent = NeuroFlowPaletteV2.accentForPhase(currentPhase)
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = RoundedCornerShape(20.dp)
 
     if (activeTakeoverSlot != null) {
         Surface(
@@ -116,8 +116,8 @@ fun FlowSpotlightHeroCard(
             modifier = modifier
                 .fillMaxWidth()
                 .border(
-                    width = 1.5.dp,
-                    brush = NeuroFlowPaletteV2.specularBorderBrush(NeuroFlowPaletteV2.OptimalEmerald, 1f),
+                    width = 1.dp,
+                    brush = NeuroFlowPaletteV2.specularBorderBrush(NeuroFlowPaletteV2.OptimalEmerald, 0.9f),
                     shape = cardShape
                 )
         ) {
@@ -126,12 +126,12 @@ fun FlowSpotlightHeroCard(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.14f),
+                                NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.12f),
                                 Color.Transparent
                             )
                         )
                     )
-                    .padding(20.dp)
+                    .padding(16.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -146,14 +146,14 @@ fun FlowSpotlightHeroCard(
                             imageVector = Icons.Default.SelfImprovement,
                             contentDescription = null,
                             tint = NeuroFlowPaletteV2.OptimalEmerald,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (activeTakeoverSlot.phase == SlotPhase.RUNNING) "PROTECTED RECOVERY ACTIVE" else "WRAPPING PROTECTED SLOT",
+                            text = if (activeTakeoverSlot.phase == SlotPhase.RUNNING) "PROTECTED RECOVERY" else "WRAPPING SLOT",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                             color = NeuroFlowPaletteV2.OptimalEmerald,
-                            letterSpacing = 1.sp,
+                            letterSpacing = 0.8.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -161,27 +161,34 @@ fun FlowSpotlightHeroCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "${activeTakeoverSlot.minutesLeft}m left",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = NeuroFlowPaletteV2.TextSecondary
                     )
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = activeTakeoverSlot.slot.label,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    color = NeuroFlowPaletteV2.TextPrimary
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = NeuroFlowPaletteV2.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Suggested ${activeTakeoverSlot.slot.category.name.lowercase()} recovery window to discharge fatigue — rest now, or continue your task if needed.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NeuroFlowPaletteV2.TextSecondary
+                    text = "Suggested ${activeTakeoverSlot.slot.category.name.lowercase()} recovery window — rest now or keep going.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NeuroFlowPaletteV2.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (topTaskId != null && !topTaskTitle.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = {
@@ -192,7 +199,7 @@ fun FlowSpotlightHeroCard(
                                 containerColor = NeuroFlowPaletteV2.OptimalEmerald,
                                 contentColor = NeuroFlowPaletteV2.onAccentColor(NeuroFlowPaletteV2.OptimalEmerald)
                             ),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -212,8 +219,8 @@ fun FlowSpotlightHeroCard(
                         }
                         OutlinedButton(
                             onClick = { onStartFocusClick(topTaskId) },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.55f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowPaletteV2.TextPrimary),
                             modifier = Modifier
                                 .weight(1f)
@@ -246,12 +253,12 @@ fun FlowSpotlightHeroCard(
             Surface(
                 color = NeuroFlowPaletteV2.SurfaceCard,
                 shape = cardShape,
-                tonalElevation = 4.dp,
+                tonalElevation = 2.dp,
                 modifier = modifier
                     .fillMaxWidth()
                     .border(
-                        width = 1.5.dp,
-                        brush = NeuroFlowPaletteV2.specularBorderBrush(phaseAccent, 1f),
+                        width = 1.dp,
+                        brush = NeuroFlowPaletteV2.specularBorderBrush(phaseAccent, 0.85f),
                         shape = cardShape
                     )
             ) {
@@ -259,10 +266,10 @@ fun FlowSpotlightHeroCard(
                     modifier = Modifier
                         .background(
                             Brush.verticalGradient(
-                                listOf(phaseAccent.copy(alpha = 0.12f), Color.Transparent)
+                                listOf(phaseAccent.copy(alpha = 0.10f), Color.Transparent)
                             )
                         )
-                        .padding(20.dp)
+                        .padding(16.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -273,56 +280,49 @@ fun FlowSpotlightHeroCard(
                             imageVector = Icons.Default.ShieldMoon,
                             contentDescription = null,
                             tint = phaseAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "WIND-DOWN ACTIVE",
+                            text = if (isOvertimeActive) "OVERTIME READY" else "WIND-DOWN ACTIVE",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                             color = phaseAccent,
-                            letterSpacing = 1.sp,
+                            letterSpacing = 0.8.sp,
                             maxLines = 1
                         )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (isOvertimeActive) {
-                            "Overtime Mode is active — add or pick any urgent task for tonight"
-                        } else {
-                            "Evening wind-down · Rest now, or unlock Overtime for urgent work"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NeuroFlowPaletteV2.TextSecondary
+                        text = if (isOvertimeActive) "Overtime unlocked for urgent tasks" else "No tasks remaining tonight",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = NeuroFlowPaletteV2.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Wrap up cleanly for tomorrow or turn on Overtime for urgent work.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowPaletteV2.TextSecondary,
+                        maxLines = 2
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = if (isOvertimeActive) "Overtime Ready" else "Evening Assistant",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = NeuroFlowPaletteV2.TextPrimary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "No queued tasks remaining right now. Wrap up for tomorrow or turn on Overtime if something urgent came up.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NeuroFlowPaletteV2.TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (onEnableOvertimeClick != null) {
                             OutlinedButton(
                                 onClick = onEnableOvertimeClick,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, NeuroFlowPaletteV2.PeakAmber.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, NeuroFlowPaletteV2.PeakAmber.copy(alpha = 0.65f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowPaletteV2.PeakAmber),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Text(
-                                    text = if (isOvertimeActive) "Overtime On ✓" else "Overtime Mode",
+                                    text = if (isOvertimeActive) "Overtime On ✓" else "Overtime",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                     maxLines = 1
                                 )
@@ -335,10 +335,10 @@ fun FlowSpotlightHeroCard(
                                     containerColor = phaseAccent,
                                     contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
                                 ),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Text(
                                     text = "Wrap Up",
@@ -356,12 +356,12 @@ fun FlowSpotlightHeroCard(
     Surface(
         color = NeuroFlowPaletteV2.SurfaceCard,
         shape = cardShape,
-        tonalElevation = 4.dp,
+        tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .border(
-                width = 1.5.dp,
-                brush = NeuroFlowPaletteV2.specularBorderBrush(phaseAccent, 1f),
+                width = 1.dp,
+                brush = NeuroFlowPaletteV2.specularBorderBrush(phaseAccent, 0.85f),
                 shape = cardShape
             )
     ) {
@@ -369,41 +369,37 @@ fun FlowSpotlightHeroCard(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
-                        listOf(phaseAccent.copy(alpha = 0.12f), Color.Transparent)
+                        listOf(phaseAccent.copy(alpha = 0.10f), Color.Transparent)
                     )
                 )
-                .padding(20.dp)
+                .padding(16.dp)
         ) {
             if (approachingSlot != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NeuroFlowPaletteV2.PeakAmber.copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, NeuroFlowPaletteV2.PeakAmber.copy(alpha = 0.45f)),
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp)
+                        .padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = null,
-                            tint = NeuroFlowPaletteV2.PeakAmber,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "${approachingSlot.slot.label} starts in ${approachingSlot.minutesLeft}m — fit a quick doorway step before transition",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                            color = NeuroFlowPaletteV2.PeakAmber
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = NeuroFlowPaletteV2.PeakAmber,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "${approachingSlot.slot.label} in ${approachingSlot.minutesLeft}m",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeuroFlowPaletteV2.PeakAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
+            // Compact eyebrow row: Label on left + single Duration/Energy metadata pill on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -416,93 +412,53 @@ fun FlowSpotlightHeroCard(
                 ) {
                     val (heroIcon, heroLabel) = when {
                         currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH ->
-                            Icons.Default.ShieldMoon to "WIND-DOWN ACTIVE"
+                            Icons.Default.ShieldMoon to "WIND-DOWN"
                         isTopTaskFrog ->
-                            Icons.Default.Bolt to "DAILY FROG SPOTLIGHT"
+                            Icons.Default.Bolt to "DAILY FROG"
                         else ->
-                            Icons.Default.AutoAwesome to "OPTIMAL NEXT ACTION"
+                            Icons.Default.AutoAwesome to "NEXT UP"
                     }
                     Icon(
                         imageVector = heroIcon,
                         contentDescription = null,
                         tint = phaseAccent,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = heroLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = phaseAccent,
-                        letterSpacing = 1.sp,
+                        letterSpacing = 0.9.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Live circadian energy indicator badge
-                    Surface(
-                        color = phaseAccent.copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.45f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .background(phaseAccent, CircleShape)
-                            )
-                            Text(
-                                text = currentPhase.name.replace('_', ' '),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = phaseAccent,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
-
-                    // Duration badge
-                    Surface(
-                        color = NeuroFlowPaletteV2.SurfaceElevated,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle)
-                    ) {
-                        Text(
-                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) {
-                                "${formatDurationChip(topTaskDurationMinutes)} · Wrap-Up"
-                            } else {
-                                "${formatDurationChip(topTaskDurationMinutes)} · ${topTaskEnergyLevel.name}"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = NeuroFlowPaletteV2.TextSecondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            fontSize = 11.sp,
-                            maxLines = 1
-                        )
-                    }
+                val energyShort = when (topTaskEnergyLevel) {
+                    EnergyLevel.HIGH -> "High"
+                    EnergyLevel.MEDIUM -> "Mod"
+                    EnergyLevel.LOW -> "Low"
                 }
-            }
-
-            if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) {
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Melatonin rising · Close open loops & transition to shutdown",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NeuroFlowPaletteV2.TextSecondary
+                    text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) {
+                        "${formatDurationChip(topTaskDurationMinutes)} · Wrap-Up"
+                    } else {
+                        "${formatDurationChip(topTaskDurationMinutes)} · $energyShort"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = NeuroFlowPaletteV2.TextSecondary,
+                    maxLines = 1
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = topTaskTitle,
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                 color = NeuroFlowPaletteV2.TextPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -524,247 +480,131 @@ fun FlowSpotlightHeroCard(
                     NeuroFlowPaletteV2.PeakAmber
                 }
                 val summaryText = burnoutRiskState.reasonSummary.ifBlank {
-                    topTaskFatigueScore?.warningReason ?: "Burnout load rising · ${recommendedRestMins}m reset recommended"
+                    topTaskFatigueScore?.warningReason ?: "Strain rising · ${recommendedRestMins}m reset suggested"
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = burnoutAccent.copy(alpha = 0.11f),
-                    border = BorderStroke(1.dp, burnoutAccent.copy(alpha = 0.4f)),
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("flow_burnout_companion_strip")
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(burnoutAccent.copy(alpha = 0.10f))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("flow_burnout_companion_strip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.SelfImprovement,
-                                    contentDescription = null,
-                                    tint = burnoutAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (burnoutRiskState.riskLevel == BurnoutRiskLevel.HIGH) {
-                                        "BURNOUT NEAR · REST RECOMMENDED"
-                                    } else {
-                                        "STRAIN RISING · REST COMPANION"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = burnoutAccent,
-                                    letterSpacing = 0.7.sp
-                                )
-                            }
-                            if (burnoutRiskState.unbrokenLoadMinutes > 0) {
-                                Text(
-                                    text = "${burnoutRiskState.unbrokenLoadMinutes}m load",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = burnoutAccent
-                                )
-                            }
-                        }
-                        Text(
-                            text = summaryText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NeuroFlowPaletteV2.TextPrimary
-                        )
-                        LinearProgressIndicator(
-                            progress = { burnoutRiskState.riskScore.coerceIn(0.15f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = burnoutAccent,
-                            trackColor = NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.35f)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.SelfImprovement,
+                        contentDescription = null,
+                        tint = burnoutAccent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = burnoutAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-            } else if (topTaskFatigueScore != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                FatigueAwareScoreBadge(score = topTaskFatigueScore)
-                Spacer(modifier = Modifier.height(6.dp))
-                FatigueBurnoutWarningBanner(score = topTaskFatigueScore)
             }
 
+            // Slim 1-line doorway micro-step cue (only when steps exist)
             if (topTaskMicroSteps.isNotEmpty()) {
                 val completedCount = topTaskMicroSteps.count { it.completed }
                 val totalCount = topTaskMicroSteps.size
                 val currentStepIndex = topTaskMicroSteps.indexOfFirst { !it.completed }.let { if (it >= 0) it else topTaskMicroSteps.lastIndex }
                 val currentStep = topTaskMicroSteps[currentStepIndex]
-                val progress = if (totalCount > 0) completedCount.toFloat() / totalCount.toFloat() else 0f
-                val stepLabel = if (completedCount >= totalCount) {
-                    "2m Doorway: All $totalCount steps completed"
-                } else {
-                    "2m Doorway: Step ${completedCount + 1} of $totalCount"
-                }
                 var localFallbackChecked by remember(topTaskId, currentStepIndex) { mutableStateOf(currentStep.completed) }
                 val isStepChecked = if (onToggleMicroStep != null) currentStep.completed else localFallbackChecked
 
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(NeuroFlowPaletteV2.SurfaceElevated)
-                        .border(0.75.dp, NeuroFlowPaletteV2.specularBorderBrush(NeuroFlowPaletteV2.ReboundCyan, 0.7f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f, fill = false),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Checklist,
-                                contentDescription = null,
-                                tint = NeuroFlowPaletteV2.ReboundCyan,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = stepLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = NeuroFlowPaletteV2.ReboundCyan,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NeuroFlowPaletteV2.SurfaceElevated.copy(alpha = 0.75f))
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            if (onToggleMicroStep != null) {
+                                onToggleMicroStep(currentStepIndex)
+                            } else {
+                                localFallbackChecked = !localFallbackChecked
+                            }
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${(progress * 100).toInt()}% completed",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = NeuroFlowPaletteV2.TextTertiary,
-                            fontSize = 10.sp
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = NeuroFlowPaletteV2.ReboundCyan,
-                        trackColor = NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.3f),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isStepChecked) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
+                        contentDescription = "Complete micro-step",
+                        tint = if (isStepChecked) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.ReboundCyan,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clickable {
-                                if (onToggleMicroStep != null) {
-                                    onToggleMicroStep(currentStepIndex)
-                                } else {
-                                    localFallbackChecked = !localFallbackChecked
-                                }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isStepChecked) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
-                            contentDescription = "Complete micro-step",
-                            tint = if (isStepChecked) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.ReboundCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = currentStep.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDecoration = if (isStepChecked) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
-                            ),
-                            color = if (isStepChecked) NeuroFlowPaletteV2.TextTertiary else NeuroFlowPaletteV2.TextPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    Text(
+                        text = currentStep.text,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            textDecoration = if (isStepChecked) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
+                        ),
+                        color = if (isStepChecked) NeuroFlowPaletteV2.TextTertiary else NeuroFlowPaletteV2.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${completedCount.coerceAtMost(totalCount)}/$totalCount",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = NeuroFlowPaletteV2.ReboundCyan
+                    )
                 }
             } else if (!topTaskFirstMicroStep.isNullOrBlank()) {
                 var isStepChecked by remember(topTaskId, topTaskFirstMicroStep) { mutableStateOf(false) }
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(NeuroFlowPaletteV2.SurfaceElevated)
-                        .border(0.75.dp, NeuroFlowPaletteV2.specularBorderBrush(NeuroFlowPaletteV2.ReboundCyan, 0.7f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NeuroFlowPaletteV2.SurfaceElevated.copy(alpha = 0.75f))
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            isStepChecked = !isStepChecked
+                            onToggleMicroStep?.invoke(0)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Checklist,
-                            contentDescription = null,
-                            tint = NeuroFlowPaletteV2.ReboundCyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "2m Doorway: First Micro-Step",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = NeuroFlowPaletteV2.ReboundCyan
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clickable {
-                                isStepChecked = !isStepChecked
-                                onToggleMicroStep?.invoke(0)
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isStepChecked) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
-                            contentDescription = "Complete micro-step",
-                            tint = if (isStepChecked) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.ReboundCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = topTaskFirstMicroStep,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDecoration = if (isStepChecked) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
-                            ),
-                            color = if (isStepChecked) NeuroFlowPaletteV2.TextTertiary else NeuroFlowPaletteV2.TextPrimary,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isStepChecked) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
+                        contentDescription = "Complete micro-step",
+                        tint = if (isStepChecked) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.ReboundCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = topTaskFirstMicroStep,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            textDecoration = if (isStepChecked) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
+                        ),
+                        color = if (isStepChecked) NeuroFlowPaletteV2.TextTertiary else NeuroFlowPaletteV2.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (showRestCompanion) {
-                // Co-Equal Dual Primary Row: Next Task alongside Rest Suggestion (assists without enforcing)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
@@ -773,21 +613,21 @@ fun FlowSpotlightHeroCard(
                             containerColor = phaseAccent,
                             contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .shadow(2.dp, RoundedCornerShape(14.dp))
                             .testTag("flow_launch_focus_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Launch Focus",
+                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Focus",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -806,82 +646,206 @@ fun FlowSpotlightHeroCard(
                             containerColor = NeuroFlowPaletteV2.OptimalEmerald,
                             contentColor = NeuroFlowPaletteV2.onAccentColor(NeuroFlowPaletteV2.OptimalEmerald)
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .shadow(2.dp, RoundedCornerShape(14.dp))
                             .testTag("flow_take_rest_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.SelfImprovement,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (activeBreakTimer.isActive) "Resting…" else "Take ${recommendedRestMins}m Rest",
+                            text = if (activeBreakTimer.isActive) "Resting…" else "${recommendedRestMins}m Rest",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    Surface(
+                        color = NeuroFlowPaletteV2.SurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onCompleteQuickClick(topTaskId) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircleOutline,
+                                contentDescription = "Complete Task",
+                                tint = NeuroFlowPaletteV2.OptimalEmerald,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                if (onLogRestBreak != null || onDoorway2mStart != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onLogRestBreak != null) {
+                            TextButton(
+                                onClick = { showInlineRestLogChips = !showInlineRestLogChips },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("flow_log_rest_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocalCafe,
+                                    contentDescription = null,
+                                    tint = NeuroFlowPaletteV2.OptimalEmerald,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Already rested? Log",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = NeuroFlowPaletteV2.OptimalEmerald
+                                )
+                            }
+                        }
+                        if (onDoorway2mStart != null) {
+                            TextButton(
+                                onClick = { onDoorway2mStart(topTaskId) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("doorway_2m_start_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Timer,
+                                    contentDescription = null,
+                                    tint = NeuroFlowPaletteV2.ReboundCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "2m Start",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = NeuroFlowPaletteV2.ReboundCyan
+                                )
+                            }
+                        }
+                    }
+                }
 
-                // Secondary row: 1-tap "Already rested? Log" + 2m Start + Quick Done
+                AnimatedVisibility(visible = showInlineRestLogChips && onLogRestBreak != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(5, 10, 15, 20, 30).forEach { mins ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .testTag("flow_rest_chip_$mins")
+                                    .clickable {
+                                        showInlineRestLogChips = false
+                                        onLogRestBreak?.invoke(mins)
+                                    }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "${mins}m",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = NeuroFlowPaletteV2.OptimalEmerald
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (onLogRestBreak != null) {
-                        Surface(
-                            color = if (showInlineRestLogChips) {
-                                NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.18f)
-                            } else {
-                                NeuroFlowPaletteV2.SurfaceElevated
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.5f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .testTag("flow_log_rest_toggle")
-                                .clickable { showInlineRestLogChips = !showInlineRestLogChips }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.LocalCafe,
-                                    contentDescription = "Log rest break",
-                                    tint = NeuroFlowPaletteV2.OptimalEmerald,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Already rested? Log ✓",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = NeuroFlowPaletteV2.OptimalEmerald,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                    Button(
+                        onClick = { onStartFocusClick(topTaskId) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = phaseAccent,
+                            contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("flow_launch_focus_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Start Focus",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            maxLines = 1
+                        )
                     }
-
-                    if (onDoorway2mStart != null) {
+                    if ((currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) && onShutdownClick != null) {
                         Surface(
                             color = NeuroFlowPaletteV2.SurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.5f)),
+                            border = BorderStroke(0.75.dp, phaseAccent.copy(alpha = 0.45f)),
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onShutdownClick() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ShieldMoon,
+                                    contentDescription = "Shutdown",
+                                    tint = phaseAccent,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Shutdown",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = NeuroFlowPaletteV2.TextPrimary
+                                )
+                            }
+                        }
+                    } else if (onDoorway2mStart != null) {
+                        Surface(
+                            color = NeuroFlowPaletteV2.SurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .height(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .testTag("doorway_2m_start_button")
                                 .clickable { onDoorway2mStart(topTaskId) }
@@ -904,263 +868,73 @@ fun FlowSpotlightHeroCard(
                                 )
                             }
                         }
-                    }
-
-                    Surface(
-                        color = NeuroFlowPaletteV2.SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onCompleteQuickClick(topTaskId) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircleOutline,
-                                contentDescription = "Complete Task",
-                                tint = NeuroFlowPaletteV2.OptimalEmerald,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = showInlineRestLogChips && onLogRestBreak != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "How long did you rest?",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NeuroFlowPaletteV2.TextSecondary
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(5, 10, 15, 20, 30).forEach { mins ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.16f),
-                                    border = BorderStroke(1.dp, NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .testTag("flow_rest_chip_$mins")
-                                        .clickable {
-                                            showInlineRestLogChips = false
-                                            onLogRestBreak?.invoke(mins)
-                                        }
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                    ) {
-                                        Text(
-                                            text = "${mins}m",
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontFeatureSettings = "tnum"
-                                            ),
-                                            color = NeuroFlowPaletteV2.OptimalEmerald
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { onStartFocusClick(topTaskId) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = phaseAccent,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .shadow(2.dp, RoundedCornerShape(14.dp))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Quick Wrap-Up" else "Launch Focus",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
-                        )
-                    }
-                    if ((currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) && onShutdownClick != null) {
-                        Surface(
-                            color = NeuroFlowPaletteV2.SurfaceElevated,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.5f)),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onShutdownClick() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ShieldMoon,
-                                    contentDescription = "Shutdown",
-                                    tint = phaseAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Shutdown",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = NeuroFlowPaletteV2.TextPrimary
-                                )
-                            }
-                        }
-                    } else if (onDoorway2mStart != null) {
-                        Surface(
-                            color = NeuroFlowPaletteV2.SurfaceElevated,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .testTag("doorway_2m_start_button")
-                                .clickable { onDoorway2mStart(topTaskId) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Timer,
-                                    contentDescription = "2-minute doorway focus start",
-                                    tint = NeuroFlowPaletteV2.ReboundCyan,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "2m Start",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = NeuroFlowPaletteV2.ReboundCyan
-                                )
-                            }
-                        }
                     } else if (onQuickFocusClick != null) {
                         Surface(
                             color = NeuroFlowPaletteV2.SurfaceElevated,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle),
                             modifier = Modifier
                                 .height(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onQuickFocusClick() }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Bolt,
                                     contentDescription = "Quick Focus",
                                     tint = phaseAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Free Flow",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = NeuroFlowPaletteV2.TextPrimary
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
                     }
                     Surface(
                         color = NeuroFlowPaletteV2.SurfaceElevated,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle),
                         modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onCompleteQuickClick(topTaskId) }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.CheckCircleOutline,
                                 contentDescription = "Complete Task",
                                 tint = NeuroFlowPaletteV2.OptimalEmerald,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Done",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = NeuroFlowPaletteV2.TextPrimary
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
             }
 
-            if (onEasyWinClick != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
+            if (onEasyWinClick != null && isLowBatterySuggested) {
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(
                     onClick = onEasyWinClick,
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isLowBatterySuggested) NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.14f) else NeuroFlowPaletteV2.SurfaceElevated.copy(alpha = 0.7f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isLowBatterySuggested) NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.45f) else NeuroFlowPaletteV2.BorderSubtle
-                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .align(Alignment.End)
                         .minimumInteractiveComponentSize()
                         .testTag("easier_win_button")
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SwapHoriz,
-                            contentDescription = null,
-                            tint = if (isLowBatterySuggested) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isLowBatterySuggested) "Low battery · Need an Easier Win?" else "Too heavy right now? Pick an Easier Win",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isLowBatterySuggested) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.TextSecondary
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.SwapHoriz,
+                        contentDescription = null,
+                        tint = NeuroFlowPaletteV2.OptimalEmerald,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Low battery · Pick an Easier Win",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeuroFlowPaletteV2.OptimalEmerald
+                    )
                 }
             }
         }
@@ -1291,17 +1065,17 @@ fun FreeFlowHeroCard(
     onPlanMyDay: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     val accentColor = NeuroFlowPaletteV2.ReboundCyan
     Surface(
         color = NeuroFlowPaletteV2.SurfaceCard,
         shape = cardShape,
-        tonalElevation = 4.dp,
+        tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .border(
-                width = 1.5.dp,
-                brush = NeuroFlowPaletteV2.specularBorderBrush(accentColor, 1f),
+                width = 1.dp,
+                brush = NeuroFlowPaletteV2.specularBorderBrush(accentColor, 0.85f),
                 shape = cardShape
             )
     ) {
@@ -1309,10 +1083,10 @@ fun FreeFlowHeroCard(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
-                        listOf(accentColor.copy(alpha = 0.12f), Color.Transparent)
+                        listOf(accentColor.copy(alpha = 0.10f), Color.Transparent)
                     )
                 )
-                .padding(20.dp)
+                .padding(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1333,87 +1107,90 @@ fun FreeFlowHeroCard(
                         text = "FLOW ZONE READY",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = accentColor,
-                        letterSpacing = 1.sp
+                        letterSpacing = 0.9.sp
                     )
                 }
-                Surface(
-                    color = NeuroFlowPaletteV2.SurfaceElevated,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle)
-                ) {
-                    Text(
-                        text = "Untracked Session",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = NeuroFlowPaletteV2.TextSecondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
+                Text(
+                    text = "Free Flow",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = NeuroFlowPaletteV2.TextSecondary
+                )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Free Flow Focus",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                text = "Ready to Focus",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                 color = NeuroFlowPaletteV2.TextPrimary
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Jump directly into deep work without picking or creating a specific task.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = NeuroFlowPaletteV2.TextSecondary
+                text = "Plan your day or start an untracked deep-work session.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NeuroFlowPaletteV2.TextSecondary,
+                maxLines = 2
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (onPlanMyDay != null) {
-                Button(
-                    onClick = onPlanMyDay,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .shadow(3.dp, RoundedCornerShape(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Plan My Day",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        letterSpacing = 0.5.sp
-                    )
-                }
+                    Button(
+                        onClick = onPlanMyDay,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("free_flow_plan_day_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Plan My Day",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedButton(
-                    onClick = onStartFocus,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Start Untracked Session",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                    )
+                    OutlinedButton(
+                        onClick = onStartFocus,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("free_flow_start_untracked_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Free Focus",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             } else {
                 Button(
@@ -1422,19 +1199,20 @@ fun FreeFlowHeroCard(
                         containerColor = accentColor,
                         contentColor = Color.White
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
+                        .testTag("free_flow_start_untracked_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Bolt,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Start Untracked Session",
+                        text = "Start Free Focus",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
                     )
                 }
@@ -1458,18 +1236,18 @@ fun FreshStartRecoveryBanner(
         modifier = modifier
     ) {
         val plan = resetPlan ?: return@AnimatedVisibility
-        val shape = RoundedCornerShape(18.dp)
+        val shape = RoundedCornerShape(14.dp)
         Surface(
             color = NeuroFlowPaletteV2.SurfaceCard,
             shape = shape,
-            border = BorderStroke(1.dp, NeuroFlowPaletteV2.specularBorderBrush(NeuroFlowPaletteV2.DipIndigo, 0.9f)),
+            border = BorderStroke(0.85.dp, NeuroFlowPaletteV2.specularBorderBrush(NeuroFlowPaletteV2.DipIndigo, 0.8f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(NeuroFlowPaletteV2.DipIndigo.copy(alpha = 0.10f))
-                    .padding(14.dp),
+                    .background(NeuroFlowPaletteV2.DipIndigo.copy(alpha = 0.08f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1481,37 +1259,38 @@ fun FreshStartRecoveryBanner(
                         imageVector = Icons.Default.ShieldMoon,
                         contentDescription = null,
                         tint = NeuroFlowPaletteV2.ReboundCyan,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f, fill = false)) {
                         Text(
-                            text = "Schedule Feeling Heavy?",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            text = "Schedule Heavy?",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = NeuroFlowPaletteV2.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Keep ${plan.tasksToReschedule.size} essential task(s) today, move ${plan.tasksPushedToBacklog.size} to backlog, and freeze your streak.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Keep ${plan.tasksToReschedule.size} today · park ${plan.tasksPushedToBacklog.size} to backlog",
+                            style = MaterialTheme.typography.labelSmall,
                             color = NeuroFlowPaletteV2.TextSecondary,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     TextButton(
                         onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Text(
-                            text = "Not Now",
+                            text = "Dismiss",
                             style = MaterialTheme.typography.labelSmall,
                             color = NeuroFlowPaletteV2.TextSecondary
                         )
@@ -1519,10 +1298,13 @@ fun FreshStartRecoveryBanner(
                     Surface(
                         color = NeuroFlowPaletteV2.ReboundCyan,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.clickable { onApplyEmergencyReset() }
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onApplyEmergencyReset() }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -1533,7 +1315,7 @@ fun FreshStartRecoveryBanner(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Fresh Start",
+                                text = "Reset",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 color = Color.White
                             )

@@ -13,6 +13,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,7 +30,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -238,7 +239,7 @@ private fun UnifiedAssistantPopupCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SmartCheckInPopupCard(
     type: CheckInLogType,
@@ -298,7 +299,7 @@ fun SmartCheckInPopupCard(
     val headerTitle = when (step) {
         CheckInPromptStep.ASK -> type.promptQuestion
         CheckInPromptStep.PICK_PAST_TIME -> type.pastTimeQuestion
-        CheckInPromptStep.PICK_FUTURE_TIME -> "When should I check back in?"
+        CheckInPromptStep.PICK_FUTURE_TIME -> "Remind me later"
     }
     val headerSubtitle = when (step) {
         CheckInPromptStep.ASK -> proposal?.reasonSubtitle ?: type.impactHint
@@ -455,7 +456,9 @@ fun SmartCheckInPopupCard(
                                         timeValidationError = null
                                         step = CheckInPromptStep.PICK_FUTURE_TIME
                                     },
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_remind_later_btn")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Schedule,
@@ -465,7 +468,7 @@ fun SmartCheckInPopupCard(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "Pick reminder",
+                                        text = "Remind later",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = NeuroFlowThemeV2Colors.TextSecondary
                                     )
@@ -484,18 +487,17 @@ fun SmartCheckInPopupCard(
                                 }
                             }
                         } else {
-                            // 1-tap Fast Log + 1-tap Timely Follow-Up for Meals, Snacks, Caffeine, Nap, Workout
+                            // Step 1: Clear Yes (opens past-time chips: Just now, 15m, 30m, 1h, 2h, Exact time) vs Not yet snooze
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
                                     onClick = {
-                                        onLogAtTime(
-                                            System.currentTimeMillis(),
-                                            selectedDetail,
-                                            if (type.supportsDuration) selectedDurationMinutes else null
-                                        )
+                                        selectedPastMillis = System.currentTimeMillis()
+                                        selectedPastChipIndex = 0
+                                        timeValidationError = null
+                                        step = CheckInPromptStep.PICK_PAST_TIME
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = accent,
@@ -515,7 +517,7 @@ fun SmartCheckInPopupCard(
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = type.quickActionLabel,
+                                        text = type.primaryYesLabel,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.sp,
                                         maxLines = 1,
@@ -544,7 +546,7 @@ fun SmartCheckInPopupCard(
                                 }
                             }
 
-                            // Compact utility footer: Adjust time/details · Pick reminder · Skip
+                            // Clean 2-action utility footer: Remind later · Skip
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -552,37 +554,13 @@ fun SmartCheckInPopupCard(
                             ) {
                                 TextButton(
                                     onClick = {
-                                        selectedPastMillis = System.currentTimeMillis()
-                                        selectedPastChipIndex = 0
-                                        timeValidationError = null
-                                        step = CheckInPromptStep.PICK_PAST_TIME
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("checkin_adjust_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Tune,
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Adjust",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = accent
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
                                         timeValidationError = null
                                         step = CheckInPromptStep.PICK_FUTURE_TIME
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("checkin_remind_later_btn")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Schedule,
@@ -590,10 +568,11 @@ fun SmartCheckInPopupCard(
                                         tint = NeuroFlowThemeV2Colors.TextSecondary,
                                         modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = "Pick time",
+                                        text = "Remind later",
                                         style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = NeuroFlowThemeV2Colors.TextSecondary
                                     )
                                 }
@@ -605,7 +584,7 @@ fun SmartCheckInPopupCard(
                                         .testTag("checkin_skip_btn")
                                 ) {
                                     Text(
-                                        text = "Skip",
+                                        text = type.skipLabel,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = NeuroFlowThemeV2Colors.TextSecondary
                                     )
@@ -672,107 +651,70 @@ fun SmartCheckInPopupCard(
                                 )
                             }
                         } else {
-                            // Optional intensity or stimulant subtype selector
-                            if (type.supportsIntensity) {
-                                val options = if (type == CheckInLogType.WORKOUT) {
-                                    listOf("Light", "Normal", "Intense")
-                                } else {
-                                    listOf("Light", "Normal", "Heavy")
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    options.forEach { opt ->
-                                        FilterChip(
-                                            selected = selectedDetail == opt,
-                                            onClick = { selectedDetail = opt },
-                                            label = { Text(opt, fontSize = 12.sp) },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        )
-                                    }
-                                }
-                            } else if (type.supportsStimulantSubtype) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                ) {
-                                    listOf("Coffee", "Tea", "Med IR", "Med XR").forEach { opt ->
-                                        FilterChip(
-                                            selected = selectedDetail == opt,
-                                            onClick = { selectedDetail = opt },
-                                            label = { Text(opt, fontSize = 12.sp) },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Optional duration selector for Nap & Workout
-                            if (type.supportsDuration) {
-                                val durationOptions = if (type == CheckInLogType.NAP) {
-                                    listOf(15, 20, 30, 45, 60)
-                                } else {
-                                    listOf(20, 30, 45, 60)
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                ) {
-                                    Text(
-                                        text = "Length:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NeuroFlowThemeV2Colors.TextSecondary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    durationOptions.forEach { mins ->
-                                        FilterChip(
-                                            selected = selectedDurationMinutes == mins,
-                                            onClick = { selectedDurationMinutes = mins },
-                                            label = { Text("${mins}m", fontSize = 12.sp) },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Quick past-time selection chips + Pick exact clock time
-                            val timePills = listOf(
-                                "Just now" to 0L,
-                                "15m ago" to 15 * 60_000L,
-                                "30m ago" to 30 * 60_000L,
-                                "1h ago" to 60 * 60_000L,
-                                "2h ago" to 120 * 60_000L
+                            val chipColors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent.copy(alpha = 0.22f),
+                                selectedLabelColor = accent,
+                                containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                                labelColor = NeuroFlowThemeV2Colors.TextSecondary
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+                            // 1. Wrapping past-time chip grid: all options immediately visible (no hidden horizontal scroll)
+                            Text(
+                                text = "When?",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.TextSecondary
+                            )
+                            val timePresets = SmartAssistantCodecs.DEFAULT_PAST_TIME_PRESETS
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                timePills.forEachIndexed { idx, (label, offsetMs) ->
+                                timePresets.forEachIndexed { idx, preset ->
+                                    val isChipSelected = selectedPastChipIndex == idx
                                     FilterChip(
-                                        selected = selectedPastChipIndex == idx,
+                                        selected = isChipSelected,
                                         onClick = {
                                             selectedPastChipIndex = idx
-                                            selectedPastMillis = System.currentTimeMillis() - offsetMs
+                                            selectedPastMillis = System.currentTimeMillis() - preset.offsetMillis
                                             timeValidationError = null
                                         },
-                                        label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                        label = {
+                                            Text(
+                                                text = preset.label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isChipSelected) FontWeight.Bold else FontWeight.SemiBold
+                                            )
+                                        },
+                                        colors = chipColors,
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = isChipSelected,
+                                            borderColor = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.65f),
+                                            selectedBorderColor = accent
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("checkin_past_chip_$idx")
                                     )
                                 }
+                                val isExactSelected = selectedPastChipIndex == -1
                                 OutlinedButton(
                                     onClick = {
                                         exactPickerIsFuture = false
                                         showExactTimePicker = true
                                     },
                                     shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isExactSelected) accent else NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.75f)
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isExactSelected) accent.copy(alpha = 0.16f) else Color.Transparent,
+                                        contentColor = if (isExactSelected) accent else NeuroFlowThemeV2Colors.TextPrimary
+                                    ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
@@ -780,7 +722,140 @@ fun SmartCheckInPopupCard(
                                 ) {
                                     Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Pick time", fontSize = 12.sp)
+                                    Text(
+                                        text = if (isExactSelected) {
+                                            SmartAssistantCodecs.formatTimestampShort(selectedPastMillis, zoneId)
+                                        } else {
+                                            "Exact time"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isExactSelected) FontWeight.Bold else FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            // 2. Optional intensity or stimulant subtype selector
+                            if (type.supportsIntensity) {
+                                val detailTitle = if (type == CheckInLogType.WORKOUT) "Intensity" else "Portion"
+                                val options = if (type == CheckInLogType.WORKOUT) {
+                                    listOf("Light", "Normal", "Intense")
+                                } else {
+                                    listOf("Light", "Normal", "Heavy")
+                                }
+                                Text(
+                                    text = detailTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    options.forEach { opt ->
+                                        val isOptSelected = selectedDetail == opt
+                                        FilterChip(
+                                            selected = isOptSelected,
+                                            onClick = { selectedDetail = opt },
+                                            label = {
+                                                Text(
+                                                    opt,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isOptSelected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            },
+                                            colors = chipColors,
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = isOptSelected,
+                                                borderColor = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.65f),
+                                                selectedBorderColor = accent
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            } else if (type.supportsStimulantSubtype) {
+                                Text(
+                                    text = "Type",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    listOf("Coffee", "Tea", "Med IR", "Med XR").forEach { opt ->
+                                        val isOptSelected = selectedDetail == opt
+                                        FilterChip(
+                                            selected = isOptSelected,
+                                            onClick = { selectedDetail = opt },
+                                            label = {
+                                                Text(
+                                                    opt,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isOptSelected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            },
+                                            colors = chipColors,
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = isOptSelected,
+                                                borderColor = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.65f),
+                                                selectedBorderColor = accent
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 3. Optional duration selector for Nap & Workout
+                            if (type.supportsDuration) {
+                                val durationOptions = if (type == CheckInLogType.NAP) {
+                                    listOf(15, 20, 30, 45, 60)
+                                } else {
+                                    listOf(20, 30, 45, 60)
+                                }
+                                Text(
+                                    text = "Length",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    durationOptions.forEach { mins ->
+                                        val isDurSelected = selectedDurationMinutes == mins
+                                        FilterChip(
+                                            selected = isDurSelected,
+                                            onClick = { selectedDurationMinutes = mins },
+                                            label = {
+                                                Text(
+                                                    "${mins}m",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isDurSelected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            },
+                                            colors = chipColors,
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = isDurSelected,
+                                                borderColor = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.65f),
+                                                selectedBorderColor = accent
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -793,14 +868,24 @@ fun SmartCheckInPopupCard(
                                 )
                             }
 
-                            val selectedTimeText = SmartAssistantCodecs.formatTimestampShort(selectedPastMillis, zoneId)
+                            val previewTimestampMillis = SmartAssistantCodecs.resolvePastCheckInTimestampMillis(
+                                selectedChipIndex = selectedPastChipIndex,
+                                customPastMillis = selectedPastMillis,
+                                nowMillis = System.currentTimeMillis()
+                            )
+                            val confirmLabel = SmartAssistantCodecs.formatCheckInConfirmLabel(
+                                type = type,
+                                selectedChipIndex = selectedPastChipIndex,
+                                resolvedMillis = previewTimestampMillis,
+                                zoneId = zoneId
+                            )
                             Button(
                                 onClick = {
-                                    val tsToSave = if (selectedPastChipIndex == 0) {
-                                        System.currentTimeMillis()
-                                    } else {
-                                        selectedPastMillis
-                                    }
+                                    val tsToSave = SmartAssistantCodecs.resolvePastCheckInTimestampMillis(
+                                        selectedChipIndex = selectedPastChipIndex,
+                                        customPastMillis = selectedPastMillis,
+                                        nowMillis = System.currentTimeMillis()
+                                    )
                                     onLogAtTime(
                                         tsToSave,
                                         selectedDetail,
@@ -818,9 +903,11 @@ fun SmartCheckInPopupCard(
                                     .testTag("checkin_confirm_log_btn")
                             ) {
                                 Text(
-                                    text = "Log ${type.displayName} at $selectedTimeText",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    text = confirmLabel,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -856,11 +943,16 @@ fun SmartCheckInPopupCard(
                             "In 1h" to 60 * 60_000L,
                             "In 2h" to 120 * 60_000L
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Text(
+                            text = "When should I check back in?",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             snoozePills.forEach { (label, delayMs) ->
                                 FilledTonalButton(
@@ -882,6 +974,7 @@ fun SmartCheckInPopupCard(
                                     showExactTimePicker = true
                                 },
                                 shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.75f)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -889,7 +982,7 @@ fun SmartCheckInPopupCard(
                             ) {
                                 Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Pick time", fontSize = 12.sp)
+                                Text("Exact time", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -1001,7 +1094,7 @@ fun SmartCheckInPopupCard(
                             }
                         } else {
                             if (pickedMillis > confirmNow + 60_000L) {
-                                timeValidationError = "That time hasn't happened yet today — choose an earlier time or tap Pick time."
+                                timeValidationError = "That time hasn't happened yet — pick an earlier time or go back to tap Remind later."
                             } else {
                                 selectedPastMillis = pickedMillis
                                 selectedPastChipIndex = -1

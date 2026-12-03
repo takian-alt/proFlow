@@ -1,5 +1,10 @@
 package com.neuroflow.app.presentation.v2.flow
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -13,11 +18,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShieldMoon
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +37,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -72,7 +83,10 @@ fun FlowScreenV2(
     val state by viewModel.uiState.collectAsState()
     val recentNotes by viewModel.recentNotes.collectAsState(initial = emptyList())
     val snackbarHostState = remember { SnackbarHostState() }
+    val scrollState = rememberScrollState()
 
+    var showEnergySheet by remember { mutableStateOf(false) }
+    var showFiltersExpanded by remember { mutableStateOf(false) }
     var showComposer by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showNotesSheet by remember { mutableStateOf(false) }
@@ -183,7 +197,7 @@ fun FlowScreenV2(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 680.dp)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
         ) {
             // Top App Bar
             Row(
@@ -268,73 +282,29 @@ fun FlowScreenV2(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
             )
 
-            // Hero Circadian Barometer (Borbély Two-Process Model)
-            val energyScore = state.energyUi?.rawEnergy ?: 50f
+            // Live Energy Metrics & Slim Circadian Status Pill (tapping opens full Energy & 24h Curve bottom sheet)
             val battery = state.energyUi?.availableEnergy ?: 72
             val currentEnergyLevel = when {
                 battery >= 65 -> EnergyLevel.HIGH
                 battery >= 35 -> EnergyLevel.MEDIUM
                 else -> EnergyLevel.LOW
             }
+            val summaryForPill = state.circadianEnergySummary
+            val budgetMinutes = summaryForPill?.cognitiveBudgetMinutesRemaining
+                ?: (battery * 3).coerceIn(30, 360)
 
-            CircadianHeroBarometer(
-                summary = state.circadianEnergySummary,
-                rawEnergyScore = energyScore,
-                batteryPercent = battery,
-                energyZone = currentEnergyLevel,
-                sleepPressurePoints = state.energyUi?.sleepPressurePoints ?: 450,
-                fatigueZone = state.energyUi?.fatigueZone ?: com.neuroflow.app.domain.model.FatigueZone.RESTED,
-                circadianFactor = state.energyUi?.circadianFactor ?: 0.85f,
-                recommendedTask = state.recommendedTask,
-                onStartRecommendedTask = { taskId -> onStartFocus(taskId) },
-                onNavigateToMEQ = onNavigateToMEQ,
-                onNavigateToSleepLogs = onNavigateToSleepLogs,
-                dayTimeline = state.energyTimeline,
-                cognitiveBlocks = state.dailyCognitiveBlocks,
-                naps = state.daytimeNaps,
-                isFallbackSleep = state.isFallbackSleep,
-                learnedSampleCount = state.learnedSampleCount,
-                stimulantDoses = state.stimulantDoses,
-                isCrashWindow = state.isCrashWindow,
-                activePlasmaMg = state.activePlasmaMg,
-                socialJetlagLagHours = state.socialJetlagLagHours,
-                predictedSwsSuppressionPercent = state.predictedSwsSuppressionPercent,
-                latestSafeStimulantCutoffFormatted = state.latestSafeStimulantCutoffFormatted,
-                simulationState = state.simulationState,
-                onToggleSimulationMode = { active -> viewModel.toggleSimulationMode(active) },
-                onToggleSimulatedLever = { lever -> viewModel.toggleSimulatedLever(lever) },
-                onResetSimulation = { viewModel.resetSimulation() },
-                onApplySimulationToPlan = { viewModel.applySimulationToPlan() },
-                onClearStimulants = { viewModel.clearAllStimulants() },
-                onRemoveStimulantDose = { dose -> viewModel.removeStimulantDose(dose.timestampMillis, dose.type) },
-                onLogStimulant = { type -> viewModel.logStimulant(type) },
-                onLogPhysiologicalEvent = { type -> viewModel.logPhysiologicalEvent(type) },
-                onClearPhysiologicalEvents = { viewModel.clearAllPhysiologicalEvents() },
-                unboostedDayTimeline = state.unboostedDayTimeline,
-                currentEnergyBoostPoints = state.currentEnergyBoostPoints,
-                energyBoosterRecommendations = state.energyBoosterRecommendations,
-                graphBoosterMarkers = state.graphBoosterMarkers,
-                previewedBoosterId = state.previewedBoosterId,
-                previewedBoosterTimeline = state.previewedBoosterTimeline,
-                previewedBoosterSummary = state.previewedBoosterSummary,
-                energyBoostDeltaBanner = state.energyBoostDeltaBanner,
-                onTogglePreviewBooster = { rec -> viewModel.togglePreviewEnergyBooster(rec) },
-                onCompleteBooster = { rec -> viewModel.completeEnergyBooster(rec) },
-                onStartBoosterTimer = onStartBreakTimer,
-                onRefreshUnlockedSchedule = { viewModel.refreshUnlockedScheduleAfterBoost() },
-                onDismissEnergyBoostDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
-                physEventCooldownMinutes = state.physEventCooldownMinutes
-            )
-
-            // Active Biophysical Impulse Strip (Meal, Workout, Nap, Stimulant PK ticker)
             Spacer(modifier = Modifier.height(8.dp))
-            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                ActiveBiophysicalImpulseStrip(
-                    cognitiveBlocks = state.dailyCognitiveBlocks,
-                    activePlasmaMg = state.activePlasmaMg,
-                    nowMillis = nowMillis
-                )
-            }
+            SlimCircadianEnergyPill(
+                phase = currentPhase,
+                accent = headerAccent,
+                batteryPercent = battery,
+                boostPoints = state.currentEnergyBoostPoints,
+                cognitiveBudgetMinutes = budgetMinutes,
+                isOvertimeActive = summaryForPill?.isOvertimeActive ?: state.isOvertimeActive,
+                isStretchMode = summaryForPill?.isStretchMode ?: false,
+                isCrashWindow = state.isCrashWindow,
+                onClick = { showEnergySheet = true }
+            )
 
             // Flow Spotlight Hero Card (Takeover or Top Action)
             val activeTakeoverSlot = remember(state.preferences.protectedTimeSlots, nowMinute) {
@@ -491,7 +461,7 @@ fun FlowScreenV2(
                 }
             }
 
-            // Fresh Start Recovery Banner (ADHD Safety Net)
+            // Contextual Banner Slot (at most ONE slim banner renders above the queue)
             val resetPlan = remember(state.activeTasks, state.showZeroGuiltPrompt, nowMinute) {
                 val hasOverdue = state.showZeroGuiltPrompt || state.activeTasks.any { it.postponeCount >= 2 }
                 if (hasOverdue) {
@@ -501,8 +471,16 @@ fun FlowScreenV2(
                     )
                 } else null
             }
+            val showFreshStart = !state.zeroGuiltDismissed &&
+                (state.showZeroGuiltPrompt || (resetPlan != null && resetPlan.tasksPushedToBacklog.isNotEmpty()))
+            val showOvertimeAssistantCard = com.neuroflow.app.domain.assistant.OvertimeAssistantPolicy.shouldShowAssistantCard(
+                isEveningShutdownTime = state.isEveningShutdownTime,
+                dailyTargetReached = state.dailyTargetReached,
+                isOvertimeActive = state.isOvertimeActive,
+                eveningShutdownDismissed = state.eveningShutdownDismissed
+            )
 
-            if (!state.zeroGuiltDismissed && (state.showZeroGuiltPrompt || (resetPlan != null && resetPlan.tasksPushedToBacklog.isNotEmpty()))) {
+            if (showFreshStart) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     FreshStartRecoveryBanner(
@@ -518,233 +496,359 @@ fun FlowScreenV2(
                         onDismiss = { viewModel.dismissZeroGuiltPrompt() }
                     )
                 }
-            }
-
-            // Soft Evening & Overtime Assistant Card (only shown in evening, after hitting target, or when Overtime is active)
-            val showOvertimeAssistantCard = com.neuroflow.app.domain.assistant.OvertimeAssistantPolicy.shouldShowAssistantCard(
-                isEveningShutdownTime = state.isEveningShutdownTime,
-                dailyTargetReached = state.dailyTargetReached,
-                isOvertimeActive = state.isOvertimeActive,
-                eveningShutdownDismissed = state.eveningShutdownDismissed
-            )
-            if (showOvertimeAssistantCard) {
+            } else if (showOvertimeAssistantCard) {
                 Spacer(modifier = Modifier.height(10.dp))
                 val cardAccent = if (state.isOvertimeActive) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.PeakAmber
+                val subtitle = when {
+                    state.isOvertimeActive -> "Evening slots unlocked · pace with short breaks"
+                    state.hasUrgentTonightTask -> "Task due tonight · unlock Overtime or jump in"
+                    state.hasUrgentTomorrowMorningTask -> "Urgent AM task · unlock Overtime tonight"
+                    state.dailyTargetReached -> "Focus goal met · rest up or enable Overtime"
+                    else -> "Evening wind-down · wrap up or enable Overtime"
+                }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .testTag("evening_overtime_assistant_card"),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = NeuroFlowThemeV2Colors.SlateSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        NeuroFlowPaletteV2.specularBorderBrush(cardAccent, 0.85f)
-                    )
+                    border = BorderStroke(0.85.dp, NeuroFlowPaletteV2.specularBorderBrush(cardAccent, 0.7f))
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (state.isOvertimeActive) Icons.Default.AutoAwesome else Icons.Default.ShieldMoon,
-                                    contentDescription = null,
-                                    tint = cardAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = if (state.isOvertimeActive) "Overtime Mode Active" else "Evening & Overtime Assistant",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = cardAccent
-                                )
-                            }
-                            if (state.hasUrgentTonightTask || state.hasUrgentTomorrowMorningTask) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = NeuroFlowPaletteV2.RecoveryRose.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = if (state.hasUrgentTonightTask) "Due Tonight" else "Due AM",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = NeuroFlowPaletteV2.RecoveryRose,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
-                        val todayStart = com.neuroflow.app.data.local.entity.startOfLocalDay(nowMillis)
-                        val todayCompletedCount = state.completedTasks.count {
-                            val comp = it.completedAt ?: it.updatedAt
-                            comp >= todayStart
-                        }
-                        val message = when {
-                            state.isOvertimeActive -> "Extra evening capacity & tonight's slots are unlocked. Pace yourself with short hydration breaks."
-                            state.hasUrgentTonightTask -> "You still have a task due tonight. Turn on Overtime to schedule an evening slot or jump right in."
-                            state.hasUrgentTomorrowMorningTask -> "You have an urgent task due before tomorrow morning. Turn on Overtime to schedule it tonight or jump right in."
-                            state.dailyTargetReached -> "You hit your ${state.preferences.dailyDeepWorkTargetMinutes}m focus goal ($todayCompletedCount done). Rest up, or enable Overtime to keep pushing."
-                            else -> "It's evening wind-down ($todayCompletedCount done today). Keep working with one-tap Overtime, or wrap up cleanly."
-                        }
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        Icon(
+                            imageVector = if (state.isOvertimeActive) Icons.Default.AutoAwesome else Icons.Default.ShieldMoon,
+                            contentDescription = null,
+                            tint = cardAccent,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.isOvertimeActive) "Overtime Active" else "Evening Wind-Down",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = cardAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeuroFlowThemeV2Colors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { viewModel.completeEveningShutdown() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("wrap_up_evening_button")
                         ) {
-                            Button(
-                                onClick = { viewModel.toggleOvertimeTonight() },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = cardAccent,
-                                    contentColor = NeuroFlowPaletteV2.onAccentColor(cardAccent)
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("toggle_overtime_button")
-                            ) {
-                                Text(
-                                    text = if (state.isOvertimeActive) "Overtime On ✓" else "Enable Overtime",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { viewModel.completeEveningShutdown() },
-                                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("wrap_up_evening_button")
-                            ) {
-                                Text(
-                                    text = "Wrap Up",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    color = NeuroFlowThemeV2Colors.TextSecondary
-                                )
-                            }
+                            Text(
+                                text = "Wrap Up",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NeuroFlowThemeV2Colors.TextSecondary
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.toggleOvertimeTonight() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cardAccent,
+                                contentColor = NeuroFlowPaletteV2.onAccentColor(cardAccent)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("toggle_overtime_button")
+                        ) {
+                            Text(
+                                text = if (state.isOvertimeActive) "On ✓" else "Overtime",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Tag Filter Strip
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(state.availableTags) { tag ->
-                    val isSelected = if (tag == "All") {
-                        state.selectedTag == null || state.selectedTag == "All"
-                    } else {
-                        state.selectedTag == tag
-                    }
-
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { viewModel.selectTag(if (tag == "All") null else tag) },
-                        label = {
-                            Text(
-                                tag,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            selectedLabelColor = Color.White,
-                            containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            labelColor = NeuroFlowThemeV2Colors.TextSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = isSelected,
-                            borderColor = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f),
-                            selectedBorderColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                }
+            // Exclude Spotlight task from the stream below so the top task is not duplicated
+            val spotlightTaskId = if (activeTakeoverSlot == null) topTask?.id else null
+            val visibleStreamTasks = remember(state.filteredTasks, locallyCompletedIds, spotlightTaskId) {
+                state.filteredTasks.filterNot { it.id in locallyCompletedIds || it.id == spotlightTaskId }
             }
+            val activeFilterTag = state.selectedTag?.takeIf { it.isNotBlank() && !it.equals("All", ignoreCase = true) }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Dual Categorization Segmented Toggle: Priority Score | Energy Demand
-            SingleChoiceSegmentedButtonRow(
+            // Collapsible Single-Row Filter & Sort Toolbar
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("flow_grouping_segmented_toggle")
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                SegmentedButton(
-                    selected = state.groupingMode == FlowGroupingMode.PRIORITY_SCORE,
-                    onClick = { viewModel.setGroupingMode(FlowGroupingMode.PRIORITY_SCORE) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f),
-                        activeContentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                        inactiveContainerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                        inactiveContentColor = NeuroFlowThemeV2Colors.TextSecondary
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("flow_toggle_priority")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Text(
-                        text = "Priority Score",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
+                        text = if (spotlightTaskId != null) "Up Next" else "Today",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
                     )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                    ) {
+                        Text(
+                            text = "${visibleStreamTasks.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (activeFilterTag != null) {
+                        Surface(
+                            onClick = { viewModel.selectTag(null) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f),
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.5f)),
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = activeFilterTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear tag filter",
+                                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
                 }
-                SegmentedButton(
-                    selected = state.groupingMode == FlowGroupingMode.ENERGY_DEMAND,
-                    onClick = { viewModel.setGroupingMode(FlowGroupingMode.ENERGY_DEMAND) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f),
-                        activeContentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                        inactiveContainerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                        inactiveContentColor = NeuroFlowThemeV2Colors.TextSecondary
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("flow_toggle_energy")
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Energy Demand",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    // 1-tap grouping cycle pill (Priority <-> Energy)
+                    Surface(
+                        onClick = {
+                            val next = if (state.groupingMode == FlowGroupingMode.PRIORITY_SCORE) {
+                                FlowGroupingMode.ENERGY_DEMAND
+                            } else {
+                                FlowGroupingMode.PRIORITY_SCORE
+                            }
+                            viewModel.setGroupingMode(next)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                        border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("flow_grouping_quick_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapVert,
+                                contentDescription = "Switch task grouping",
+                                tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (state.groupingMode == FlowGroupingMode.PRIORITY_SCORE) "Priority" else "Energy",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.TextPrimary
+                            )
+                        }
+                    }
+
+                    // Expandable filter drawer toggle
+                    val filterActive = showFiltersExpanded || activeFilterTag != null
+                    Surface(
+                        onClick = { showFiltersExpanded = !showFiltersExpanded },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (filterActive) {
+                            NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f)
+                        } else {
+                            NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                        },
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (filterActive) {
+                                NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.55f)
+                            } else {
+                                NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.5f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("flow_filter_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = if (showFiltersExpanded) "Hide filters" else "Show filters",
+                                tint = if (filterActive) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Filter",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (filterActive) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.TextSecondary
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            // Collapsible Tag Strip & Grouping Segmented Control (hidden by default for zero clutter)
+            AnimatedVisibility(
+                visible = showFiltersExpanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurface.copy(alpha = 0.9f),
+                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(state.availableTags) { tag ->
+                                val isSelected = if (tag == "All") {
+                                    state.selectedTag == null || state.selectedTag == "All"
+                                } else {
+                                    state.selectedTag == tag
+                                }
 
-            val visibleStreamTasks = remember(state.filteredTasks, locallyCompletedIds) {
-                state.filteredTasks.filterNot { it.id in locallyCompletedIds }
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { viewModel.selectTag(if (tag == "All") null else tag) },
+                                    label = {
+                                        Text(
+                                            tag,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                                        selectedLabelColor = Color.White,
+                                        containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                                        labelColor = NeuroFlowThemeV2Colors.TextSecondary
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f),
+                                        selectedBorderColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("flow_grouping_segmented_toggle")
+                        ) {
+                            SegmentedButton(
+                                selected = state.groupingMode == FlowGroupingMode.PRIORITY_SCORE,
+                                onClick = { viewModel.setGroupingMode(FlowGroupingMode.PRIORITY_SCORE) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f),
+                                    activeContentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    inactiveContainerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                                    inactiveContentColor = NeuroFlowThemeV2Colors.TextSecondary
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("flow_toggle_priority")
+                            ) {
+                                Text(
+                                    text = "Priority Score",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            SegmentedButton(
+                                selected = state.groupingMode == FlowGroupingMode.ENERGY_DEMAND,
+                                onClick = { viewModel.setGroupingMode(FlowGroupingMode.ENERGY_DEMAND) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f),
+                                    activeContentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    inactiveContainerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                                    inactiveContentColor = NeuroFlowThemeV2Colors.TextSecondary
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("flow_toggle_energy")
+                            ) {
+                                Text(
+                                    text = "Energy Demand",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            // Dual-Categorized Flow Stream
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Minimal Dual-Categorized Flow Stream (tap any card for full insights & actions)
             EnergyTimelineStream(
                 scheduledTasks = visibleStreamTasks,
                 onTaskClick = { task -> onStartFocus(task.id) },
@@ -762,14 +866,12 @@ fun FlowScreenV2(
                 nowMillis = nowMillis,
                 groupingMode = state.groupingMode,
                 priorityScoresByTaskId = state.priorityScoresByTaskId,
-                currentEnergyLevel = when {
-                    battery >= 65 -> EnergyLevel.HIGH
-                    battery >= 35 -> EnergyLevel.MEDIUM
-                    else -> EnergyLevel.LOW
-                }
+                currentEnergyLevel = currentEnergyLevel,
+                showHeader = false,
+                hasSpotlightTask = spotlightTaskId != null
             )
 
-            Spacer(modifier = Modifier.height(80.dp))
+            Spacer(modifier = Modifier.height(104.dp))
         }
         }
     }
@@ -856,6 +958,138 @@ fun FlowScreenV2(
         )
     }
 
+    if (showEnergySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetEnergyScore = state.energyUi?.rawEnergy ?: 50f
+        val sheetBattery = state.energyUi?.availableEnergy ?: 72
+        val sheetEnergyLevel = when {
+            sheetBattery >= 65 -> EnergyLevel.HIGH
+            sheetBattery >= 35 -> EnergyLevel.MEDIUM
+            else -> EnergyLevel.LOW
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showEnergySheet = false },
+            sheetState = sheetState,
+            containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f))
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 28.dp)
+                    .testTag("flow_energy_bottom_sheet")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                            contentDescription = null,
+                            tint = headerAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Biological Energy & 24h Curve",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
+                    IconButton(
+                        onClick = { showEnergySheet = false },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close energy dashboard",
+                            tint = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                CircadianHeroBarometer(
+                    summary = state.circadianEnergySummary,
+                    rawEnergyScore = sheetEnergyScore,
+                    batteryPercent = sheetBattery,
+                    energyZone = sheetEnergyLevel,
+                    sleepPressurePoints = state.energyUi?.sleepPressurePoints ?: 450,
+                    fatigueZone = state.energyUi?.fatigueZone ?: com.neuroflow.app.domain.model.FatigueZone.RESTED,
+                    circadianFactor = state.energyUi?.circadianFactor ?: 0.85f,
+                    recommendedTask = state.recommendedTask,
+                    onStartRecommendedTask = { taskId ->
+                        showEnergySheet = false
+                        onStartFocus(taskId)
+                    },
+                    onNavigateToMEQ = {
+                        showEnergySheet = false
+                        onNavigateToMEQ()
+                    },
+                    onNavigateToSleepLogs = {
+                        showEnergySheet = false
+                        onNavigateToSleepLogs()
+                    },
+                    dayTimeline = state.energyTimeline,
+                    cognitiveBlocks = state.dailyCognitiveBlocks,
+                    naps = state.daytimeNaps,
+                    isFallbackSleep = state.isFallbackSleep,
+                    learnedSampleCount = state.learnedSampleCount,
+                    stimulantDoses = state.stimulantDoses,
+                    isCrashWindow = state.isCrashWindow,
+                    activePlasmaMg = state.activePlasmaMg,
+                    socialJetlagLagHours = state.socialJetlagLagHours,
+                    predictedSwsSuppressionPercent = state.predictedSwsSuppressionPercent,
+                    latestSafeStimulantCutoffFormatted = state.latestSafeStimulantCutoffFormatted,
+                    simulationState = state.simulationState,
+                    onToggleSimulationMode = { active -> viewModel.toggleSimulationMode(active) },
+                    onToggleSimulatedLever = { lever -> viewModel.toggleSimulatedLever(lever) },
+                    onResetSimulation = { viewModel.resetSimulation() },
+                    onApplySimulationToPlan = { viewModel.applySimulationToPlan() },
+                    onClearStimulants = { viewModel.clearAllStimulants() },
+                    onRemoveStimulantDose = { dose -> viewModel.removeStimulantDose(dose.timestampMillis, dose.type) },
+                    onLogStimulant = { type -> viewModel.logStimulant(type) },
+                    onLogPhysiologicalEvent = { type -> viewModel.logPhysiologicalEvent(type) },
+                    onClearPhysiologicalEvents = { viewModel.clearAllPhysiologicalEvents() },
+                    unboostedDayTimeline = state.unboostedDayTimeline,
+                    currentEnergyBoostPoints = state.currentEnergyBoostPoints,
+                    energyBoosterRecommendations = state.energyBoosterRecommendations,
+                    graphBoosterMarkers = state.graphBoosterMarkers,
+                    previewedBoosterId = state.previewedBoosterId,
+                    previewedBoosterTimeline = state.previewedBoosterTimeline,
+                    previewedBoosterSummary = state.previewedBoosterSummary,
+                    energyBoostDeltaBanner = state.energyBoostDeltaBanner,
+                    onTogglePreviewBooster = { rec -> viewModel.togglePreviewEnergyBooster(rec) },
+                    onCompleteBooster = { rec -> viewModel.completeEnergyBooster(rec) },
+                    onStartBoosterTimer = onStartBreakTimer,
+                    onRefreshUnlockedSchedule = { viewModel.refreshUnlockedScheduleAfterBoost() },
+                    onDismissEnergyBoostDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
+                    physEventCooldownMinutes = state.physEventCooldownMinutes
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    ActiveBiophysicalImpulseStrip(
+                        cognitiveBlocks = state.dailyCognitiveBlocks,
+                        activePlasmaMg = state.activePlasmaMg,
+                        nowMillis = nowMillis
+                    )
+                }
+            }
+        }
+    }
+
     FrogConfettiOverlay(trigger = showFrogConfetti)
     LaunchedEffect(showFrogConfetti) {
         if (showFrogConfetti) {
@@ -864,3 +1098,142 @@ fun FlowScreenV2(
         }
     }
 }
+
+@Composable
+private fun SlimCircadianEnergyPill(
+    phase: EnergyPhase,
+    accent: Color,
+    batteryPercent: Int,
+    boostPoints: Int,
+    cognitiveBudgetMinutes: Int,
+    isOvertimeActive: Boolean,
+    isStretchMode: Boolean,
+    isCrashWindow: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val budgetLabel = when {
+        isOvertimeActive -> "${cognitiveBudgetMinutes}m OT"
+        isStretchMode -> "${cognitiveBudgetMinutes}m stretch"
+        else -> "${cognitiveBudgetMinutes}m"
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = NeuroFlowPaletteV2.SurfaceCard,
+        tonalElevation = 2.dp,
+        border = BorderStroke(
+            width = 0.85.dp,
+            brush = NeuroFlowPaletteV2.specularBorderBrush(accent, alphaBoost = 0.7f)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .heightIn(min = 48.dp)
+            .testTag("flow_slim_energy_pill")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(accent, CircleShape)
+                )
+                Text(
+                    text = PhaseBadgeText(phase),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accent,
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = "$batteryPercent%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                if (boostPoints > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "+${boostPoints}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NeuroFlowPaletteV2.OptimalEmerald,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (isCrashWindow) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = "Crash Guard active",
+                        tint = NeuroFlowThemeV2Colors.WarmAmber,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = budgetLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    maxLines = 1
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = NeuroFlowPaletteV2.SurfaceElevated,
+                    border = BorderStroke(0.75.dp, accent.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                            contentDescription = "Open 24h energy curve and bio dashboard",
+                            tint = accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "24h",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

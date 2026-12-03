@@ -42,7 +42,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 9 * 60 + 30,
         promptQuestion = "Have you had breakfast yet?",
         pastTimeQuestion = "What time did you eat breakfast?",
-        primaryYesLabel = "Just ate",
+        primaryYesLabel = "Yes, had breakfast",
         secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "Skipping breakfast",
         supportsIntensity = true,
@@ -56,7 +56,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 10 * 60 + 30,
         promptQuestion = "Had coffee, tea, or a focus aid?",
         pastTimeQuestion = "What did you have and when?",
-        primaryYesLabel = "Had coffee",
+        primaryYesLabel = "Yes, had caffeine",
         secondaryLaterLabel = "Not yet · 30m",
         skipLabel = "No caffeine today",
         supportsStimulantSubtype = true,
@@ -70,7 +70,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 13 * 60 + 30,
         promptQuestion = "Have you had lunch yet?",
         pastTimeQuestion = "What time did you eat lunch?",
-        primaryYesLabel = "Just ate lunch",
+        primaryYesLabel = "Yes, had lunch",
         secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "Skipping lunch",
         supportsIntensity = true,
@@ -84,7 +84,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 15 * 60,
         promptQuestion = "Did you take a quick nap?",
         pastTimeQuestion = "When did you nap and for how long?",
-        primaryYesLabel = "Log 20m nap",
+        primaryYesLabel = "Yes, took a nap",
         secondaryLaterLabel = "Later · 25m",
         skipLabel = "No nap today",
         supportsDuration = true,
@@ -98,7 +98,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 16 * 60 + 30,
         promptQuestion = "Had an afternoon snack?",
         pastTimeQuestion = "What time did you have a snack?",
-        primaryYesLabel = "Had a snack",
+        primaryYesLabel = "Yes, had a snack",
         secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "No snacks today",
         supportsIntensity = true,
@@ -112,7 +112,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 18 * 60 + 30,
         promptQuestion = "Got a workout or walk in?",
         pastTimeQuestion = "When did you work out?",
-        primaryYesLabel = "Log 30m workout",
+        primaryYesLabel = "Yes, worked out",
         secondaryLaterLabel = "Later · 30m",
         skipLabel = "Rest day",
         supportsIntensity = true,
@@ -127,7 +127,7 @@ enum class CheckInLogType(
         defaultMinuteOfDay = 20 * 60 + 30,
         promptQuestion = "Have you had dinner yet?",
         pastTimeQuestion = "What time did you eat dinner?",
-        primaryYesLabel = "Just ate dinner",
+        primaryYesLabel = "Yes, had dinner",
         secondaryLaterLabel = "Not yet · 25m",
         skipLabel = "Skipping dinner",
         supportsIntensity = true,
@@ -518,6 +518,47 @@ object SmartAssistantCodecs {
             bedZdt = bedZdt.minusDays(1)
         }
         return bedZdt.toInstant().toEpochMilli() to wakeZdt.toInstant().toEpochMilli()
+    }
+
+    data class PastTimePreset(
+        val label: String,
+        val offsetMillis: Long
+    )
+
+    val DEFAULT_PAST_TIME_PRESETS: List<PastTimePreset> = listOf(
+        PastTimePreset("Just now", 0L),
+        PastTimePreset("15m ago", 15 * 60_000L),
+        PastTimePreset("30m ago", 30 * 60_000L),
+        PastTimePreset("1h ago", 60 * 60_000L),
+        PastTimePreset("2h ago", 120 * 60_000L)
+    )
+
+    fun resolvePastCheckInTimestampMillis(
+        selectedChipIndex: Int,
+        customPastMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val preset = DEFAULT_PAST_TIME_PRESETS.getOrNull(selectedChipIndex)
+        return if (preset != null) {
+            (nowMillis - preset.offsetMillis).coerceAtMost(nowMillis)
+        } else {
+            customPastMillis.coerceAtMost(nowMillis)
+        }
+    }
+
+    fun formatCheckInConfirmLabel(
+        type: CheckInLogType,
+        selectedChipIndex: Int,
+        resolvedMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val clockText = formatTimestampShort(resolvedMillis, zoneId)
+        val preset = DEFAULT_PAST_TIME_PRESETS.getOrNull(selectedChipIndex)
+        return if (preset != null) {
+            "Log ${type.displayName} · ${preset.label} ($clockText)"
+        } else {
+            "Log ${type.displayName} at $clockText"
+        }
     }
 
     fun currentEpochDay(nowMillis: Long = System.currentTimeMillis(), zoneId: ZoneId = ZoneId.systemDefault()): Long {

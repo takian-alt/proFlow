@@ -4,20 +4,20 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreTime
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
@@ -27,11 +27,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,7 +51,6 @@ import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.domain.service.FatigueWarningLevel
 import com.neuroflow.app.domain.service.TaskFatigueScoreUi
-import com.neuroflow.app.presentation.v2.common.FatigueAwareScoreBadge
 import com.neuroflow.app.presentation.v2.common.FatigueBurnoutWarningBanner
 import com.neuroflow.app.presentation.v2.common.FatigueScoreDetailCard
 
@@ -69,6 +69,8 @@ fun EnergyTimelineStream(
     groupingMode: FlowGroupingMode = FlowGroupingMode.PRIORITY_SCORE,
     priorityScoresByTaskId: Map<String, Int> = emptyMap(),
     currentEnergyLevel: EnergyLevel = EnergyLevel.MEDIUM,
+    showHeader: Boolean = true,
+    hasSpotlightTask: Boolean = false,
     modifier: Modifier = Modifier,
     viewModel: FlowViewModelV2 = hiltViewModel()
 ) {
@@ -76,70 +78,91 @@ fun EnergyTimelineStream(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (groupingMode == FlowGroupingMode.PRIORITY_SCORE) "Ranked by Priority Score" else "Grouped by Energy Demand",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = NeuroFlowThemeV2Colors.TextPrimary
-            )
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                border = BorderStroke(0.5.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.55f))
+        if (showHeader) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    text = if (groupingMode == FlowGroupingMode.PRIORITY_SCORE) "Ranked by Priority Score" else "Grouped by Energy Demand",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NeuroFlowThemeV2Colors.TextPrimary
+                )
                 Text(
                     text = "${scheduledTasks.size} tasks",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
-                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    color = NeuroFlowThemeV2Colors.TextSecondary
                 )
             }
         }
 
         if (scheduledTasks.isEmpty()) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = NeuroFlowThemeV2Colors.SlateSurface,
-                border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.specularBorderBrush())
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            if (hasSpotlightTask) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurface.copy(alpha = 0.7f),
+                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.35f))
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.14f)
+                    Text(
+                        text = "Your top task is ready above. Tap + whenever you want to queue more.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    )
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurface,
+                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.SelfImprovement,
-                            contentDescription = null,
-                            tint = NeuroFlowPaletteV2.OptimalEmerald,
-                            modifier = Modifier.padding(10.dp).size(22.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.14f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SelfImprovement,
+                                contentDescription = null,
+                                tint = NeuroFlowPaletteV2.OptimalEmerald,
+                                modifier = Modifier
+                                    .padding(9.dp)
+                                    .size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = "Quiet Waters",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                        Text(
+                            text = "No tasks queued for today. Tap '+' to add your next focus block.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
+                            textAlign = TextAlign.Center
                         )
                     }
-                    Text("Quiet Waters", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = NeuroFlowThemeV2Colors.TextPrimary)
-                    Text(
-                        "No tasks scheduled for today. Tap the '+' composer to plan your next hyperfocus session.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NeuroFlowThemeV2Colors.TextSecondary
-                    )
                 }
             }
         } else {
             data class StreamSection(
                 val title: String,
-                val subtitle: String,
                 val accent: Color,
                 val isBestMatchNow: Boolean,
                 val tasks: List<TaskEntity>
@@ -162,22 +185,19 @@ fun EnergyTimelineStream(
                 )
                 listOf(
                     StreamSection(
-                        title = "Critical Focus",
-                        subtitle = "Priority 80–100",
+                        title = "CRITICAL FOCUS",
                         accent = NeuroFlowPaletteV2.RecoveryRose,
                         isBestMatchNow = false,
                         tasks = sorted.filter { fallbackPriorityScore(it) >= 80 }
                     ),
                     StreamSection(
-                        title = "High Leverage",
-                        subtitle = "Priority 55–79",
+                        title = "HIGH LEVERAGE",
                         accent = NeuroFlowPaletteV2.PeakAmber,
                         isBestMatchNow = false,
                         tasks = sorted.filter { fallbackPriorityScore(it) in 55..79 }
                     ),
                     StreamSection(
-                        title = "Steady Queue",
-                        subtitle = "Priority < 55",
+                        title = "STEADY QUEUE",
                         accent = NeuroFlowPaletteV2.ReboundCyan,
                         isBestMatchNow = false,
                         tasks = sorted.filter { fallbackPriorityScore(it) < 55 }
@@ -187,22 +207,19 @@ fun EnergyTimelineStream(
                 val sorted = scheduledTasks.sortedByDescending { fallbackPriorityScore(it) }
                 listOf(
                     StreamSection(
-                        title = "High Focus",
-                        subtitle = "Deep analytical demand",
+                        title = "HIGH FOCUS",
                         accent = NeuroFlowThemeV2Colors.WarmAmber,
                         isBestMatchNow = currentEnergyLevel == EnergyLevel.HIGH,
                         tasks = sorted.filter { it.energyLevel == EnergyLevel.HIGH }
                     ),
                     StreamSection(
-                        title = "Moderate Energy",
-                        subtitle = "Steady execution",
+                        title = "MODERATE ENERGY",
                         accent = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
                         isBestMatchNow = currentEnergyLevel == EnergyLevel.MEDIUM,
                         tasks = sorted.filter { it.energyLevel == EnergyLevel.MEDIUM }
                     ),
                     StreamSection(
-                        title = "Low Energy / Easy Wins",
-                        subtitle = "Light admin & quick momentum",
+                        title = "LOW ENERGY",
                         accent = NeuroFlowThemeV2Colors.SageGreen,
                         isBestMatchNow = currentEnergyLevel == EnergyLevel.LOW,
                         tasks = sorted.filter { it.energyLevel == EnergyLevel.LOW }
@@ -210,126 +227,67 @@ fun EnergyTimelineStream(
                 ).filter { it.tasks.isNotEmpty() }
             }
 
-            sections.forEach { section ->
+            sections.forEachIndexed { sectionIndex, section ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 2.dp),
+                        .padding(top = if (sectionIndex == 0) 2.dp else 8.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         modifier = Modifier.weight(1f, fill = false)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(6.dp)
                                 .background(section.accent, CircleShape)
                         )
                         Text(
                             text = section.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
-                        Text(
-                            text = "· ${section.subtitle}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = NeuroFlowThemeV2Colors.TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (section.isBestMatchNow) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = section.accent.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, section.accent.copy(alpha = 0.55f))
-                            ) {
-                                Text(
-                                    text = "Best Match Now",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = section.accent,
-                                    fontSize = 10.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "${section.tasks.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp,
                             color = NeuroFlowThemeV2Colors.TextSecondary
                         )
+                        if (section.isBestMatchNow) {
+                            Text(
+                                text = "· Best Now",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = section.accent
+                            )
+                        }
                     }
+                    Text(
+                        text = "${section.tasks.size}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeuroFlowThemeV2Colors.TextTertiary
+                    )
                 }
 
                 section.tasks.forEachIndexed { index, task ->
-                    val scheduledMillis = if (task.scheduledTime != null) {
-                        task.resolveScheduledEpochMillis() ?: task.effectiveScheduledDateMillis()
-                    } else null
-                    val taskPhase = if (scheduledMillis != null && timeline.isNotEmpty()) {
-                        val timelineStart = timeline.firstOrNull()?.timestampMillis?.let { com.neuroflow.app.data.local.entity.startOfLocalDay(it) }
-                            ?: com.neuroflow.app.data.local.entity.startOfLocalDay(nowMillis)
-                        val alignedMillis = timelineStart + task.timelineStartMinuteOfDay() * 60_000L
-                        timeline.minByOrNull { kotlin.math.abs(it.timestampMillis - alignedMillis) }?.phase ?: EnergyPhase.PEAK
-                    } else EnergyPhase.PEAK
-                    val phaseColor = NeuroFlowPaletteV2.accentForPhase(taskPhase)
                     val scoreValue = fallbackPriorityScore(task)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        // Phase-colored vertical rail node
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.width(14.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 20.dp)
-                                    .size(9.dp)
-                                    .background(section.accent, CircleShape)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(2.dp)
-                                    .weight(1f, fill = false)
-                                    .heightIn(min = 36.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(phaseColor.copy(alpha = 0.45f), phaseColor.copy(alpha = 0.1f))
-                                        )
-                                    )
-                            )
-                        }
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            key(task.id) {
-                                val currentTask by rememberUpdatedState(task)
-                                TimelineTaskCard(
-                                    task = task,
-                                    onTaskClick = { onTaskClick(currentTask) },
-                                    onComplete = { onCompleteTask(currentTask) },
-                                    onDefer = { onDeferTask(currentTask) },
-                                    onBreakDown = { onBreakDownTask(currentTask) },
-                                    onEdit = { onEditTask(currentTask) },
-                                    onShiftToPeak = onShiftToPeak?.let { shift -> { shift(currentTask) } },
-                                    onLogPastTime = { taskToLogTime = currentTask },
-                                    timeline = timeline,
-                                    fatigueScore = fatigueScores[task.id],
-                                    priorityScore = scoreValue
-                                )
-                            }
-                        }
+                    key(task.id) {
+                        val currentTask by rememberUpdatedState(task)
+                        TimelineTaskCard(
+                            task = task,
+                            onTaskClick = { onTaskClick(currentTask) },
+                            onComplete = { onCompleteTask(currentTask) },
+                            onDefer = { onDeferTask(currentTask) },
+                            onBreakDown = { onBreakDownTask(currentTask) },
+                            onEdit = { onEditTask(currentTask) },
+                            onShiftToPeak = onShiftToPeak?.let { shift -> { shift(currentTask) } },
+                            onLogPastTime = { taskToLogTime = currentTask },
+                            timeline = timeline,
+                            fatigueScore = fatigueScores[task.id],
+                            priorityScore = scoreValue,
+                            groupingMode = groupingMode,
+                            tierAccent = section.accent
+                        )
                     }
 
                     if (shouldShowUltradianBufferAfter(section.tasks, index)) {
@@ -353,7 +311,7 @@ fun EnergyTimelineStream(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TimelineTaskCard(
     task: TaskEntity,
@@ -366,16 +324,24 @@ fun TimelineTaskCard(
     onLogPastTime: () -> Unit = {},
     timeline: List<CircadianSnapshot> = emptyList(),
     fatigueScore: TaskFatigueScoreUi? = null,
-    priorityScore: Int? = null
+    priorityScore: Int? = null,
+    groupingMode: FlowGroupingMode = FlowGroupingMode.PRIORITY_SCORE,
+    tierAccent: Color? = null
 ) {
     val energyBadgeColor = when (task.energyLevel) {
         EnergyLevel.HIGH -> NeuroFlowThemeV2Colors.WarmAmber
         EnergyLevel.MEDIUM -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
         EnergyLevel.LOW -> NeuroFlowThemeV2Colors.SageGreen
     }
+    val energyLabel = when (task.energyLevel) {
+        EnergyLevel.HIGH -> "High"
+        EnergyLevel.MEDIUM -> "Mod"
+        EnergyLevel.LOW -> "Low"
+    }
 
     val microSteps = StepByStepPlanCodec.parse(task.ifThenPlan)
     val hasMicroSteps = microSteps.isNotEmpty()
+    val splitProgress = parseSplitProgress(task)
     var showDetailSheet by remember { mutableStateOf(false) }
 
     val haptic = LocalHapticFeedback.current
@@ -403,24 +369,30 @@ fun TimelineTaskCard(
     val scheduledMillis = if (task.scheduledTime != null) {
         task.resolveScheduledEpochMillis() ?: task.effectiveScheduledDateMillis()
     } else null
-    val taskPhase = if (scheduledMillis != null && timeline.isNotEmpty()) {
-        val timelineStart = timeline.firstOrNull()?.timestampMillis?.let { com.neuroflow.app.data.local.entity.startOfLocalDay(it) }
-            ?: com.neuroflow.app.data.local.entity.startOfLocalDay(System.currentTimeMillis())
-        val alignedMillis = timelineStart + task.timelineStartMinuteOfDay() * 60_000L
-        timeline.minByOrNull { kotlin.math.abs(it.timestampMillis - alignedMillis) }?.phase ?: EnergyPhase.PEAK
-    } else {
-        when (task.energyLevel) {
-            EnergyLevel.HIGH -> EnergyPhase.PEAK
-            EnergyLevel.MEDIUM -> EnergyPhase.REBOUND
-            EnergyLevel.LOW -> EnergyPhase.RECOVERY
+
+    val alignedSlotMillis = remember(scheduledMillis, timeline, task.scheduledTime) {
+        if (scheduledMillis != null && timeline.isNotEmpty()) {
+            val timelineStart = timeline.firstOrNull()?.timestampMillis?.let { com.neuroflow.app.data.local.entity.startOfLocalDay(it) }
+                ?: com.neuroflow.app.data.local.entity.startOfLocalDay(System.currentTimeMillis())
+            timelineStart + task.timelineStartMinuteOfDay() * 60_000L
+        } else null
+    }
+    val hasEnergyMismatch = remember(alignedSlotMillis, timeline, task.energyLevel) {
+        if (alignedSlotMillis == null || timeline.isEmpty()) false
+        else {
+            val snap = timeline.minByOrNull { kotlin.math.abs(it.timestampMillis - alignedSlotMillis) }
+            task.energyLevel == EnergyLevel.HIGH && (snap?.usableEnergy ?: 100) < 52
         }
     }
-    val accentColor = if (fatigueScore?.warningLevel == FatigueWarningLevel.HIGH_BURNOUT_RISK) {
-        NeuroFlowPaletteV2.RecoveryRose
+    val hasHighBurnoutRisk = fatigueScore?.warningLevel == FatigueWarningLevel.HIGH_BURNOUT_RISK
+    val hasExtraDetailHint = hasHighBurnoutRisk || hasEnergyMismatch || hasMicroSteps || splitProgress != null
+
+    val cardShape = RoundedCornerShape(14.dp)
+    val borderColor = if (hasHighBurnoutRisk) {
+        NeuroFlowPaletteV2.RecoveryRose.copy(alpha = 0.45f)
     } else {
-        NeuroFlowPaletteV2.accentForPhase(taskPhase)
+        NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.42f)
     }
-    val cardShape = RoundedCornerShape(16.dp)
 
     SwipeToDismissBox(
         state = dismissState,
@@ -462,18 +434,19 @@ fun TimelineTaskCard(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, NeuroFlowPaletteV2.specularBorderBrush(accentColor, 0.85f), cardShape)
+                .testTag("timeline_task_card_${task.id}")
+                .border(0.75.dp, borderColor, cardShape)
                 .clickable(onClick = { showDetailSheet = true }),
             shape = cardShape,
             color = NeuroFlowThemeV2Colors.SlateSurface,
-            tonalElevation = 2.dp
+            tonalElevation = 1.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Leading Complete Button (48dp touch target)
                 IconButton(
@@ -484,30 +457,33 @@ fun TimelineTaskCard(
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.CheckCircle,
+                        imageVector = Icons.Default.CheckCircleOutline,
                         contentDescription = "Complete task",
-                        tint = NeuroFlowThemeV2Colors.TextSecondary,
-                        modifier = Modifier.size(24.dp)
+                        tint = tierAccent?.copy(alpha = 0.85f) ?: NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
-                // Middle: Frog emoji + Title (up to 2 lines) + Metadata badges
-                Column(modifier = Modifier.weight(1f)) {
+                // Minimal Center Content: Title + Quiet Time/Duration + 1 Key Tag
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (task.isFrog) {
                             Icon(
                                 imageVector = Icons.Default.Bolt,
                                 contentDescription = "Daily Frog",
                                 tint = NeuroFlowThemeV2Colors.SageGreen,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                         Text(
                             text = task.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = NeuroFlowThemeV2Colors.TextPrimary,
                             modifier = Modifier.weight(1f, fill = false),
@@ -516,72 +492,27 @@ fun TimelineTaskCard(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Duration badge
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.18f),
-                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.45f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Bolt,
-                                    contentDescription = null,
-                                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = formatDurationChip(TaskBlockPlan.plannedMinutes(task)),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                        val durationText = formatDurationChip(TaskBlockPlan.plannedMinutes(task))
+                        val timeText = if (scheduledMillis != null) {
+                            "$durationText · ${formatTimeRange(scheduledMillis, TaskBlockPlan.plannedMinutes(task))}"
+                        } else {
+                            durationText
                         }
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
 
-                        // Start and end time chip (for scheduled tasks)
-                        if (scheduledMillis != null) {
-                            val timeRangeStr = formatTimeRange(scheduledMillis, TaskBlockPlan.plannedMinutes(task))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                                border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Schedule,
-                                        contentDescription = null,
-                                        tint = NeuroFlowThemeV2Colors.TextSecondary,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = timeRangeStr,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = NeuroFlowThemeV2Colors.TextSecondary,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-
-                        // Priority Score Pill (always visible alongside Energy Demand)
-                        if (priorityScore != null) {
+                        // Single key tag matching current grouping mode
+                        if (groupingMode == FlowGroupingMode.PRIORITY_SCORE && priorityScore != null) {
                             val scoreColor = when {
                                 priorityScore >= 80 -> NeuroFlowPaletteV2.RecoveryRose
                                 priorityScore >= 55 -> NeuroFlowPaletteV2.PeakAmber
@@ -589,162 +520,58 @@ fun TimelineTaskCard(
                             }
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = scoreColor.copy(alpha = 0.15f),
-                                border = BorderStroke(0.75.dp, scoreColor.copy(alpha = 0.4f))
+                                color = scoreColor.copy(alpha = 0.14f)
                             ) {
                                 Text(
                                     text = "P $priorityScore",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = scoreColor,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = energyBadgeColor.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = energyLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = energyBadgeColor,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
                         }
 
-                        // Energy Demand Pill
-                        Box(
-                            modifier = Modifier
-                                .background(energyBadgeColor.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            val energyLabel = when (task.energyLevel) {
-                                EnergyLevel.HIGH -> "High"
-                                EnergyLevel.MEDIUM -> "Mod"
-                                EnergyLevel.LOW -> "Low"
+                        if (hasExtraDetailHint) {
+                            val dotColor = when {
+                                hasHighBurnoutRisk -> NeuroFlowPaletteV2.RecoveryRose
+                                hasEnergyMismatch -> NeuroFlowPaletteV2.PeakAmber
+                                else -> NeuroFlowPaletteV2.ReboundCyan
                             }
-                            Text(
-                                text = energyLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = energyBadgeColor,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        val splitProgress = parseSplitProgress(task)
-                        if (splitProgress != null) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.35f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "Part ${splitProgress.partNumber}/${splitProgress.totalParts}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    LinearProgressIndicator(
-                                        progress = { splitProgress.progress },
-                                        modifier = Modifier
-                                            .width(32.dp)
-                                            .height(4.dp)
-                                            .clip(RoundedCornerShape(2.dp)),
-                                        color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                        trackColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.3f)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (hasMicroSteps) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Checklist,
-                                    contentDescription = null,
-                                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "${microSteps.size} steps",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        if (task.impactScore >= 70) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Star,
-                                    contentDescription = null,
-                                    tint = NeuroFlowThemeV2Colors.WarmAmber,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    "High Leverage",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NeuroFlowThemeV2Colors.WarmAmber
-                                )
-                            }
-                        }
-
-                        if (task.postponeCount >= 3) {
                             Box(
                                 modifier = Modifier
-                                    .background(NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "Dopamine Warm-Up",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NeuroFlowThemeV2Colors.WarmAmber,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        if (fatigueScore != null) {
-                            FatigueAwareScoreBadge(
-                                score = fatigueScore,
-                                onClick = { showDetailSheet = true }
+                                    .size(6.dp)
+                                    .background(dotColor, CircleShape)
                             )
                         }
-                    }
-
-                    if (fatigueScore != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FatigueBurnoutWarningBanner(score = fatigueScore)
-                    }
-
-                    if (scheduledMillis != null && timeline.isNotEmpty()) {
-                        val timelineStart = timeline.firstOrNull()?.timestampMillis?.let { com.neuroflow.app.data.local.entity.startOfLocalDay(it) }
-                            ?: com.neuroflow.app.data.local.entity.startOfLocalDay(System.currentTimeMillis())
-                        val alignedMillis = timelineStart + task.timelineStartMinuteOfDay() * 60_000L
-                        Spacer(modifier = Modifier.height(4.dp))
-                        TaskSlotEnergyFitBadge(
-                            taskScheduledMillis = alignedMillis,
-                            taskEnergyDemand = task.energyLevel,
-                            timeline = timeline,
-                            onShiftToPeakClick = onShiftToPeak
-                        )
                     }
                 }
 
-                // Trailing Quick Focus start button (48dp touch target)
+                // Trailing Quick Focus Start Button (48dp touch target)
                 IconButton(
                     onClick = onTaskClick,
                     modifier = Modifier
                         .size(48.dp)
-                        .background(NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.15f), CircleShape)
+                        .background(NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.14f), CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = "Start Focus",
-                        tint = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        modifier = Modifier.size(24.dp)
+                        tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -760,9 +587,11 @@ fun TimelineTaskCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(bottom = 32.dp)
+                    .testTag("task_detail_bottom_sheet"),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -800,30 +629,173 @@ fun TimelineTaskCard(
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Full metadata chips moved cleanly out of list rows into the detail sheet
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Schedule,
-                        contentDescription = null,
-                        tint = NeuroFlowThemeV2Colors.TextSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "${TaskBlockPlan.plannedMinutes(task)} mins",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                        color = NeuroFlowThemeV2Colors.TextSecondary
-                    )
-                    Text("•", color = NeuroFlowThemeV2Colors.TextSecondary)
-                    Text(
-                        text = "Energy: ${task.energyLevel.name}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = energyBadgeColor
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = formatDurationChip(TaskBlockPlan.plannedMinutes(task)),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (scheduledMillis != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.SlateSurface,
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder)
+                        ) {
+                            Text(
+                                text = formatTimeRange(scheduledMillis, TaskBlockPlan.plannedMinutes(task)),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = NeuroFlowThemeV2Colors.TextSecondary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (priorityScore != null) {
+                        val scoreColor = when {
+                            priorityScore >= 80 -> NeuroFlowPaletteV2.RecoveryRose
+                            priorityScore >= 55 -> NeuroFlowPaletteV2.PeakAmber
+                            else -> NeuroFlowPaletteV2.ReboundCyan
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = scoreColor.copy(alpha = 0.15f),
+                            border = BorderStroke(0.75.dp, scoreColor.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "Priority $priorityScore",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = scoreColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = energyBadgeColor.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "Energy: $energyLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = energyBadgeColor,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    if (splitProgress != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Part ${splitProgress.partNumber}/${splitProgress.totalParts}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                LinearProgressIndicator(
+                                    progress = { splitProgress.progress },
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp)),
+                                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    trackColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.3f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (task.impactScore >= 70) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = NeuroFlowThemeV2Colors.WarmAmber,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "High Leverage",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowThemeV2Colors.WarmAmber,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    if (task.postponeCount >= 3) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "Dopamine Warm-Up",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeuroFlowThemeV2Colors.WarmAmber,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (alignedSlotMillis != null && timeline.isNotEmpty()) {
+                    TaskSlotEnergyFitBadge(
+                        taskScheduledMillis = alignedSlotMillis,
+                        taskEnergyDemand = task.energyLevel,
+                        timeline = timeline,
+                        onShiftToPeakClick = onShiftToPeak?.let { shift ->
+                            {
+                                showDetailSheet = false
+                                shift()
+                            }
+                        }
                     )
                 }
 
                 if (fatigueScore != null) {
+                    FatigueBurnoutWarningBanner(score = fatigueScore)
                     FatigueScoreDetailCard(score = fatigueScore)
                 }
 
@@ -836,12 +808,23 @@ fun TimelineTaskCard(
                 }
 
                 if (hasMicroSteps) {
-                    Text(
-                        text = "Micro-steps (${microSteps.size}):",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = NeuroFlowThemeV2Colors.TextPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Checklist,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Micro-steps (${microSteps.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         microSteps.forEachIndexed { index, step ->
                             Row(

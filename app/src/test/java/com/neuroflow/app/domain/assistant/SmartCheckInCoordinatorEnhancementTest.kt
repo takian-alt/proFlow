@@ -260,4 +260,52 @@ class SmartCheckInCoordinatorEnhancementTest {
         assertTrue(due!!.contextBadge.isNotBlank())
         assertTrue(due.reasonSubtitle.isNotBlank())
     }
+
+    @Test
+    fun `past-time presets include 15m, 30m, 1h, and 2h ago and resolve timestamps accurately`() {
+        val labels = SmartAssistantCodecs.DEFAULT_PAST_TIME_PRESETS.map { it.label }
+        assertEquals(listOf("Just now", "15m ago", "30m ago", "1h ago", "2h ago"), labels)
+
+        val nowAtEightPm = epochAt(20, 0)
+        // Index 0 -> Just now
+        assertEquals(
+            nowAtEightPm,
+            SmartAssistantCodecs.resolvePastCheckInTimestampMillis(0, customPastMillis = 0L, nowMillis = nowAtEightPm)
+        )
+        // Index 2 -> 30m ago (7:30 PM)
+        val resolved30m = SmartAssistantCodecs.resolvePastCheckInTimestampMillis(2, customPastMillis = 0L, nowMillis = nowAtEightPm)
+        assertEquals(epochAt(19, 30), resolved30m)
+        assertEquals(
+            "Log Dinner · 30m ago (7:30 PM)",
+            SmartAssistantCodecs.formatCheckInConfirmLabel(CheckInLogType.DINNER, 2, resolved30m, zone)
+        )
+
+        // Custom exact time (-1) -> uses customPastMillis, clamped at now
+        val customTs = epochAt(19, 15)
+        val resolvedCustom = SmartAssistantCodecs.resolvePastCheckInTimestampMillis(-1, customPastMillis = customTs, nowMillis = nowAtEightPm)
+        assertEquals(customTs, resolvedCustom)
+        assertEquals(
+            "Log Dinner at 7:15 PM",
+            SmartAssistantCodecs.formatCheckInConfirmLabel(CheckInLogType.DINNER, -1, resolvedCustom, zone)
+        )
+
+        // Future custom timestamp is clamped to now
+        val futureTs = epochAt(21, 0)
+        assertEquals(
+            nowAtEightPm,
+            SmartAssistantCodecs.resolvePastCheckInTimestampMillis(-1, customPastMillis = futureTs, nowMillis = nowAtEightPm)
+        )
+    }
+
+    @Test
+    fun `non-sleep check-in types use explicit Yes confirmation labels for step 1`() {
+        val nonSleepTypes = CheckInLogType.entries.filter { it != CheckInLogType.SLEEP_RECAP }
+        nonSleepTypes.forEach { type ->
+            assertTrue(
+                "${type.name} primaryYesLabel (${type.primaryYesLabel}) should start with 'Yes,'",
+                type.primaryYesLabel.startsWith("Yes,")
+            )
+        }
+    }
 }
+
