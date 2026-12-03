@@ -41,11 +41,13 @@ import androidx.compose.ui.unit.sp
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
+import com.neuroflow.app.data.local.entity.ReminderAlertSpec
 import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.localStartOfDayToUtcDateMillis
 import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
-import com.neuroflow.app.data.local.entity.parsedAlertOffsets
+import com.neuroflow.app.data.local.entity.parsedAlertSpecs
+import com.neuroflow.app.data.local.entity.serializeAlertSpecs
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.data.local.entity.utcDateMillisToLocalStartOfDay
 import com.neuroflow.app.domain.assistant.TaskSlotRecommender
@@ -171,9 +173,16 @@ fun SmartTaskComposerSheetV2(
     var reminderDateOverride by remember(editingReminder) { mutableStateOf(editingReminder?.eventDateMillis) }
     var reminderTimeOverride by remember(editingReminder) { mutableStateOf(editingReminder?.eventTimeMillis) }
     var reminderTimeCleared by remember(editingReminder) { mutableStateOf(false) }
-    var reminderAlertOffsets by remember(editingReminder) {
-        mutableStateOf(editingReminder?.parsedAlertOffsets()?.toSet() ?: setOf(1440L, 60L))
+    var reminderAlerts by remember(editingReminder) {
+        mutableStateOf(
+            editingReminder?.parsedAlertSpecs()?.toSet()
+                ?: setOf(
+                    ReminderAlertSpec.BeforeMinutes(1440L),
+                    ReminderAlertSpec.BeforeMinutes(60L)
+                )
+        )
     }
+    var pendingCustomAlertDateMillis by remember { mutableStateOf<Long?>(null) }
     var reminderNotes by remember(editingReminder) { mutableStateOf(editingReminder?.notes ?: "") }
 
     // UI disclosure state
@@ -471,7 +480,7 @@ fun SmartTaskComposerSheetV2(
         isSaving = true
 
         val normalizedTime = effectiveReminderTime?.let { if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it }
-        val offsetsCsv = reminderAlertOffsets.sortedDescending().joinToString(",")
+        val alertsCsv = serializeAlertSpecs(reminderAlerts)
         val entity = if (editingReminder != null) {
             editingReminder.copy(
                 title = cleanTitle,
@@ -479,7 +488,7 @@ fun SmartTaskComposerSheetV2(
                 category = effectiveReminderCategory,
                 eventDateMillis = startOfLocalDay(effectiveReminderDate),
                 eventTimeMillis = normalizedTime,
-                alertOffsetsMinutes = offsetsCsv,
+                alertOffsetsMinutes = alertsCsv,
                 updatedAt = System.currentTimeMillis()
             )
         } else {
@@ -489,7 +498,7 @@ fun SmartTaskComposerSheetV2(
                 category = effectiveReminderCategory,
                 eventDateMillis = startOfLocalDay(effectiveReminderDate),
                 eventTimeMillis = normalizedTime,
-                alertOffsetsMinutes = offsetsCsv
+                alertOffsetsMinutes = alertsCsv
             )
         }
         callback(entity)
@@ -648,7 +657,7 @@ fun SmartTaskComposerSheetV2(
                         effectiveCategory = effectiveReminderCategory,
                         effectiveDateMillis = effectiveReminderDate,
                         effectiveTimeMillis = effectiveReminderTime,
-                        selectedAlertOffsets = reminderAlertOffsets,
+                        selectedAlerts = reminderAlerts,
                         notes = reminderNotes,
                         onSelectCategory = { reminderCategoryOverride = it },
                         onSelectQuickDate = { reminderDateOverride = startOfLocalDay(it) },
@@ -664,12 +673,23 @@ fun SmartTaskComposerSheetV2(
                             reminderTimeOverride = null
                             reminderTimeCleared = true
                         },
-                        onToggleAlertOffset = { offset ->
-                            reminderAlertOffsets = if (offset in reminderAlertOffsets) {
-                                reminderAlertOffsets - offset
+                        onToggleAlert = { spec ->
+                            reminderAlerts = if (spec in reminderAlerts) {
+                                reminderAlerts - spec
                             } else {
-                                reminderAlertOffsets + offset
+                                reminderAlerts + spec
                             }
+                        },
+                        onAddAlert = { spec ->
+                            reminderAlerts = reminderAlerts + spec
+                        },
+                        onRemoveAlert = { spec ->
+                            reminderAlerts = reminderAlerts - spec
+                        },
+                        onOpenAddExactAlertPicker = {
+                            pendingCustomAlertDateMillis = null
+                            datePickerTarget = "custom_reminder_alert"
+                            showDatePicker = true
                         },
                         onNotesChange = { reminderNotes = it }
                     )
@@ -1009,11 +1029,14 @@ fun SmartTaskComposerSheetV2(
             }
         }
 
-        // DatePickerDialog (shared cleanly across Task scheduled/deadline & Reminder date)
+        // DatePickerDialog (shared cleanly across Task scheduled/deadline, Reminder date & Custom Reminder Alert date)
         if (showDatePicker) {
             val initialDateMillis = when (datePickerTarget) {
                 "deadline" -> effectiveDeadlineDate?.let { localStartOfDayToUtcDateMillis(it) }
                 "reminder" -> localStartOfDayToUtcDateMillis(effectiveReminderDate)
+                "custom_reminder_alert" -> localStartOfDayToUtcDateMillis(
+                    (effectiveReminderDate - ONE_DAY_MILLIS).coerceAtLeast(todayStart)
+                )
                 else -> effectiveScheduledDate?.let { localStartOfDayToUtcDateMillis(it) }
             }
             key(datePickerTarget, initialDateMillis) {
@@ -1033,6 +1056,13 @@ fun SmartTaskComposerSheetV2(
                                     "reminder" -> {
                                         reminderDateOverride = localDate
                                     }
+                                    "custom_reminder_alert" -> {
+                                        pendingCustomAlertDateMillis = localDate
+                                        showDatePicker = false
+                                        timePickerTarget = "custom_reminder_alert"
+                                        showTimePicker = true
+                                        return@TextButton
+                                    }
                                     else -> {
                                         userScheduledDateOverride = localDate
                                         scheduledDateCleared = false
@@ -1040,11 +1070,13 @@ fun SmartTaskComposerSheetV2(
                                 }
                             }
                             showDatePicker = false
-                        }) { Text("Confirm") }
+                        }) {
+                            Text(if (datePickerTarget == "custom_reminder_alert") "Next: Pick Time" else "Confirm")
+                        }
                     },
                     dismissButton = {
                         Row {
-                            if (datePickerTarget != "reminder") {
+                            if (datePickerTarget != "reminder" && datePickerTarget != "custom_reminder_alert") {
                                 TextButton(onClick = {
                                     if (datePickerTarget == "deadline") {
                                         userDeadlineDateOverride = null
@@ -1071,21 +1103,27 @@ fun SmartTaskComposerSheetV2(
             }
         }
 
-        // TimePickerDialog (shared cleanly across Task scheduled/deadline & Reminder time)
+        // TimePickerDialog (shared cleanly across Task scheduled/deadline, Reminder time & Custom Reminder Alert time)
         if (showTimePicker) {
             val targetTime = when (timePickerTarget) {
                 "deadline" -> effectiveDeadlineTime
                 "reminder" -> effectiveReminderTime
+                "custom_reminder_alert" -> 9 * 3_600_000L
                 else -> effectiveScheduledTime
             }
             val offset = targetTime?.let { if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it }
-            key(timePickerTarget, offset) {
+            key(timePickerTarget, offset, pendingCustomAlertDateMillis) {
                 val initialHour = offset?.let { (it / 3_600_000L).toInt().coerceIn(0, 23) } ?: 9
                 val initialMinute = offset?.let { ((it % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59) } ?: 0
                 val timePickerState = rememberTimePickerState(initialHour = initialHour, initialMinute = initialMinute)
                 AlertDialog(
-                    onDismissRequest = { showTimePicker = false },
-                    title = { Text("Select Time") },
+                    onDismissRequest = {
+                        showTimePicker = false
+                        pendingCustomAlertDateMillis = null
+                    },
+                    title = {
+                        Text(if (timePickerTarget == "custom_reminder_alert") "Select Reminder Alert Time" else "Select Time")
+                    },
                     text = { Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(state = timePickerState) } },
                     confirmButton = {
                         TextButton(onClick = {
@@ -1103,6 +1141,12 @@ fun SmartTaskComposerSheetV2(
                                     reminderTimeOverride = millis
                                     reminderTimeCleared = false
                                 }
+                                "custom_reminder_alert" -> {
+                                    val alertDateStart = pendingCustomAlertDateMillis ?: todayStart
+                                    val exactEpochMillis = alertDateStart + millis
+                                    reminderAlerts = reminderAlerts + ReminderAlertSpec.ExactTime(exactEpochMillis)
+                                    pendingCustomAlertDateMillis = null
+                                }
                                 else -> {
                                     userScheduledTimeOverride = millis
                                     scheduledTimeCleared = false
@@ -1113,28 +1157,35 @@ fun SmartTaskComposerSheetV2(
                                 }
                             }
                             showTimePicker = false
-                        }) { Text("Confirm") }
+                        }) {
+                            Text(if (timePickerTarget == "custom_reminder_alert") "Add Alert" else "Confirm")
+                        }
                     },
                     dismissButton = {
                         Row {
+                            if (timePickerTarget != "custom_reminder_alert") {
+                                TextButton(onClick = {
+                                    when (timePickerTarget) {
+                                        "deadline" -> {
+                                            userDeadlineTimeOverride = null
+                                            deadlineTimeCleared = true
+                                        }
+                                        "reminder" -> {
+                                            reminderTimeOverride = null
+                                            reminderTimeCleared = true
+                                        }
+                                        else -> {
+                                            userScheduledTimeOverride = null
+                                            scheduledTimeCleared = true
+                                        }
+                                    }
+                                    showTimePicker = false
+                                }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                            }
                             TextButton(onClick = {
-                                when (timePickerTarget) {
-                                    "deadline" -> {
-                                        userDeadlineTimeOverride = null
-                                        deadlineTimeCleared = true
-                                    }
-                                    "reminder" -> {
-                                        reminderTimeOverride = null
-                                        reminderTimeCleared = true
-                                    }
-                                    else -> {
-                                        userScheduledTimeOverride = null
-                                        scheduledTimeCleared = true
-                                    }
-                                }
                                 showTimePicker = false
-                            }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
-                            TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+                                pendingCustomAlertDateMillis = null
+                            }) { Text("Cancel") }
                         }
                     }
                 )

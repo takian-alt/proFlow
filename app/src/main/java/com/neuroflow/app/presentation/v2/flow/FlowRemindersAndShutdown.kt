@@ -38,7 +38,8 @@ import androidx.compose.ui.unit.sp
 import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.formatCountdown
-import com.neuroflow.app.data.local.entity.parsedAlertOffsets
+import com.neuroflow.app.data.local.entity.formatDisplayLabel
+import com.neuroflow.app.data.local.entity.parsedAlertSpecs
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.domain.assistant.EveningShutdownSummary
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
@@ -235,7 +236,7 @@ fun ReminderDetailPopupContent(
 ) {
     val countdown = remember(reminder, nowMillis) { reminder.formatCountdown(nowMillis) }
     val categoryAccent = reminderCategoryAccent(reminder.category)
-    val alertOffsets = remember(reminder.alertOffsetsMinutes) { reminder.parsedAlertOffsets() }
+    val alertSpecs = remember(reminder.alertOffsetsMinutes) { reminder.parsedAlertSpecs() }
 
     Column(
         modifier = modifier
@@ -342,7 +343,7 @@ fun ReminderDetailPopupContent(
                 fontWeight = FontWeight.Bold,
                 color = NeuroFlowThemeV2Colors.TextSecondary
             )
-            if (alertOffsets.isEmpty()) {
+            if (alertSpecs.isEmpty()) {
                 Text(
                     text = "Countdown only (no notification alerts)",
                     style = MaterialTheme.typography.bodySmall,
@@ -353,14 +354,7 @@ fun ReminderDetailPopupContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    alertOffsets.forEach { minutes ->
-                        val label = when (minutes) {
-                            10080L -> "1 week before"
-                            1440L -> "1 day before"
-                            60L -> "1 hour before"
-                            0L -> "At event time"
-                            else -> "${minutes}m before"
-                        }
+                    alertSpecs.forEach { spec ->
                         Surface(
                             shape = RoundedCornerShape(9.dp),
                             color = NeuroFlowPaletteV2.SurfaceElevated,
@@ -378,7 +372,7 @@ fun ReminderDetailPopupContent(
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = label,
+                                    text = spec.formatDisplayLabel(),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = NeuroFlowThemeV2Colors.TextPrimary

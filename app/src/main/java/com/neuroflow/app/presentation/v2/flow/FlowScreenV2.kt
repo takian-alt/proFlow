@@ -329,19 +329,6 @@ fun FlowScreenV2(
                 onOpenSimulate = { activeQuickSheet = FlowQuickSheet.SIMULATE }
             )
 
-            if (activeReminders.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowUpcomingRemindersStrip(
-                    reminders = activeReminders,
-                    nowMillis = nowMillis,
-                    onReminderClick = { reminder -> selectedReminder = reminder },
-                    onAddReminderClick = {
-                        composerInitialKind = ComposerEntryKind.REMINDER
-                        showComposer = true
-                    }
-                )
-            }
-
             // Flow Spotlight Hero Card (Takeover or Top Action)
             val activeTakeoverSlot = remember(state.preferences.protectedTimeSlots, nowMinute) {
                 ProtectedSlotClock.takeoverOf(state.preferences.protectedTimeSlots, nowMillis)
@@ -519,6 +506,19 @@ fun FlowScreenV2(
                         onPlanMyDay = { viewModel.openDailyBlueprint() }
                     )
                 }
+            }
+
+            if (activeReminders.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowUpcomingRemindersStrip(
+                    reminders = activeReminders,
+                    nowMillis = nowMillis,
+                    onReminderClick = { reminder -> selectedReminder = reminder },
+                    onAddReminderClick = {
+                        composerInitialKind = ComposerEntryKind.REMINDER
+                        showComposer = true
+                    }
+                )
             }
 
             // Contextual Banner Slot (at most ONE slim banner renders above the queue)
