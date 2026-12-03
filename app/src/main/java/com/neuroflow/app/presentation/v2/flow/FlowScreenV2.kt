@@ -85,7 +85,7 @@ fun FlowScreenV2(
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollState = rememberScrollState()
 
-    var showEnergySheet by remember { mutableStateOf(false) }
+    var activeQuickSheet by remember { mutableStateOf(FlowQuickSheet.NONE) }
     var showFiltersExpanded by remember { mutableStateOf(false) }
     var showComposer by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
@@ -303,7 +303,19 @@ fun FlowScreenV2(
                 isOvertimeActive = summaryForPill?.isOvertimeActive ?: state.isOvertimeActive,
                 isStretchMode = summaryForPill?.isStretchMode ?: false,
                 isCrashWindow = state.isCrashWindow,
-                onClick = { showEnergySheet = true }
+                onClick = { activeQuickSheet = FlowQuickSheet.ENERGY }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowBioQuickActionStrip(
+                boostPoints = state.currentEnergyBoostPoints,
+                boosterRecommendationsCount = state.energyBoosterRecommendations.size,
+                activePlasmaMg = state.activePlasmaMg,
+                activeBioEventsCount = state.physEventCooldownMinutes.count { it.value > 0 },
+                simulationState = state.simulationState,
+                onOpenBoost = { activeQuickSheet = FlowQuickSheet.BOOST },
+                onOpenBioLog = { activeQuickSheet = FlowQuickSheet.BIO_LOG },
+                onOpenSimulate = { activeQuickSheet = FlowQuickSheet.SIMULATE }
             )
 
             // Flow Spotlight Hero Card (Takeover or Top Action)
@@ -958,7 +970,7 @@ fun FlowScreenV2(
         )
     }
 
-    if (showEnergySheet) {
+    if (activeQuickSheet != FlowQuickSheet.NONE) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val sheetEnergyScore = state.energyUi?.rawEnergy ?: 50f
         val sheetBattery = state.energyUi?.availableEnergy ?: 72
@@ -968,124 +980,181 @@ fun FlowScreenV2(
             else -> EnergyLevel.LOW
         }
         ModalBottomSheet(
-            onDismissRequest = { showEnergySheet = false },
+            onDismissRequest = { activeQuickSheet = FlowQuickSheet.NONE },
             sheetState = sheetState,
             containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
             dragHandle = {
                 BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f))
             }
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 28.dp)
-                    .testTag("flow_energy_bottom_sheet")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            when (activeQuickSheet) {
+                FlowQuickSheet.ENERGY -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 28.dp)
+                            .testTag("flow_energy_bottom_sheet")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ShowChart,
-                            contentDescription = null,
-                            tint = headerAccent,
-                            modifier = Modifier.size(18.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                                    contentDescription = null,
+                                    tint = headerAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Biological Energy & 24h Curve",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextPrimary
+                                )
+                            }
+                            IconButton(
+                                onClick = { activeQuickSheet = FlowQuickSheet.NONE },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close energy dashboard",
+                                    tint = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        CircadianHeroBarometer(
+                            summary = state.circadianEnergySummary,
+                            rawEnergyScore = sheetEnergyScore,
+                            batteryPercent = sheetBattery,
+                            energyZone = sheetEnergyLevel,
+                            sleepPressurePoints = state.energyUi?.sleepPressurePoints ?: 450,
+                            fatigueZone = state.energyUi?.fatigueZone ?: com.neuroflow.app.domain.model.FatigueZone.RESTED,
+                            circadianFactor = state.energyUi?.circadianFactor ?: 0.85f,
+                            recommendedTask = state.recommendedTask,
+                            onStartRecommendedTask = { taskId ->
+                                activeQuickSheet = FlowQuickSheet.NONE
+                                onStartFocus(taskId)
+                            },
+                            onNavigateToMEQ = {
+                                activeQuickSheet = FlowQuickSheet.NONE
+                                onNavigateToMEQ()
+                            },
+                            onNavigateToSleepLogs = {
+                                activeQuickSheet = FlowQuickSheet.NONE
+                                onNavigateToSleepLogs()
+                            },
+                            dayTimeline = state.energyTimeline,
+                            cognitiveBlocks = state.dailyCognitiveBlocks,
+                            naps = state.daytimeNaps,
+                            isFallbackSleep = state.isFallbackSleep,
+                            learnedSampleCount = state.learnedSampleCount,
+                            stimulantDoses = state.stimulantDoses,
+                            isCrashWindow = state.isCrashWindow,
+                            activePlasmaMg = state.activePlasmaMg,
+                            socialJetlagLagHours = state.socialJetlagLagHours,
+                            predictedSwsSuppressionPercent = state.predictedSwsSuppressionPercent,
+                            latestSafeStimulantCutoffFormatted = state.latestSafeStimulantCutoffFormatted,
+                            simulationState = state.simulationState,
+                            onToggleSimulationMode = { active -> viewModel.toggleSimulationMode(active) },
+                            onToggleSimulatedLever = { lever -> viewModel.toggleSimulatedLever(lever) },
+                            onResetSimulation = { viewModel.resetSimulation() },
+                            onApplySimulationToPlan = { viewModel.applySimulationToPlan() },
+                            onClearStimulants = { viewModel.clearAllStimulants() },
+                            onRemoveStimulantDose = { dose -> viewModel.removeStimulantDose(dose.timestampMillis, dose.type) },
+                            onLogStimulant = { type -> viewModel.logStimulant(type) },
+                            onLogPhysiologicalEvent = { type -> viewModel.logPhysiologicalEvent(type) },
+                            onClearPhysiologicalEvents = { viewModel.clearAllPhysiologicalEvents() },
+                            unboostedDayTimeline = state.unboostedDayTimeline,
+                            currentEnergyBoostPoints = state.currentEnergyBoostPoints,
+                            energyBoosterRecommendations = state.energyBoosterRecommendations,
+                            graphBoosterMarkers = state.graphBoosterMarkers,
+                            previewedBoosterId = state.previewedBoosterId,
+                            previewedBoosterTimeline = state.previewedBoosterTimeline,
+                            previewedBoosterSummary = state.previewedBoosterSummary,
+                            energyBoostDeltaBanner = state.energyBoostDeltaBanner,
+                            onTogglePreviewBooster = { rec -> viewModel.togglePreviewEnergyBooster(rec) },
+                            onCompleteBooster = { rec -> viewModel.completeEnergyBooster(rec) },
+                            onStartBoosterTimer = onStartBreakTimer,
+                            onRefreshUnlockedSchedule = { viewModel.refreshUnlockedScheduleAfterBoost() },
+                            onDismissEnergyBoostDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
+                            physEventCooldownMinutes = state.physEventCooldownMinutes
                         )
-                        Text(
-                            text = "Biological Energy & 24h Curve",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary
-                        )
-                    }
-                    IconButton(
-                        onClick = { showEnergySheet = false },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close energy dashboard",
-                            tint = NeuroFlowThemeV2Colors.TextSecondary
-                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            ActiveBiophysicalImpulseStrip(
+                                cognitiveBlocks = state.dailyCognitiveBlocks,
+                                activePlasmaMg = state.activePlasmaMg,
+                                nowMillis = nowMillis
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                CircadianHeroBarometer(
-                    summary = state.circadianEnergySummary,
-                    rawEnergyScore = sheetEnergyScore,
-                    batteryPercent = sheetBattery,
-                    energyZone = sheetEnergyLevel,
-                    sleepPressurePoints = state.energyUi?.sleepPressurePoints ?: 450,
-                    fatigueZone = state.energyUi?.fatigueZone ?: com.neuroflow.app.domain.model.FatigueZone.RESTED,
-                    circadianFactor = state.energyUi?.circadianFactor ?: 0.85f,
-                    recommendedTask = state.recommendedTask,
-                    onStartRecommendedTask = { taskId ->
-                        showEnergySheet = false
-                        onStartFocus(taskId)
-                    },
-                    onNavigateToMEQ = {
-                        showEnergySheet = false
-                        onNavigateToMEQ()
-                    },
-                    onNavigateToSleepLogs = {
-                        showEnergySheet = false
-                        onNavigateToSleepLogs()
-                    },
-                    dayTimeline = state.energyTimeline,
-                    cognitiveBlocks = state.dailyCognitiveBlocks,
-                    naps = state.daytimeNaps,
-                    isFallbackSleep = state.isFallbackSleep,
-                    learnedSampleCount = state.learnedSampleCount,
-                    stimulantDoses = state.stimulantDoses,
-                    isCrashWindow = state.isCrashWindow,
-                    activePlasmaMg = state.activePlasmaMg,
-                    socialJetlagLagHours = state.socialJetlagLagHours,
-                    predictedSwsSuppressionPercent = state.predictedSwsSuppressionPercent,
-                    latestSafeStimulantCutoffFormatted = state.latestSafeStimulantCutoffFormatted,
-                    simulationState = state.simulationState,
-                    onToggleSimulationMode = { active -> viewModel.toggleSimulationMode(active) },
-                    onToggleSimulatedLever = { lever -> viewModel.toggleSimulatedLever(lever) },
-                    onResetSimulation = { viewModel.resetSimulation() },
-                    onApplySimulationToPlan = { viewModel.applySimulationToPlan() },
-                    onClearStimulants = { viewModel.clearAllStimulants() },
-                    onRemoveStimulantDose = { dose -> viewModel.removeStimulantDose(dose.timestampMillis, dose.type) },
-                    onLogStimulant = { type -> viewModel.logStimulant(type) },
-                    onLogPhysiologicalEvent = { type -> viewModel.logPhysiologicalEvent(type) },
-                    onClearPhysiologicalEvents = { viewModel.clearAllPhysiologicalEvents() },
-                    unboostedDayTimeline = state.unboostedDayTimeline,
-                    currentEnergyBoostPoints = state.currentEnergyBoostPoints,
-                    energyBoosterRecommendations = state.energyBoosterRecommendations,
-                    graphBoosterMarkers = state.graphBoosterMarkers,
-                    previewedBoosterId = state.previewedBoosterId,
-                    previewedBoosterTimeline = state.previewedBoosterTimeline,
-                    previewedBoosterSummary = state.previewedBoosterSummary,
-                    energyBoostDeltaBanner = state.energyBoostDeltaBanner,
-                    onTogglePreviewBooster = { rec -> viewModel.togglePreviewEnergyBooster(rec) },
-                    onCompleteBooster = { rec -> viewModel.completeEnergyBooster(rec) },
-                    onStartBoosterTimer = onStartBreakTimer,
-                    onRefreshUnlockedSchedule = { viewModel.refreshUnlockedScheduleAfterBoost() },
-                    onDismissEnergyBoostDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
-                    physEventCooldownMinutes = state.physEventCooldownMinutes
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    ActiveBiophysicalImpulseStrip(
-                        cognitiveBlocks = state.dailyCognitiveBlocks,
-                        activePlasmaMg = state.activePlasmaMg,
-                        nowMillis = nowMillis
+                FlowQuickSheet.BOOST -> {
+                    BoostEnergyPopupContent(
+                        batteryPercent = sheetBattery,
+                        boostPoints = state.currentEnergyBoostPoints,
+                        recommendations = state.energyBoosterRecommendations,
+                        previewedBoosterId = state.previewedBoosterId,
+                        previewedBoosterSummary = state.previewedBoosterSummary,
+                        energyBoostDeltaBanner = state.energyBoostDeltaBanner,
+                        onTogglePreview = { rec -> viewModel.togglePreviewEnergyBooster(rec) },
+                        onComplete = { rec -> viewModel.completeEnergyBooster(rec) },
+                        onStartTimer = onStartBreakTimer,
+                        onRefreshUnlockedSchedule = { viewModel.refreshUnlockedScheduleAfterBoost() },
+                        onDismissDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
+                        onOpenEnergyCurve = { activeQuickSheet = FlowQuickSheet.ENERGY },
+                        onOpenBioLog = { activeQuickSheet = FlowQuickSheet.BIO_LOG },
+                        onClose = { activeQuickSheet = FlowQuickSheet.NONE }
                     )
                 }
+
+                FlowQuickSheet.BIO_LOG -> {
+                    BioLogPopupContent(
+                        stimulantDoses = state.stimulantDoses,
+                        isCrashWindow = state.isCrashWindow,
+                        activePlasmaMg = state.activePlasmaMg,
+                        predictedSwsSuppressionPercent = state.predictedSwsSuppressionPercent,
+                        latestSafeStimulantCutoffFormatted = state.latestSafeStimulantCutoffFormatted,
+                        cognitiveBlocks = state.dailyCognitiveBlocks,
+                        physEventCooldownMinutes = state.physEventCooldownMinutes,
+                        nowMillis = nowMillis,
+                        onLogStimulant = { type -> viewModel.logStimulant(type) },
+                        onRemoveStimulantDose = { dose -> viewModel.removeStimulantDose(dose.timestampMillis, dose.type) },
+                        onClearStimulants = { viewModel.clearAllStimulants() },
+                        onLogPhysiologicalEvent = { type -> viewModel.logPhysiologicalEvent(type) },
+                        onClearPhysiologicalEvents = { viewModel.clearAllPhysiologicalEvents() },
+                        onClose = { activeQuickSheet = FlowQuickSheet.NONE }
+                    )
+                }
+
+                FlowQuickSheet.SIMULATE -> {
+                    SimulateLeversPopupContent(
+                        batteryPercent = sheetBattery,
+                        currentPhase = currentPhase,
+                        simulationState = state.simulationState,
+                        onToggleSimulatedLever = { lever -> viewModel.toggleSimulatedLever(lever) },
+                        onResetSimulation = { viewModel.resetSimulation() },
+                        onApplySimulationToPlan = { viewModel.applySimulationToPlan() },
+                        onOpenEnergyCurve = { activeQuickSheet = FlowQuickSheet.ENERGY },
+                        onClose = { activeQuickSheet = FlowQuickSheet.NONE }
+                    )
+                }
+
+                FlowQuickSheet.NONE -> Unit
             }
         }
     }
