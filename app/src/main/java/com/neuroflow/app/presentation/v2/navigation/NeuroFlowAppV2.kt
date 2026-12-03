@@ -570,6 +570,7 @@ fun NeuroFlowAppV2(
                     FocusScreenV2(
                         initialOpenWoop = openWoop,
                         onNavigateBack = { navController.popBackStack() },
+                        onOpenHyperFocusRules = { navController.navigate("hyperfocus_allowlist") },
                         onNavigateToNextTask = { nextTaskId ->
                             if (nextTaskId.isNotBlank()) {
                                 val currentDestId = navController.currentDestination?.id
@@ -598,6 +599,7 @@ fun NeuroFlowAppV2(
                 ) {
                     FocusScreenV2(
                         onNavigateBack = { navController.popBackStack() },
+                        onOpenHyperFocusRules = { navController.navigate("hyperfocus_allowlist") },
                         onNavigateToNextTask = { nextTaskId ->
                             if (nextTaskId.isNotBlank()) {
                                 val currentDestId = navController.currentDestination?.id

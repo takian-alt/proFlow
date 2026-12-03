@@ -327,11 +327,28 @@ class HyperFocusViewModel @Inject constructor(
     fun saveAllowlist(essential: Set<String>, allowed: Set<String>) {
         viewModelScope.launch {
             hyperFocusDataStore.update { applyDraft(it, AllowlistDraft(essential, allowed)) }
+            if (hyperFocusDataStore.current().isActive) {
+                hyperFocusManager.resyncSuspension(true)
+            }
         }
     }
 
-    /** The editor lists what the user may pin; `STATIC` keeps the machinery off that list but leaves
-     *  the dialers on it. */
+    /**
+     * Unified Allow vs. Block save path: stores all Allowed apps cleanly in `essentialPackages`
+     * with `allowedPackages = emptySet()` so blocking, home surface, and activation guards stay in sync.
+     */
+    fun saveAllowedApps(allowedPackages: Set<String>) {
+        saveAllowlist(essential = allowedPackages, allowed = emptySet())
+    }
+
+    fun deactivateSession() {
+        viewModelScope.launch {
+            hyperFocusManager.deactivate()
+            _activationMessage.value = null
+        }
+    }
+
+    /** The editor lists what the user may allow or block; `STATIC` keeps system machinery off that list. */
     suspend fun loadEditableApps(): List<AppCatalogRepository.AppEntry> {
         val all = appCatalogRepository.launchableApps()
         val keep = editableApps(
@@ -343,8 +360,8 @@ class HyperFocusViewModel @Inject constructor(
     }
 
     private fun rejectionText(reason: ActivationRejection): String = when (reason) {
-        ActivationRejection.AlreadyActive -> "A session is already running."
-        ActivationRejection.EmptySurface -> "Pin at least one app as essential first."
+        ActivationRejection.AlreadyActive -> "HyperFocus is already active."
+        ActivationRejection.EmptySurface -> "Keep at least one app allowed before starting HyperFocus."
     }
 
     fun activate(selectedTaskIds: Set<String>) {

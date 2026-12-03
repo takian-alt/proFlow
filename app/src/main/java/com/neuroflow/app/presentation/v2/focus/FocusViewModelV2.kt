@@ -39,7 +39,17 @@ import com.neuroflow.app.data.local.entity.startOfNextLocalDay
 import com.neuroflow.app.data.local.entity.effectiveScheduledDateMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.data.local.entity.dependencyIds
+import com.neuroflow.app.BuildConfig
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
+import com.neuroflow.app.feature.hyperfocus.data.AllowlistMigrationRunner
+import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
+import com.neuroflow.app.feature.hyperfocus.data.HyperFocusDataStore
+import com.neuroflow.app.feature.hyperfocus.domain.HyperFocusManager
+import com.neuroflow.app.feature.hyperfocus.surface.HyperFocusAppPreset
+import com.neuroflow.app.feature.hyperfocus.surface.HyperFocusBlockPolicy
+import com.neuroflow.app.feature.hyperfocus.surface.SystemExempt
+import com.neuroflow.app.feature.hyperfocus.surface.editableApps
+import com.neuroflow.app.feature.hyperfocus.util.AccessibilityUtil
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.max
@@ -94,6 +104,13 @@ data class FocusUiStateV2(
     val bodyDoublingPromptActive: Boolean = false,
     val bodyDoublingNextPulseInSeconds: Long = 300L,
     val bodyDoublingFeedbackMessage: String? = null,
+    val isHyperFocusActive: Boolean = false,
+    val hyperFocusRemainingSeconds: Long? = null,
+    val hyperFocusBlockedCount: Int = 0,
+    val hyperFocusEditableAppCount: Int = 0,
+    val isHyperFocusBlockerEnabled: Boolean = false,
+    val showHyperFocusSetupPrompt: Boolean = false,
+    val hyperFocusFeedbackMessage: String? = null,
     val isUltradianLimitExceeded: Boolean = elapsedSeconds >= ULTRADIAN_LIMIT_SECONDS,
     val ultradianWarning: String? = if (isUltradianLimitExceeded) ULTRADIAN_WARNING_MESSAGE else null
 ) {
@@ -116,7 +133,11 @@ class FocusViewModelV2 @Inject constructor(
     @ApplicationContext private val context: Context? = null,
     private val behavioralSupportService: BehavioralSupportService = DefaultBehavioralSupportService(),
     private val focusCompletionNotifier: FocusCompletionNotifier? = null,
-    private val focusSessionFinalizer: com.neuroflow.app.presentation.v2.focus.service.FocusSessionFinalizer? = null
+    private val focusSessionFinalizer: com.neuroflow.app.presentation.v2.focus.service.FocusSessionFinalizer? = null,
+    private val hyperFocusDataStore: HyperFocusDataStore? = null,
+    private val hyperFocusManager: HyperFocusManager? = null,
+    private val appCatalogRepository: AppCatalogRepository? = null,
+    private val allowlistMigrationRunner: AllowlistMigrationRunner? = null
 ) : ViewModel() {
 
     val taskId: String = checkNotNull(savedStateHandle["taskId"])
@@ -134,6 +155,10 @@ class FocusViewModelV2 @Inject constructor(
     private var lastBodyDoublingPulseBucket: Int = 0
     private var bodyDoublingPromptShownAtElapsed: Long = 0L
     private var bodyDoublingFeedbackJob: Job? = null
+    private var hyperFocusCountdownJob: Job? = null
+    private var hyperFocusFeedbackJob: Job? = null
+    private var hyperFocusArmedByFocusScreen: Boolean = false
+    private var cachedEditableApps: List<AppCatalogRepository.AppEntry> = emptyList()
 
     val soundscapePlayer: NeuralSoundscapePlayer by lazy {
         NeuralSoundscapePlayer(context)
@@ -143,6 +168,7 @@ class FocusViewModelV2 @Inject constructor(
         loadTask()
         observePreferences()
         observeActiveSession()
+        observeHyperFocus()
     }
 
     private fun loadTask() {
@@ -1186,6 +1212,12 @@ class FocusViewModelV2 @Inject constructor(
             }
         }
 
+        if (hyperFocusArmedByFocusScreen && _uiState.value.isHyperFocusActive) {
+            hyperFocusArmedByFocusScreen = false
+            viewModelScope.launch {
+                runCatching { hyperFocusManager?.deactivate() }
+            }
+        }
         val now = System.currentTimeMillis()
         val wasSprintCompleted = _uiState.value.isSprintCompleted
         val hasRunTimer = _uiState.value.elapsedSeconds > 0L || _uiState.value.startedAtMillis > 0L
@@ -1577,6 +1609,178 @@ class FocusViewModelV2 @Inject constructor(
             } else if (!dndNoticeDismissed) {
                 checkDndNotice()
             }
+        }
+        refreshHyperFocusReadiness()
+    }
+
+    private fun observeHyperFocus() {
+        val ds = hyperFocusDataStore ?: return
+        viewModelScope.launch {
+            runCatching { allowlistMigrationRunner?.runIfNeeded() }
+            refreshEditableAppCatalog()
+            val blockerReady = context?.let {
+                runCatching { AccessibilityUtil.isAppBlockingServiceEnabled(it) }.getOrDefault(false)
+            } ?: false
+            _uiState.update { it.copy(isHyperFocusBlockerEnabled = blockerReady) }
+
+            ds.flow.collect { hfPrefs ->
+                val editablePackages = cachedEditableApps.map { it.packageName }.toSet()
+                val allowedPackages = HyperFocusBlockPolicy.unifiedAllowedPackages(hfPrefs)
+                val blockedCount = HyperFocusBlockPolicy.countBlocked(editablePackages, allowedPackages)
+                val remainingSec = if (hfPrefs.isActive && hfPrefs.sessionEndsAtMillis != null) {
+                    ((hfPrefs.sessionEndsAtMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                } else null
+
+                if (!hfPrefs.isActive) {
+                    hyperFocusArmedByFocusScreen = false
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isHyperFocusActive = hfPrefs.isActive,
+                        hyperFocusRemainingSeconds = remainingSec,
+                        hyperFocusBlockedCount = blockedCount,
+                        hyperFocusEditableAppCount = editablePackages.size
+                    )
+                }
+
+                hyperFocusCountdownJob?.cancel()
+                val endsAt = hfPrefs.sessionEndsAtMillis
+                if (hfPrefs.isActive && endsAt != null) {
+                    hyperFocusCountdownJob = viewModelScope.launch {
+                        while (isActive) {
+                            val left = ((endsAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                            _uiState.update { it.copy(hyperFocusRemainingSeconds = left) }
+                            if (left <= 0L) break
+                            delay(1000L)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshEditableAppCatalog() {
+        val repo = appCatalogRepository ?: return
+        val all = runCatching { repo.launchableApps() }.getOrDefault(emptyList())
+        val keep = editableApps(
+            all = all.map { it.packageName }.toSet(),
+            systemExempt = SystemExempt.STATIC,
+            selfPackage = BuildConfig.APPLICATION_ID
+        )
+        cachedEditableApps = all.filter { it.packageName in keep }
+    }
+
+    fun refreshHyperFocusReadiness() {
+        val ctx = context ?: return
+        val blockerReady = runCatching { AccessibilityUtil.isAppBlockingServiceEnabled(ctx) }.getOrDefault(false)
+        _uiState.update { it.copy(isHyperFocusBlockerEnabled = blockerReady) }
+        val ds = hyperFocusDataStore ?: return
+        viewModelScope.launch {
+            if (cachedEditableApps.isEmpty()) refreshEditableAppCatalog()
+            val hfPrefs = runCatching { ds.current() }.getOrNull() ?: return@launch
+            val editablePackages = cachedEditableApps.map { it.packageName }.toSet()
+            val blockedCount = HyperFocusBlockPolicy.countBlocked(
+                editablePackages,
+                HyperFocusBlockPolicy.unifiedAllowedPackages(hfPrefs)
+            )
+            _uiState.update {
+                it.copy(
+                    hyperFocusBlockedCount = blockedCount,
+                    hyperFocusEditableAppCount = editablePackages.size
+                )
+            }
+        }
+    }
+
+    fun toggleHyperFocusFromFocus() {
+        val manager = hyperFocusManager ?: return
+        val current = _uiState.value
+        if (current.isHyperFocusActive) {
+            hyperFocusArmedByFocusScreen = false
+            viewModelScope.launch {
+                runCatching { manager.deactivate() }
+                showHyperFocusToast("HyperFocus shield turned off")
+            }
+            return
+        }
+
+        val blockerReady = context?.let {
+            runCatching { AccessibilityUtil.isAppBlockingServiceEnabled(it) }.getOrDefault(false)
+        } ?: true
+        _uiState.update { it.copy(isHyperFocusBlockerEnabled = blockerReady) }
+
+        val needsAppRules = current.hyperFocusEditableAppCount > 0 && current.hyperFocusBlockedCount == 0
+        if (!blockerReady || needsAppRules) {
+            _uiState.update { it.copy(showHyperFocusSetupPrompt = true) }
+            return
+        }
+
+        activateHyperFocusForCurrentTimer()
+    }
+
+    fun autoBlockDistractionsAndStartHyperFocus() {
+        val ds = hyperFocusDataStore ?: return
+        viewModelScope.launch {
+            if (cachedEditableApps.isEmpty()) refreshEditableAppCatalog()
+            val pairs = cachedEditableApps.map { it.packageName to it.label }
+            val allowedAfterPreset = HyperFocusBlockPolicy.applyPreset(
+                HyperFocusAppPreset.BLOCK_DISTRACTIONS,
+                pairs
+            ).ifEmpty {
+                // Ensure at least 1 utility app stays allowed so the shield can activate safely
+                pairs.firstOrNull()?.first?.let { setOf(it) } ?: emptySet()
+            }
+            ds.update { it.copy(essentialPackages = allowedAfterPreset, allowedPackages = emptySet()) }
+            _uiState.update { it.copy(showHyperFocusSetupPrompt = false) }
+            activateHyperFocusForCurrentTimer()
+        }
+    }
+
+    fun activateHyperFocusForCurrentTimer() {
+        val manager = hyperFocusManager ?: return
+        val ds = hyperFocusDataStore ?: return
+        viewModelScope.launch {
+            runCatching { allowlistMigrationRunner?.runIfNeeded() }
+            val current = _uiState.value
+            val fallbackMinutes = when (current.timerMode) {
+                FocusTimerModeV2.FLOW_STOPWATCH ->
+                    current.task?.estimatedDurationMinutes?.takeIf { it > 0 } ?: 45
+                else -> (current.timerMode.durationSeconds / 60L).toInt().coerceAtLeast(5)
+            }
+            val durationMinutes = HyperFocusBlockPolicy.resolveFocusShieldMinutes(
+                remainingSeconds = if (current.timerMode == FocusTimerModeV2.FLOW_STOPWATCH) 0L else current.remainingSeconds,
+                fallbackMinutes = fallbackMinutes
+            )
+
+            // Guarantee non-empty surface if user had uninitialized tiers
+            val prefs = ds.current()
+            val unifiedAllowed = HyperFocusBlockPolicy.unifiedAllowedPackages(prefs)
+            if (unifiedAllowed.isEmpty() && cachedEditableApps.isNotEmpty()) {
+                val defaultAllowed = HyperFocusBlockPolicy.applyPreset(
+                    HyperFocusAppPreset.BLOCK_DISTRACTIONS,
+                    cachedEditableApps.map { it.packageName to it.label }
+                ).ifEmpty { setOf(cachedEditableApps.first().packageName) }
+                ds.update { it.copy(essentialPackages = defaultAllowed, allowedPackages = emptySet()) }
+            }
+
+            runCatching { manager.activateTimed(durationMinutes) }
+            hyperFocusArmedByFocusScreen = true
+            _uiState.update { it.copy(showHyperFocusSetupPrompt = false) }
+            showHyperFocusToast("HyperFocus armed · ${durationMinutes}m")
+        }
+    }
+
+    fun dismissHyperFocusSetupPrompt() {
+        _uiState.update { it.copy(showHyperFocusSetupPrompt = false) }
+    }
+
+    private fun showHyperFocusToast(message: String) {
+        hyperFocusFeedbackJob?.cancel()
+        _uiState.update { it.copy(hyperFocusFeedbackMessage = message) }
+        hyperFocusFeedbackJob = viewModelScope.launch {
+            delay(3_000L)
+            _uiState.update { it.copy(hyperFocusFeedbackMessage = null) }
         }
     }
 
