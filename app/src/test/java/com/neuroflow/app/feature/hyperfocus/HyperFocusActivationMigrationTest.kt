@@ -135,7 +135,7 @@ class HyperFocusActivationMigrationTest : StringSpec({
         viewModel.activateTimed(30)
         testDispatcher.scheduler.runCurrent()
 
-        viewModel.activationMessage.value shouldBe "Pin at least one app as essential first."
+        viewModel.activationMessage.value shouldBe "Keep at least one app allowed before starting HyperFocus."
         coVerify(exactly = 0) { manager.activateTimed(any()) }
     }
 })

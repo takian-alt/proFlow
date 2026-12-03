@@ -78,6 +78,7 @@ fun FocusScreenV2(
     initialOpenWoop: Boolean = false,
     onNavigateBack: () -> Unit,
     onNavigateToNextTask: (String) -> Unit = {},
+    onOpenHyperFocusRules: () -> Unit = {},
     viewModel: FocusViewModelV2 = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -351,6 +352,19 @@ fun FocusScreenV2(
                 bodyDoublingEnabled = state.bodyDoublingEnabled,
                 bodyDoublingPromptActive = state.bodyDoublingPromptActive
             )
+
+            // Minimal 1-tap HyperFocus Shield Toggle Chip (right beneath the focus timer)
+            if (!state.isCompleted) {
+                FocusHyperFocusShieldChip(
+                    isActive = state.isHyperFocusActive,
+                    remainingSeconds = state.hyperFocusRemainingSeconds,
+                    blockedCount = state.hyperFocusBlockedCount,
+                    isBlockerEnabled = state.isHyperFocusBlockerEnabled,
+                    feedbackMessage = state.hyperFocusFeedbackMessage,
+                    onToggleShield = { viewModel.toggleHyperFocusFromFocus() },
+                    onOpenRules = onOpenHyperFocusRules
+                )
+            }
 
             // Non-blocking Body-Doubling Anchor Check-In Card or brief confirmation pill
             AnimatedVisibility(visible = state.bodyDoublingPromptActive && !state.isCompleted) {
@@ -1226,6 +1240,17 @@ fun FocusScreenV2(
         }
         }
     }
+    }
+
+    if (state.showHyperFocusSetupPrompt && !state.isCompleted) {
+        FocusHyperFocusSetupSheet(
+            isBlockerEnabled = state.isHyperFocusBlockerEnabled,
+            blockedCount = state.hyperFocusBlockedCount,
+            onAutoBlockAndStart = { viewModel.autoBlockDistractionsAndStartHyperFocus() },
+            onStartAnyway = { viewModel.activateHyperFocusForCurrentTimer() },
+            onOpenRules = onOpenHyperFocusRules,
+            onDismiss = { viewModel.dismissHyperFocusSetupPrompt() }
+        )
     }
 
     // Executive Transition Buffer (Decompression Zone)
