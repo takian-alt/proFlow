@@ -3,6 +3,7 @@ package com.neuroflow.app.data.local
 import android.util.Log
 import androidx.room.TypeConverter
 import com.neuroflow.app.data.local.entity.ContractOutcome
+import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
@@ -115,4 +116,15 @@ class Converters {
                 HyperFocusState.INACTIVE
             }
         } ?: HyperFocusState.INACTIVE
+
+    @TypeConverter fun fromReminderCategory(value: ReminderCategory): String = value.name
+    @TypeConverter fun toReminderCategory(value: String?): ReminderCategory =
+        value?.let {
+            try {
+                ReminderCategory.valueOf(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unknown ReminderCategory: '$it', defaulting to PERSONAL", e)
+                ReminderCategory.PERSONAL
+            }
+        } ?: ReminderCategory.PERSONAL
 }

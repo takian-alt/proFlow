@@ -31,9 +31,11 @@ import com.neuroflow.app.data.local.MIGRATION_23_24
 import com.neuroflow.app.data.local.MIGRATION_24_25
 import com.neuroflow.app.data.local.MIGRATION_25_26
 import com.neuroflow.app.data.local.MIGRATION_26_27
+import com.neuroflow.app.data.local.MIGRATION_27_28
 import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
@@ -98,7 +100,8 @@ object AppModule {
                 MIGRATION_23_24,
                 MIGRATION_24_25,
                 MIGRATION_25_26,
-                MIGRATION_26_27
+                MIGRATION_26_27,
+                MIGRATION_27_28
             )
             .addCallback(object : androidx.room.RoomDatabase.Callback() {
                 override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -145,6 +148,9 @@ object AppModule {
 
     @Provides
     fun provideNoteDao(database: NeuroFlowDatabase): NoteDao = database.noteDao()
+
+    @Provides
+    fun provideEventReminderDao(database: NeuroFlowDatabase): EventReminderDao = database.eventReminderDao()
 
     @Provides
     @Singleton

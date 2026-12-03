@@ -41,7 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.domain.assistant.EveningShutdownPlanner
 import com.neuroflow.app.domain.engine.FreshStartEngine
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Quadrant
@@ -51,6 +53,7 @@ import com.neuroflow.app.domain.scheduler.ProtectedSlotClock
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.presentation.common.FrogConfettiOverlay
+import com.neuroflow.app.presentation.v2.composer.ComposerEntryKind
 import com.neuroflow.app.presentation.v2.composer.SheetMode
 import com.neuroflow.app.presentation.v2.composer.SmartTaskComposerSheetV2
 import com.neuroflow.app.presentation.v2.notes.QuickNotesBottomSheet
@@ -82,13 +85,18 @@ fun FlowScreenV2(
 ) {
     val state by viewModel.uiState.collectAsState()
     val recentNotes by viewModel.recentNotes.collectAsState(initial = emptyList())
+    val activeReminders by viewModel.activeReminders.collectAsState(initial = emptyList())
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollState = rememberScrollState()
 
     var activeQuickSheet by remember { mutableStateOf(FlowQuickSheet.NONE) }
     var showFiltersExpanded by remember { mutableStateOf(false) }
     var showComposer by remember { mutableStateOf(false) }
+    var composerInitialKind by remember { mutableStateOf(ComposerEntryKind.TASK) }
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var editingReminder by remember { mutableStateOf<EventReminderEntity?>(null) }
+    var selectedReminder by remember { mutableStateOf<EventReminderEntity?>(null) }
+    var showShutdownSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
     var showFrogConfetti by remember { mutableStateOf(false) }
     var showEasyWinSheet by remember { mutableStateOf(false) }
@@ -173,7 +181,10 @@ fun FlowScreenV2(
                     .background(NeuroFlowThemeV2Colors.ElectricIndigo)
                     .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                     .combinedClickable(
-                        onClick = { showComposer = true },
+                        onClick = {
+                            composerInitialKind = ComposerEntryKind.TASK
+                            showComposer = true
+                        },
                         onLongClick = { showNotesSheet = true }
                     ),
                 contentAlignment = Alignment.Center
@@ -318,6 +329,19 @@ fun FlowScreenV2(
                 onOpenSimulate = { activeQuickSheet = FlowQuickSheet.SIMULATE }
             )
 
+            if (activeReminders.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowUpcomingRemindersStrip(
+                    reminders = activeReminders,
+                    nowMillis = nowMillis,
+                    onReminderClick = { reminder -> selectedReminder = reminder },
+                    onAddReminderClick = {
+                        composerInitialKind = ComposerEntryKind.REMINDER
+                        showComposer = true
+                    }
+                )
+            }
+
             // Flow Spotlight Hero Card (Takeover or Top Action)
             val activeTakeoverSlot = remember(state.preferences.protectedTimeSlots, nowMinute) {
                 ProtectedSlotClock.takeoverOf(state.preferences.protectedTimeSlots, nowMillis)
@@ -411,7 +435,31 @@ fun FlowScreenV2(
                     )
             }
 
-            if (topTask != null || activeTakeoverSlot != null || currentPhase == EnergyPhase.WIND_DOWN) {
+            if (state.isShutdownCompletedForCycle) {
+                val shutdownPreview = remember(
+                    state.activeTasks,
+                    state.completedTasks,
+                    state.preferences.wakeUpHour,
+                    state.preferences.workDayStart,
+                    nowMinute
+                ) {
+                    EveningShutdownPlanner.buildSummary(
+                        activeTasks = state.activeTasks,
+                        completedTasks = state.completedTasks,
+                        nowMillis = nowMillis,
+                        wakeUpHour = state.preferences.wakeUpHour,
+                        workDayStartHour = state.preferences.workDayStart
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    DayWrappedRestHeroCard(
+                        morningLabel = shutdownPreview.morningAnchor.label,
+                        morningReadyCount = shutdownPreview.alreadyMorningReadyTasks.size,
+                        onReopenDay = { viewModel.reopenDayFromShutdown() }
+                    )
+                }
+            } else if (topTask != null || activeTakeoverSlot != null || currentPhase == EnergyPhase.WIND_DOWN) {
                 val microSteps = remember(topTask?.ifThenPlan) {
                     topTask?.ifThenPlan?.let { com.neuroflow.app.domain.model.StepByStepPlanCodec.parse(it) } ?: emptyList()
                 }
@@ -439,7 +487,7 @@ fun FlowScreenV2(
                             }
                         },
                         onQuickFocusClick = { onStartFocus(com.neuroflow.app.data.local.entity.TaskEntity.TASK_UNTRACKED_FOCUS) },
-                        onShutdownClick = { viewModel.completeEveningShutdown() },
+                        onShutdownClick = { showShutdownSheet = true },
                         onToggleMicroStep = { stepIndex ->
                             topTask?.let { viewModel.toggleMicroStep(it.id, stepIndex) }
                         },
@@ -558,7 +606,7 @@ fun FlowScreenV2(
                             )
                         }
                         TextButton(
-                            onClick = { viewModel.completeEveningShutdown() },
+                            onClick = { showShutdownSheet = true },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -897,6 +945,11 @@ fun FlowScreenV2(
                 showComposer = false
                 viewModel.addTask(task)
             },
+            onSaveReminder = { reminder ->
+                showComposer = false
+                viewModel.saveEventReminder(reminder)
+            },
+            initialEntryKind = composerInitialKind,
             completedTasks = state.completedTasks,
             activeTasks = state.activeTasks,
             energyTimeline = state.energyTimeline,
@@ -920,6 +973,76 @@ fun FlowScreenV2(
             preferences = state.preferences,
             burnoutRiskState = state.burnoutRiskState
         )
+    }
+
+    editingReminder?.let { reminder ->
+        SmartTaskComposerSheetV2(
+            onDismiss = { editingReminder = null },
+            mode = SheetMode.Create,
+            circadianSummary = state.circadianSummary,
+            onSave = { _ -> editingReminder = null },
+            onSaveReminder = { updated ->
+                editingReminder = null
+                viewModel.saveEventReminder(updated)
+            },
+            initialEntryKind = ComposerEntryKind.REMINDER,
+            editingReminder = reminder,
+            completedTasks = state.completedTasks,
+            activeTasks = state.activeTasks,
+            energyTimeline = state.energyTimeline,
+            preferences = state.preferences,
+            burnoutRiskState = state.burnoutRiskState
+        )
+    }
+
+    if (showShutdownSheet) {
+        val shutdownSummary = remember(
+            state.activeTasks,
+            state.completedTasks,
+            state.preferences.wakeUpHour,
+            state.preferences.workDayStart,
+            nowMinute
+        ) {
+            viewModel.buildEveningShutdownSummary()
+        }
+        EveningShutdownRitualSheet(
+            summary = shutdownSummary,
+            onConfirmShutdown = { selectedRolloverIds, brainDumpNote ->
+                showShutdownSheet = false
+                viewModel.executeEveningShutdown(selectedRolloverIds, brainDumpNote)
+            },
+            onDismiss = { showShutdownSheet = false }
+        )
+    }
+
+    selectedReminder?.let { reminder ->
+        val reminderSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { selectedReminder = null },
+            sheetState = reminderSheetState,
+            containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f))
+            }
+        ) {
+            ReminderDetailPopupContent(
+                reminder = reminder,
+                nowMillis = nowMillis,
+                onMarkDone = {
+                    selectedReminder = null
+                    viewModel.completeEventReminder(reminder.id)
+                },
+                onEdit = {
+                    selectedReminder = null
+                    editingReminder = reminder
+                },
+                onDelete = {
+                    selectedReminder = null
+                    viewModel.deleteEventReminder(reminder.id)
+                },
+                onClose = { selectedReminder = null }
+            )
+        }
     }
 
     if (showNotesSheet) {

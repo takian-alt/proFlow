@@ -16,6 +16,9 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.roundToInt
 
+import com.neuroflow.app.data.local.entity.ReminderCategory
+import com.neuroflow.app.domain.model.Recurrence
+
 data class InferredTaskMetadata(
     val sanitizedTitle: String,
     val durationMinutes: Int,
@@ -37,11 +40,29 @@ data class InferredTaskMetadata(
     val isPriorityExplicit: Boolean = false,
     val isQuadrantExplicit: Boolean = false,
     val isScheduledDateExplicit: Boolean = false,
-    val isDeadlineDateExplicit: Boolean = false
+    val isDeadlineDateExplicit: Boolean = false,
+    val recurrence: Recurrence = Recurrence.NONE,
+    val recurrenceIntervalDays: Int = 0,
+    val isRecurrenceExplicit: Boolean = false,
+    val suggestedContextTags: List<String> = emptyList(),
+    val durationReason: String = "",
+    val energyReason: String = "",
+    val priorityReason: String = "",
+    val scheduleReason: String = "",
+    val recurrenceReason: String = "",
+    val inferenceSummary: String = ""
 ) {
     val estimatedDurationMinutes: Int get() = durationMinutes
     val energyLevel: EnergyLevel get() = energyDemand
 }
+
+data class InferredReminderMetadata(
+    val cleanTitle: String,
+    val category: ReminderCategory,
+    val eventDateMillis: Long?,
+    val eventTimeMillis: Long?,
+    val categoryReason: String
+)
 
 object TaskInferenceEngine {
     private val DURATION_REGEX = Regex(
@@ -79,10 +100,21 @@ object TaskInferenceEngine {
     private val BARE_WEEKDAY_REGEX = Regex("""(?i)\b(monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun)\b""")
     private val DUE_DATE_REGEX = Regex("""(?i)\b(?:due|by|deadline)\s*:?\s*(?:next\s+|this\s+)?(today|tomorrow|tmrw|monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun)\b""")
     private val SCHEDULE_DATE_REGEX = Regex("""(?i)\b(?:scheduled?(?:\s+for)?|on|next|this)\s*:?\s*(?:next\s+|this\s+)?(today|tomorrow|tmrw|monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun)\b""")
+    private val MONTH_DAY_REGEX = Regex("""(?i)\b(?:(due|by|deadline|on)\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b""")
     private val CLOCK_TIME_REGEX = Regex("""(?i)\b(?:(at|by|due(?:\s+at|\s+by)?|deadline(?:\s+at|\s+by)?)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(at|by)\s+(\d{1,2})(?::(\d{2}))?\b""")
     private val RELATIVE_OFFSET_REGEX = Regex("""(?i)\b(?:(due|deadline)\s+)?in\s+(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?)\b""")
     private val TIME_OF_DAY_REGEX = Regex("""(?i)\b(?:(due|deadline|by)\s+)?(?:this\s+)?(morning|afternoon|evening|tonight)\b""")
     private val DANGLING_DUE_REGEX = Regex("""(?i)\b(?:due|deadline)\b""")
+
+    private val RECURRENCE_CUSTOM_DAYS_REGEX = Regex("""(?i)\bevery\s+(\d{1,3})\s+days?\b""")
+    private val RECURRENCE_DAILY_REGEX = Regex("""(?i)\b(?:every\s+day|daily)\b""")
+    private val RECURRENCE_WEEKLY_REGEX = Regex("""(?i)\b(?:every\s+week|weekly)\b""")
+    private val RECURRENCE_MONTHLY_REGEX = Regex("""(?i)\b(?:every\s+month|monthly)\b""")
+
+    private val EXAM_REMINDER_KEYWORDS = Regex("""(?i)\b(exam|midterm|final|quiz|test|viva|defense|thesis|assessment|gre|sat|gate|ielts)\b""")
+    private val TRAVEL_REMINDER_KEYWORDS = Regex("""(?i)\b(flight|train|bus|trip|travel|hotel|airport|check[\s-]?in|boarding)\b""")
+    private val APPOINTMENT_REMINDER_KEYWORDS = Regex("""(?i)\b(doctor|dentist|clinic|hospital|interview|appointment|therapy|vet|salon|meeting|call\s+with)\b""")
+    private val DEADLINE_REMINDER_KEYWORDS = Regex("""(?i)\b(deadline|submit|submission|bill|rent|tax|renewal|passport|visa|registration|application|due)\b""")
 
     fun calculateCalibrationFactorFromHistory(tasks: List<TaskEntity>): Float {
         val validPairs = tasks.filter { task ->
@@ -359,6 +391,42 @@ object TaskInferenceEngine {
             }
         }
 
+        // 7b. Month-day date parsing (e.g. "May 14", "due Oct 3")
+        val monthDayMatch = MONTH_DAY_REGEX.find(text)
+        if (monthDayMatch != null) {
+            val prefix = monthDayMatch.groupValues[1].lowercase(Locale.ROOT)
+            val monthToken = monthDayMatch.groupValues[2].lowercase(Locale.ROOT)
+            val dayOfMonth = monthDayMatch.groupValues[3].toIntOrNull()
+            val resolvedMonthDay = dayOfMonth?.let { resolveMonthDayMillis(monthToken, it, todayLocal, zoneId) }
+            if (resolvedMonthDay != null) {
+                val isDueMonthDay = prefix == "due" || prefix == "by" || prefix == "deadline" ||
+                    (prefix.isEmpty() && (text.contains("due", ignoreCase = true) || text.contains("deadline", ignoreCase = true)))
+                if (isDueMonthDay && inferredDeadlineDate == null) {
+                    inferredDeadlineDate = resolvedMonthDay
+                    isExplicitDeadlineDate = true
+                } else if (!isDueMonthDay && inferredScheduledDate == null) {
+                    inferredScheduledDate = resolvedMonthDay
+                    isExplicitScheduledDate = true
+                }
+            }
+        }
+
+        // 7c. Natural recurrence detection
+        val customDaysMatch = RECURRENCE_CUSTOM_DAYS_REGEX.find(text)
+        val (inferredRecurrence, inferredIntervalDays, isExplicitRecurrence, recurrenceReason) = when {
+            customDaysMatch != null -> {
+                val days = (customDaysMatch.groupValues[1].toIntOrNull() ?: 2).coerceIn(1, 365)
+                QuadRecurrence(Recurrence.CUSTOM, days, true, "Repeats every $days days")
+            }
+            RECURRENCE_DAILY_REGEX.containsMatchIn(text) ->
+                QuadRecurrence(Recurrence.DAILY, 1, true, "Daily repeat")
+            RECURRENCE_WEEKLY_REGEX.containsMatchIn(text) ->
+                QuadRecurrence(Recurrence.WEEKLY, 7, true, "Weekly repeat")
+            RECURRENCE_MONTHLY_REGEX.containsMatchIn(text) ->
+                QuadRecurrence(Recurrence.MONTHLY, 30, true, "Monthly repeat")
+            else -> QuadRecurrence(Recurrence.NONE, 0, false, "")
+        }
+
         val explicitQuadrant = when {
             EXPLICIT_Q1.containsMatchIn(text) -> Quadrant.DO_FIRST
             EXPLICIT_Q2.containsMatchIn(text) -> Quadrant.SCHEDULE
@@ -375,7 +443,64 @@ object TaskInferenceEngine {
             else -> Quadrant.SCHEDULE
         }
 
-        // 8. Title sanitization
+        // 7d. Deterministic keyword-to-tag suggestions (kept separate from explicit #tags)
+        val suggestedTags = buildList {
+            if (Regex("""(?i)\b(code|coding|debug|refactor|compile|patch|bug|pr|api|backend|frontend|sql)\b""").containsMatchIn(text)) add("coding")
+            if (Regex("""(?i)\b(deep\s*work|architect|architecture|thesis|algorithm|complex|focus\s+block)\b""").containsMatchIn(text)) add("deepwork")
+            if (Regex("""(?i)\b(study|exam|revision|lecture|flashcards|notes|homework|assignment)\b""").containsMatchIn(text)) add("study")
+            if (Regex("""(?i)\b(write|draft|essay|article|blog|report|docs|documentation)\b""").containsMatchIn(text)) add("writing")
+            if (Regex("""(?i)\b(design|brainstorm|mockup|sketch|creative|ideate|storyboard)\b""").containsMatchIn(text)) add("creative")
+            if (Regex("""(?i)\b(meet|meeting|sync|standup|1:1|call)\b""").containsMatchIn(text)) add("meetings")
+            if (Regex("""(?i)\b(email|inbox|invoice|bill|admin|expense|paperwork|file)\b""").containsMatchIn(text)) add("admin")
+            if (PHYSICAL_KEYWORDS.containsMatchIn(text)) add("exercise")
+            if (MINDFULNESS_KEYWORDS.containsMatchIn(text)) add("mindfulness")
+            if (Regex("""(?i)\b(clean|tidy|laundry|dishes|groceries|errand|chores)\b""").containsMatchIn(text)) add("chores")
+        }.filterNot { sug -> tags.any { it.equals(sug, ignoreCase = true) } }.distinct().take(2)
+
+        // 7e. Deterministic provenance reasons ("Auto-Why")
+        val durationReason = when {
+            isDurationExplicit && safeCalibration != 1.0f ->
+                "Typed ${rawDurationMinutes}m · ${String.format(Locale.US, "%.1f", safeCalibration)}x history pace"
+            isDurationExplicit -> "Typed ${rawDurationMinutes}m"
+            taskType != TaskType.GENERAL -> "${taskType.name.lowercase().replaceFirstChar { it.uppercase() }} default (${calibratedDuration}m)"
+            else -> "Standard ${calibratedDuration}m block"
+        }
+        val energyReason = when {
+            hasLightning || EXPLICIT_HIGH_ENERGY.containsMatchIn(text) -> "Explicit high energy"
+            EXPLICIT_LOW_ENERGY.containsMatchIn(text) -> "Explicit low energy"
+            EXPLICIT_MED_ENERGY.containsMatchIn(text) -> "Explicit medium energy"
+            isFrog -> "Frog task → High energy"
+            HIGH_ENERGY_KEYWORDS.containsMatchIn(text) -> "Deep work keyword → High"
+            LOW_ENERGY_KEYWORDS.containsMatchIn(text) -> "Light admin keyword → Low"
+            taskType == TaskType.MINDFULNESS -> "Restorative task → Low"
+            rawDurationMinutes >= 45 -> "45m+ block → High energy"
+            rawDurationMinutes <= 15 -> "Quick ≤15m → Low energy"
+            else -> "Balanced energy"
+        }
+        val priorityReason = when {
+            isFrog -> "Marked Frog"
+            isUrgent -> "Urgent keyword → High"
+            isHighImpact -> "High impact → High"
+            PRIORITY_P3_REGEX.containsMatchIn(text) -> "Explicit P3 → Low"
+            else -> ""
+        }
+        val scheduleReason = when {
+            inferredScheduledDate != null && inferredScheduledTimeMillis != null -> "Parsed date & time"
+            inferredScheduledDate != null -> "Parsed schedule date"
+            inferredDeadlineDate != null -> "Parsed deadline"
+            else -> ""
+        }
+        val summaryParts = buildList {
+            if (isDurationExplicit || taskType != TaskType.GENERAL) add(durationReason)
+            if (isExplicitEnergy || energyDemand != EnergyLevel.MEDIUM) add(energyReason)
+            if (priorityReason.isNotBlank()) add(priorityReason)
+            if (scheduleReason.isNotBlank()) add(scheduleReason)
+            if (recurrenceReason.isNotBlank()) add(recurrenceReason)
+            if (suggestedTags.isNotEmpty()) add("Auto-tag #${suggestedTags.first()}")
+        }
+        val inferenceSummary = summaryParts.take(3).joinToString(" · ")
+
+        // 8. Title sanitization (including bare weekdays, month-day dates, and recurrence phrases)
         var cleanTitle = text
             .replace(FROG_REGEX, " ")
             .replace(LIGHTNING_REGEX, " ")
@@ -394,10 +519,16 @@ object TaskInferenceEngine {
             .replace(HIGH_IMPACT_REGEX, " ")
             .replace(DUE_DATE_REGEX, " ")
             .replace(SCHEDULE_DATE_REGEX, " ")
+            .replace(MONTH_DAY_REGEX, " ")
             .replace(CLOCK_TIME_REGEX, " ")
             .replace(TIME_OF_DAY_REGEX, " ")
             .replace(TODAY_REGEX, " ")
             .replace(TOMORROW_REGEX, " ")
+            .replace(BARE_WEEKDAY_REGEX, " ")
+            .replace(RECURRENCE_CUSTOM_DAYS_REGEX, " ")
+            .replace(RECURRENCE_DAILY_REGEX, " ")
+            .replace(RECURRENCE_WEEKLY_REGEX, " ")
+            .replace(RECURRENCE_MONTHLY_REGEX, " ")
             .replace(DANGLING_DUE_REGEX, " ")
             .replace(TAG_REGEX, " ")
             .replace(Regex("""\s+"""), " ")
@@ -428,8 +559,90 @@ object TaskInferenceEngine {
             isPriorityExplicit = isExplicitPriority,
             isQuadrantExplicit = isExplicitQuadrant,
             isScheduledDateExplicit = isExplicitScheduledDate,
-            isDeadlineDateExplicit = isExplicitDeadlineDate
+            isDeadlineDateExplicit = isExplicitDeadlineDate,
+            recurrence = inferredRecurrence,
+            recurrenceIntervalDays = inferredIntervalDays,
+            isRecurrenceExplicit = isExplicitRecurrence,
+            suggestedContextTags = suggestedTags,
+            durationReason = durationReason,
+            energyReason = energyReason,
+            priorityReason = priorityReason,
+            scheduleReason = scheduleReason,
+            recurrenceReason = recurrenceReason,
+            inferenceSummary = inferenceSummary
         )
+    }
+
+    fun inferReminderFromInput(
+        rawInput: String,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): InferredReminderMetadata {
+        val text = rawInput.trim()
+        if (text.isEmpty()) {
+            return InferredReminderMetadata(
+                cleanTitle = "",
+                category = ReminderCategory.EXAM,
+                eventDateMillis = null,
+                eventTimeMillis = null,
+                categoryReason = ""
+            )
+        }
+        val base = inferFromInput(text, calibrationFactor = 1.0f, zoneId = zoneId)
+        val (category, reason) = when {
+            EXAM_REMINDER_KEYWORDS.containsMatchIn(text) -> ReminderCategory.EXAM to "Detected exam/test"
+            TRAVEL_REMINDER_KEYWORDS.containsMatchIn(text) -> ReminderCategory.TRAVEL to "Detected travel"
+            APPOINTMENT_REMINDER_KEYWORDS.containsMatchIn(text) -> ReminderCategory.APPOINTMENT to "Detected appointment"
+            DEADLINE_REMINDER_KEYWORDS.containsMatchIn(text) -> ReminderCategory.DEADLINE to "Detected deadline"
+            else -> ReminderCategory.PERSONAL to "Personal reminder"
+        }
+        val eventDate = base.scheduledDate ?: base.deadlineDate
+        val eventTime = base.scheduledTime ?: base.deadlineTime
+        return InferredReminderMetadata(
+            cleanTitle = base.sanitizedTitle.ifBlank { text },
+            category = category,
+            eventDateMillis = eventDate,
+            eventTimeMillis = eventTime,
+            categoryReason = reason
+        )
+    }
+
+    private data class QuadRecurrence(
+        val recurrence: Recurrence,
+        val intervalDays: Int,
+        val isExplicit: Boolean,
+        val reason: String
+    )
+
+    private fun resolveMonthDayMillis(
+        monthToken: String,
+        dayOfMonth: Int,
+        todayLocal: LocalDate,
+        zoneId: ZoneId
+    ): Long? {
+        val month = when {
+            monthToken.startsWith("jan") -> 1
+            monthToken.startsWith("feb") -> 2
+            monthToken.startsWith("mar") -> 3
+            monthToken.startsWith("apr") -> 4
+            monthToken.startsWith("may") -> 5
+            monthToken.startsWith("jun") -> 6
+            monthToken.startsWith("jul") -> 7
+            monthToken.startsWith("aug") -> 8
+            monthToken.startsWith("sep") -> 9
+            monthToken.startsWith("oct") -> 10
+            monthToken.startsWith("nov") -> 11
+            monthToken.startsWith("dec") -> 12
+            else -> return null
+        }
+        return try {
+            var candidate = LocalDate.of(todayLocal.year, month, dayOfMonth)
+            if (candidate.isBefore(todayLocal)) {
+                candidate = LocalDate.of(todayLocal.year + 1, month, dayOfMonth)
+            }
+            candidate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun resolveDateTokenMillis(
