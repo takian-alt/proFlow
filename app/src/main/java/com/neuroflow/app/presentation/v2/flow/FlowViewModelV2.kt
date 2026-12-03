@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.neuroflow.app.data.calendar.CalendarSyncRepository
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.NoteEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.TaskMicroStepEntity
@@ -23,9 +24,12 @@ import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
 import com.neuroflow.app.domain.inference.TaskInferenceEngine
 import com.neuroflow.app.domain.service.CognitiveBlockCategory
 import java.time.Instant
+import com.neuroflow.app.data.repository.EventReminderRepository
 import com.neuroflow.app.data.repository.NoteRepository
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
+import com.neuroflow.app.domain.assistant.EveningShutdownPlanner
+import com.neuroflow.app.domain.assistant.EveningShutdownSummary
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
 import com.neuroflow.app.domain.repository.EnergyMetricsRepository
 import com.neuroflow.app.domain.model.EnergyLevel
@@ -139,6 +143,7 @@ data class FlowUiStateV2(
     val availableTags: List<String> = listOf("All", "#deepwork", "#offline", "#admin", "#quickwin"),
     val isEveningShutdownTime: Boolean = false,
     val eveningShutdownDismissed: Boolean = false,
+    val isShutdownCompletedForCycle: Boolean = false,
     val lastCompletedTask: TaskEntity? = null,
     val lastDeferredTask: Pair<TaskEntity, Long>? = null,
     val lastActionMessage: String? = null,
@@ -188,7 +193,8 @@ class FlowViewModelV2 @Inject constructor(
     private val energyMetricsRepository: EnergyMetricsRepository? = null,
     private val calendarSyncRepository: CalendarSyncRepository? = null,
     private val dailyBlueprintOrchestrator: DailyBlueprintOrchestrator? = null,
-    private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null
+    private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null,
+    private val eventReminderRepository: EventReminderRepository? = null
 ) : ViewModel() {
 
     private val _dismissedZeroGuilt = MutableStateFlow(false)
@@ -248,6 +254,8 @@ class FlowViewModelV2 @Inject constructor(
     }
 
     val recentNotes: Flow<List<NoteEntity>> = noteRepository?.allNotes ?: flowOf(emptyList())
+    val activeReminders: Flow<List<EventReminderEntity>> =
+        eventReminderRepository?.observeActiveReminders() ?: flowOf(emptyList())
 
     val uiState: StateFlow<FlowUiStateV2> = combine(
         combine(
@@ -294,7 +302,8 @@ class FlowViewModelV2 @Inject constructor(
                     old.overtimeEnabledEpochDay == new.overtimeEnabledEpochDay &&
                     old.restBreakLogsJson == new.restBreakLogsJson &&
                     old.lastHydrationLoggedAtMillis == new.lastHydrationLoggedAtMillis &&
-                    old.todayHydrationCount == new.todayHydrationCount
+                    old.todayHydrationCount == new.todayHydrationCount &&
+                    old.eveningShutdownCycleKey == new.eveningShutdownCycleKey
             },
             (sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) }
         ) { active, completed, prefs, sleepLogs ->
@@ -902,6 +911,13 @@ class FlowViewModelV2 @Inject constructor(
             null
         }
 
+        val currentSleepCycleKey = EveningShutdownPlanner.currentSleepCycleKey(
+            nowMillis = now,
+            wakeUpHour = prefs.wakeUpHour,
+            zoneId = systemZone
+        )
+        val isShutdownCompletedForCycle = prefs.eveningShutdownCycleKey == currentSleepCycleKey
+
         FlowUiStateV2(
             activeTasks = activeTasks,
             filteredTasks = filtered,
@@ -924,7 +940,8 @@ class FlowViewModelV2 @Inject constructor(
             selectedTag = tag,
             availableTags = mergedTags,
             isEveningShutdownTime = isEvening,
-            eveningShutdownDismissed = shutdownDismissed,
+            eveningShutdownDismissed = shutdownDismissed || isShutdownCompletedForCycle,
+            isShutdownCompletedForCycle = isShutdownCompletedForCycle,
             lastCompletedTask = lastCompleted,
             lastDeferredTask = lastDeferred,
             lastActionMessage = actionMsg,
@@ -2056,9 +2073,119 @@ class FlowViewModelV2 @Inject constructor(
         }
     }
 
+    fun buildEveningShutdownSummary(): EveningShutdownSummary {
+        val current = uiState.value
+        val now = nowProvider()
+        return EveningShutdownPlanner.buildSummary(
+            activeTasks = current.activeTasks,
+            completedTasks = current.completedTasks,
+            nowMillis = now,
+            wakeUpHour = current.preferences.wakeUpHour,
+            workDayStartHour = current.preferences.workDayStart,
+            zoneId = ZoneId.systemDefault()
+        )
+    }
+
+    fun executeEveningShutdown(
+        taskIdsToRollOver: Set<String>,
+        brainDumpNote: String = ""
+    ) {
+        viewModelScope.launch {
+            val now = nowProvider()
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val summary = EveningShutdownPlanner.buildSummary(
+                activeTasks = uiState.value.activeTasks,
+                completedTasks = uiState.value.completedTasks,
+                nowMillis = now,
+                wakeUpHour = prefs.wakeUpHour,
+                workDayStartHour = prefs.workDayStart,
+                zoneId = ZoneId.systemDefault()
+            )
+
+            var rolledCount = 0
+            summary.tasksToRollOver
+                .filter { it.id in taskIdsToRollOver }
+                .forEach { task ->
+                    val rolled = EveningShutdownPlanner.rollTaskToMorning(
+                        task = task,
+                        anchor = summary.morningAnchor,
+                        nowMillis = now
+                    )
+                    taskRepository.update(rolled)
+                    calendarSyncRepository?.handleTaskStateChanged(rolled)
+                    rolledCount++
+                }
+
+            if (brainDumpNote.isNotBlank()) {
+                saveQuickNote(
+                    content = brainDumpNote.trim(),
+                    title = "Evening Brain Dump"
+                )
+            }
+
+            if (prefs.overtimeEnabledEpochDay > 0L) {
+                preferencesDataStore.setOvertimeForEpochDay(enabled = false, epochDay = 0L)
+            }
+            preferencesDataStore.setEveningShutdownCycleKey(summary.cycleKey)
+            _eveningShutdownDismissed.value = true
+
+            _lastActionMessage.value = when {
+                rolledCount > 0 ->
+                    "Day wrapped · Moved $rolledCount to ${summary.morningAnchor.label}. Rest well 🌙"
+                summary.alreadyMorningReadyTasks.isNotEmpty() ->
+                    "Day wrapped · ${summary.alreadyMorningReadyTasks.size} ready for ${summary.morningAnchor.label}. Rest well 🌙"
+                else -> "Day wrapped. Rest well and recharge 🌙"
+            }
+        }
+    }
+
     fun completeEveningShutdown() {
         _eveningShutdownDismissed.value = true
+        viewModelScope.launch {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val cycleKey = EveningShutdownPlanner.currentSleepCycleKey(
+                nowMillis = nowProvider(),
+                wakeUpHour = prefs.wakeUpHour,
+                zoneId = ZoneId.systemDefault()
+            )
+            if (prefs.overtimeEnabledEpochDay > 0L) {
+                preferencesDataStore.setOvertimeForEpochDay(enabled = false, epochDay = 0L)
+            }
+            preferencesDataStore.setEveningShutdownCycleKey(cycleKey)
+        }
         _lastActionMessage.value = "Wrapped up for today. Rest well and recharge 🌙"
+    }
+
+    fun reopenDayFromShutdown() {
+        _eveningShutdownDismissed.value = false
+        viewModelScope.launch {
+            preferencesDataStore.setEveningShutdownCycleKey(0L)
+            _lastActionMessage.value = "Day reopened · Ready when you are."
+        }
+    }
+
+    fun saveEventReminder(reminder: EventReminderEntity) {
+        if (eventReminderRepository == null) return
+        viewModelScope.launch {
+            eventReminderRepository.saveReminder(reminder)
+            _lastActionMessage.value = "Reminder saved: '${reminder.title}'"
+        }
+    }
+
+    fun completeEventReminder(id: String) {
+        if (eventReminderRepository == null) return
+        viewModelScope.launch {
+            eventReminderRepository.markCompleted(id, completed = true)
+            _lastActionMessage.value = "Reminder marked done ✓"
+        }
+    }
+
+    fun deleteEventReminder(id: String) {
+        if (eventReminderRepository == null) return
+        viewModelScope.launch {
+            eventReminderRepository.deleteReminder(id)
+            _lastActionMessage.value = "Reminder removed"
+        }
     }
 
     fun saveQuickNote(content: String, title: String = "") {

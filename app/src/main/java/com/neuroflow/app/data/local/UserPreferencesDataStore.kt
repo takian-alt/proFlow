@@ -195,6 +195,7 @@ data class UserPreferences(
     val wakeTimeMinute: Int = 0,
     // Smart Assistant: Overtime mode, proactive check-in popups, hydration & wellness nudges
     val overtimeEnabledEpochDay: Long = 0L,
+    val eveningShutdownCycleKey: Long = 0L,
     val checkInsMasterEnabled: Boolean = true,
     val checkInConfigJson: String = "",
     val dailyCheckInStateJson: String = "",
@@ -362,6 +363,7 @@ class UserPreferencesDataStore @Inject constructor(
         val DND_ENABLED = booleanPreferencesKey("dnd_enabled")
         val USE_V2_UI = booleanPreferencesKey("use_v2_ui")
         val OVERTIME_ENABLED_EPOCH_DAY = longPreferencesKey("overtime_enabled_epoch_day")
+        val EVENING_SHUTDOWN_CYCLE_KEY = longPreferencesKey("evening_shutdown_cycle_key")
         val CHECK_INS_MASTER_ENABLED = booleanPreferencesKey("check_ins_master_enabled")
         val CHECK_IN_CONFIG_JSON = stringPreferencesKey("check_in_config_json")
         val DAILY_CHECK_IN_STATE_JSON = stringPreferencesKey("daily_check_in_state_json")
@@ -533,6 +535,7 @@ class UserPreferencesDataStore @Inject constructor(
             calendarSyncTargetId = prefs[Keys.CALENDAR_SYNC_TARGET_ID]?.takeIf { it != -1L },
             lastCalendarInboundSyncAt = prefs[Keys.LAST_CALENDAR_INBOUND_SYNC_AT] ?: 0L,
             overtimeEnabledEpochDay = prefs[Keys.OVERTIME_ENABLED_EPOCH_DAY] ?: 0L,
+            eveningShutdownCycleKey = prefs[Keys.EVENING_SHUTDOWN_CYCLE_KEY] ?: 0L,
             checkInsMasterEnabled = prefs[Keys.CHECK_INS_MASTER_ENABLED] ?: true,
             checkInConfigJson = prefs[Keys.CHECK_IN_CONFIG_JSON] ?: "",
             dailyCheckInStateJson = prefs[Keys.DAILY_CHECK_IN_STATE_JSON] ?: "",
@@ -779,6 +782,7 @@ class UserPreferencesDataStore @Inject constructor(
                 calendarSyncTargetId = prefs[Keys.CALENDAR_SYNC_TARGET_ID]?.takeIf { it != -1L },
                 lastCalendarInboundSyncAt = prefs[Keys.LAST_CALENDAR_INBOUND_SYNC_AT] ?: 0L,
                 overtimeEnabledEpochDay = prefs[Keys.OVERTIME_ENABLED_EPOCH_DAY] ?: 0L,
+                eveningShutdownCycleKey = prefs[Keys.EVENING_SHUTDOWN_CYCLE_KEY] ?: 0L,
                 checkInsMasterEnabled = prefs[Keys.CHECK_INS_MASTER_ENABLED] ?: true,
                 checkInConfigJson = prefs[Keys.CHECK_IN_CONFIG_JSON] ?: "",
                 dailyCheckInStateJson = prefs[Keys.DAILY_CHECK_IN_STATE_JSON] ?: "",
@@ -957,6 +961,7 @@ class UserPreferencesDataStore @Inject constructor(
             }
             prefs[Keys.LAST_CALENDAR_INBOUND_SYNC_AT] = updated.lastCalendarInboundSyncAt
             prefs[Keys.OVERTIME_ENABLED_EPOCH_DAY] = updated.overtimeEnabledEpochDay
+            prefs[Keys.EVENING_SHUTDOWN_CYCLE_KEY] = updated.eveningShutdownCycleKey
             prefs[Keys.CHECK_INS_MASTER_ENABLED] = updated.checkInsMasterEnabled
             prefs[Keys.CHECK_IN_CONFIG_JSON] = updated.checkInConfigJson
             prefs[Keys.DAILY_CHECK_IN_STATE_JSON] = updated.dailyCheckInStateJson
@@ -1381,6 +1386,12 @@ class UserPreferencesDataStore @Inject constructor(
     suspend fun setOvertimeForEpochDay(enabled: Boolean, epochDay: Long) {
         updatePreferences { prefs ->
             prefs.copy(overtimeEnabledEpochDay = if (enabled) epochDay else 0L)
+        }
+    }
+
+    suspend fun setEveningShutdownCycleKey(cycleKey: Long) {
+        updatePreferences { prefs ->
+            prefs.copy(eveningShutdownCycleKey = cycleKey)
         }
     }
 

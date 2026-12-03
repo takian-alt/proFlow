@@ -6,6 +6,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
@@ -18,6 +19,7 @@ import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
 import com.neuroflow.app.data.local.entity.EnergyPredictionEntity
+import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.NoteEntity
@@ -522,6 +524,27 @@ val MIGRATION_26_27 = object : Migration(26, 27) {
     }
 }
 
+val MIGRATION_27_28 = object : Migration(27, 28) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `event_reminders` (
+                `id` TEXT NOT NULL PRIMARY KEY,
+                `title` TEXT NOT NULL,
+                `notes` TEXT NOT NULL,
+                `category` TEXT NOT NULL,
+                `eventDateMillis` INTEGER NOT NULL,
+                `eventTimeMillis` INTEGER,
+                `alertOffsetsMinutes` TEXT NOT NULL,
+                `isCompleted` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -538,9 +561,10 @@ val MIGRATION_26_27 = object : Migration(26, 27) {
         TaskMicroStepEntity::class,
         FocusSessionEntity::class,
         QuickNoteEntity::class,
-        ProtectedSlotEntity::class
+        ProtectedSlotEntity::class,
+        EventReminderEntity::class
     ],
-    version = 27,
+    version = 28,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -560,4 +584,5 @@ abstract class NeuroFlowDatabase : RoomDatabase() {
     abstract fun focusSessionDao(): FocusSessionDao
     abstract fun quickNoteDao(): QuickNoteDao
     abstract fun protectedSlotDao(): ProtectedSlotDao
+    abstract fun eventReminderDao(): EventReminderDao
 }

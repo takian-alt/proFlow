@@ -7,36 +7,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -50,24 +38,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neuroflow.app.data.local.UserPreferences
+import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
+import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.localStartOfDayToUtcDateMillis
 import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
+import com.neuroflow.app.data.local.entity.parsedAlertOffsets
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.data.local.entity.utcDateMillisToLocalStartOfDay
-import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.domain.assistant.TaskSlotRecommender
-import com.neuroflow.app.domain.service.CircadianSnapshot
-import com.neuroflow.app.domain.service.DailyCircadianSummary
 import com.neuroflow.app.domain.inference.TaskInferenceEngine
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskType
-import com.neuroflow.app.presentation.v2.theme.LiveNlpInferenceStrip
-import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowColors
+import com.neuroflow.app.domain.service.CircadianSnapshot
+import com.neuroflow.app.domain.service.DailyCircadianSummary
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -125,16 +114,35 @@ fun SmartTaskComposerSheetV2(
     activeTasks: List<TaskEntity> = emptyList(),
     energyTimeline: List<CircadianSnapshot> = emptyList(),
     preferences: UserPreferences = UserPreferences(),
-    burnoutRiskState: com.neuroflow.app.domain.assistant.BurnoutRiskState? = null
+    burnoutRiskState: com.neuroflow.app.domain.assistant.BurnoutRiskState? = null,
+    onSaveReminder: ((EventReminderEntity) -> Unit)? = null,
+    initialEntryKind: ComposerEntryKind = ComposerEntryKind.TASK,
+    editingReminder: EventReminderEntity? = null
 ) {
     val existingTask = (mode as? SheetMode.Edit)?.task
-    var rawInput by remember(existingTask) { mutableStateOf(existingTask?.title ?: "") }
+    val isEditingReminder = editingReminder != null
+    var entryKind by remember(mode, editingReminder, initialEntryKind) {
+        mutableStateOf(
+            when {
+                isEditingReminder -> ComposerEntryKind.REMINDER
+                mode is SheetMode.Edit -> ComposerEntryKind.TASK
+                else -> initialEntryKind
+            }
+        )
+    }
+
+    // Task state
+    var rawInput by remember(existingTask, editingReminder) {
+        mutableStateOf(existingTask?.title ?: editingReminder?.title ?: "")
+    }
     var userDurationOverride by remember(existingTask) { mutableStateOf<Int?>(null) }
     var userEnergyOverride by remember(existingTask) { mutableStateOf<EnergyLevel?>(null) }
     var userTaskTypeOverride by remember(existingTask) { mutableStateOf<TaskType?>(null) }
     var userFrogOverride by remember(existingTask) { mutableStateOf<Boolean?>(null) }
     var userPriorityOverride by remember(existingTask) { mutableStateOf<Priority?>(null) }
     var userQuadrantOverride by remember(existingTask) { mutableStateOf<Quadrant?>(null) }
+    var userRecurrenceOverride by remember(existingTask) { mutableStateOf<Recurrence?>(null) }
+    var userRecurrenceIntervalOverride by remember(existingTask) { mutableStateOf<Int?>(null) }
 
     val initialTags = remember(existingTask) {
         val fromTags = existingTask?.tags?.split(",")?.map { it.trim().removePrefix("#").removePrefix("@") }?.filter { it.isNotBlank() } ?: emptyList()
@@ -144,9 +152,8 @@ fun SmartTaskComposerSheetV2(
     var activeCustomTags by remember(existingTask) { mutableStateOf(initialTags) }
     var excludedTags by remember(existingTask) { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Strategic criteria & scheduling state
-    var impactScore by remember(existingTask) { mutableStateOf(existingTask?.impactScore?.toFloat() ?: 50f) }
-    var effortScore by remember(existingTask) { mutableStateOf(existingTask?.effortScore?.toFloat() ?: 50f) }
+    var impactScore by remember(existingTask) { mutableFloatStateOf(existingTask?.impactScore?.toFloat() ?: 50f) }
+    var effortScore by remember(existingTask) { mutableFloatStateOf(existingTask?.effortScore?.toFloat() ?: 50f) }
     var userScheduledDateOverride by remember(existingTask) { mutableStateOf<Long?>(null) }
     var scheduledDateCleared by remember(existingTask) { mutableStateOf(false) }
     var userScheduledTimeOverride by remember(existingTask) { mutableStateOf<Long?>(null) }
@@ -156,23 +163,37 @@ fun SmartTaskComposerSheetV2(
     var userDeadlineTimeOverride by remember(existingTask) { mutableStateOf<Long?>(null) }
     var deadlineTimeCleared by remember(existingTask) { mutableStateOf(false) }
     var isScheduleLocked by remember(existingTask) { mutableStateOf(existingTask?.isScheduleLocked ?: false) }
-    var recurrence by remember(existingTask) { mutableStateOf(existingTask?.recurrence ?: Recurrence.NONE) }
-    var recurrenceIntervalDays by remember(existingTask) { mutableIntStateOf(existingTask?.recurrenceIntervalDays?.takeIf { it > 0 } ?: 2) }
-
-    var isExpanded by remember { mutableStateOf(existingTask != null) }
-    var showSyntaxGuide by remember { mutableStateOf(false) }
-    var showTagCatalogGuide by remember { mutableStateOf(false) }
     var description by remember(existingTask) { mutableStateOf(existingTask?.description ?: "") }
 
+    // Reminder state
+    val todayStart = remember { startOfLocalDay(System.currentTimeMillis()) }
+    var reminderCategoryOverride by remember(editingReminder) { mutableStateOf(editingReminder?.category) }
+    var reminderDateOverride by remember(editingReminder) { mutableStateOf(editingReminder?.eventDateMillis) }
+    var reminderTimeOverride by remember(editingReminder) { mutableStateOf(editingReminder?.eventTimeMillis) }
+    var reminderTimeCleared by remember(editingReminder) { mutableStateOf(false) }
+    var reminderAlertOffsets by remember(editingReminder) {
+        mutableStateOf(editingReminder?.parsedAlertOffsets()?.toSet() ?: setOf(1440L, 60L))
+    }
+    var reminderNotes by remember(editingReminder) { mutableStateOf(editingReminder?.notes ?: "") }
+
+    // UI disclosure state
+    var isExpanded by remember { mutableStateOf(existingTask != null) }
+    var selectedManualTab by remember { mutableStateOf(ComposerManualTab.SCHEDULE) }
+    var showShortcuts by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var datePickerTarget by remember { mutableStateOf("deadline") }
     var timePickerTarget by remember { mutableStateOf("deadline") }
     var isSaving by remember { mutableStateOf(false) }
 
+    // Deterministic inference
     val inferred = remember(rawInput, completedTasks) {
         TaskInferenceEngine.inferFromInput(rawInput, completedTasks)
     }
+    val inferredReminder = remember(rawInput) {
+        TaskInferenceEngine.inferReminderFromInput(rawInput)
+    }
+
     val effectiveDuration = userDurationOverride
         ?: if (inferred.isDurationExplicit) inferred.durationMinutes else (existingTask?.estimatedDurationMinutes?.takeIf { it > 0 } ?: inferred.durationMinutes)
     val effectiveEnergy = userEnergyOverride
@@ -184,6 +205,12 @@ fun SmartTaskComposerSheetV2(
         ?: if (inferred.isPriorityExplicit || effectiveFrog) inferred.priority else (existingTask?.priority ?: inferred.priority)
     val effectiveQuadrant = userQuadrantOverride
         ?: if (inferred.isQuadrantExplicit) inferred.quadrant else (existingTask?.quadrant ?: inferred.quadrant)
+    val effectiveRecurrence = userRecurrenceOverride
+        ?: if (inferred.isRecurrenceExplicit) inferred.recurrence else (existingTask?.recurrence ?: Recurrence.NONE)
+    val effectiveRecurrenceIntervalDays = userRecurrenceIntervalOverride
+        ?: if (inferred.isRecurrenceExplicit && inferred.recurrenceIntervalDays > 0) inferred.recurrenceIntervalDays
+        else (existingTask?.recurrenceIntervalDays?.takeIf { it > 0 } ?: 2)
+
     val effectiveDeadlineDate = when {
         deadlineDateCleared -> null
         userDeadlineDateOverride != null -> userDeadlineDateOverride
@@ -215,12 +242,34 @@ fun SmartTaskComposerSheetV2(
         else -> existingTask?.scheduledTime
     }
 
-    val allActiveTags = remember(activeCustomTags, inferred.contextTags, excludedTags) {
-        (activeCustomTags + inferred.contextTags)
+    val suggestedAutoTags = remember(inferred.suggestedContextTags, mode) {
+        if (mode is SheetMode.Create) inferred.suggestedContextTags.toSet() else emptySet()
+    }
+    val allActiveTags = remember(activeCustomTags, inferred.contextTags, suggestedAutoTags, excludedTags) {
+        (activeCustomTags + inferred.contextTags + suggestedAutoTags)
             .map { it.trim().removePrefix("#").removePrefix("@") }
             .filter { it.isNotBlank() }
             .filterNot { tag -> excludedTags.any { it.equals(tag, ignoreCase = true) } }
             .distinctBy { it.lowercase() }
+    }
+
+    val hasManualOverrides = userDurationOverride != null ||
+        userEnergyOverride != null ||
+        userPriorityOverride != null ||
+        userFrogOverride != null ||
+        userQuadrantOverride != null ||
+        userRecurrenceOverride != null ||
+        userScheduledDateOverride != null ||
+        userScheduledTimeOverride != null ||
+        userDeadlineDateOverride != null ||
+        userDeadlineTimeOverride != null
+
+    val effectiveReminderCategory = reminderCategoryOverride ?: inferredReminder.category
+    val effectiveReminderDate = reminderDateOverride ?: inferredReminder.eventDateMillis ?: (todayStart + ONE_DAY_MILLIS)
+    val effectiveReminderTime = when {
+        reminderTimeCleared -> null
+        reminderTimeOverride != null -> reminderTimeOverride
+        else -> inferredReminder.eventTimeMillis
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -239,6 +288,7 @@ fun SmartTaskComposerSheetV2(
                 userFrogOverride = null
                 userPriorityOverride = null
                 userQuadrantOverride = null
+                userRecurrenceOverride = null
                 userScheduledDateOverride = null
                 userScheduledTimeOverride = null
                 userDeadlineDateOverride = null
@@ -253,9 +303,7 @@ fun SmartTaskComposerSheetV2(
 
     LaunchedEffect(Unit) {
         delay(150)
-        try {
-            focusRequester.requestFocus()
-        } catch (_: Exception) {}
+        try { focusRequester.requestFocus() } catch (_: Exception) {}
     }
 
     fun toggleTag(tagName: String) {
@@ -286,7 +334,27 @@ fun SmartTaskComposerSheetV2(
         excludedTags = excludedTags + cleanTag
     }
 
-    fun handleSave() {
+    fun resetManualOverrides() {
+        userDurationOverride = null
+        userEnergyOverride = null
+        userTaskTypeOverride = null
+        userFrogOverride = null
+        userPriorityOverride = null
+        userQuadrantOverride = null
+        userRecurrenceOverride = null
+        userRecurrenceIntervalOverride = null
+        userScheduledDateOverride = null
+        userScheduledTimeOverride = null
+        userDeadlineDateOverride = null
+        userDeadlineTimeOverride = null
+        scheduledDateCleared = false
+        scheduledTimeCleared = false
+        deadlineDateCleared = false
+        deadlineTimeCleared = false
+        excludedTags = emptySet()
+    }
+
+    fun handleSaveTask() {
         if (rawInput.isBlank() || isSaving) return
         val title = inferred.sanitizedTitle.ifBlank { rawInput.trim() }
         if (title.isBlank()) return
@@ -317,7 +385,7 @@ fun SmartTaskComposerSheetV2(
         } else {
             effectiveDeadlineDate
         }
-        val effectiveHabitDate = if (recurrence != Recurrence.NONE) {
+        val effectiveHabitDate = if (effectiveRecurrence != Recurrence.NONE) {
             val dateChanged = existingTask != null && (finalScheduledDate != existingTask.scheduledDate || finalDeadlineDate != existingTask.deadlineDate)
             if (dateChanged && (finalScheduledDate != null || finalDeadlineDate != null)) {
                 finalScheduledDate ?: finalDeadlineDate
@@ -331,7 +399,7 @@ fun SmartTaskComposerSheetV2(
         } else null
 
         val finalSavedDeadlineTime = if (finalDeadlineDate == null) null else normalizedDeadlineTime
-        val finalSavedScheduledTime = if (finalScheduledDate == null && recurrence == Recurrence.NONE) null else normalizedScheduledTime
+        val finalSavedScheduledTime = if (finalScheduledDate == null && effectiveRecurrence == Recurrence.NONE) null else normalizedScheduledTime
 
         val taskToSave = if (existingTask != null) {
             existingTask.copy(
@@ -359,10 +427,10 @@ fun SmartTaskComposerSheetV2(
                     else -> existingTask.isAutoScheduled
                 },
                 isScheduleLocked = isScheduleLocked,
-                recurrence = recurrence,
-                recurrenceIntervalDays = if (recurrence == Recurrence.CUSTOM) recurrenceIntervalDays else 0,
+                recurrence = effectiveRecurrence,
+                recurrenceIntervalDays = if (effectiveRecurrence == Recurrence.CUSTOM) effectiveRecurrenceIntervalDays else 0,
                 habitDate = effectiveHabitDate,
-                isHabitual = recurrence != Recurrence.NONE,
+                isHabitual = effectiveRecurrence != Recurrence.NONE,
                 schedulingCategory = if (effectiveTags != existingTask.tags) null else existingTask.schedulingCategory,
                 updatedAt = System.currentTimeMillis()
             )
@@ -385,14 +453,84 @@ fun SmartTaskComposerSheetV2(
                 scheduledDate = finalScheduledDate,
                 scheduledTime = finalSavedScheduledTime,
                 isScheduleLocked = isScheduleLocked,
-                recurrence = recurrence,
-                recurrenceIntervalDays = if (recurrence == Recurrence.CUSTOM) recurrenceIntervalDays else 0,
+                recurrence = effectiveRecurrence,
+                recurrenceIntervalDays = if (effectiveRecurrence == Recurrence.CUSTOM) effectiveRecurrenceIntervalDays else 0,
                 habitDate = effectiveHabitDate,
-                isHabitual = recurrence != Recurrence.NONE
+                isHabitual = effectiveRecurrence != Recurrence.NONE
             )
         }
         onSave(taskToSave)
         onDismiss()
+    }
+
+    fun handleSaveReminder() {
+        val callback = onSaveReminder ?: return
+        if (rawInput.isBlank() || isSaving) return
+        val cleanTitle = inferredReminder.cleanTitle.ifBlank { rawInput.trim() }
+        if (cleanTitle.isBlank()) return
+        isSaving = true
+
+        val normalizedTime = effectiveReminderTime?.let { if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it }
+        val offsetsCsv = reminderAlertOffsets.sortedDescending().joinToString(",")
+        val entity = if (editingReminder != null) {
+            editingReminder.copy(
+                title = cleanTitle,
+                notes = reminderNotes.trim(),
+                category = effectiveReminderCategory,
+                eventDateMillis = startOfLocalDay(effectiveReminderDate),
+                eventTimeMillis = normalizedTime,
+                alertOffsetsMinutes = offsetsCsv,
+                updatedAt = System.currentTimeMillis()
+            )
+        } else {
+            EventReminderEntity(
+                title = cleanTitle,
+                notes = reminderNotes.trim(),
+                category = effectiveReminderCategory,
+                eventDateMillis = startOfLocalDay(effectiveReminderDate),
+                eventTimeMillis = normalizedTime,
+                alertOffsetsMinutes = offsetsCsv
+            )
+        }
+        callback(entity)
+        onDismiss()
+    }
+
+    val editingTaskId = existingTask?.id
+    val resolvedDeadlineMillis = remember(effectiveDeadlineDate, effectiveDeadlineTime) {
+        if (effectiveDeadlineDate != null) {
+            val timeOffset = effectiveDeadlineTime?.let { if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it }
+                ?: (23 * 3_600_000L + 59 * 60_000L)
+            startOfLocalDay(effectiveDeadlineDate) + timeOffset
+        } else null
+    }
+    val recommendedSlots = remember(
+        effectiveDuration,
+        effectiveEnergy,
+        effectiveScheduledDate,
+        effectiveFrog,
+        effectivePriority,
+        resolvedDeadlineMillis,
+        activeTasks,
+        energyTimeline,
+        preferences,
+        editingTaskId,
+        burnoutRiskState
+    ) {
+        TaskSlotRecommender.recommendSlots(
+            durationMinutes = effectiveDuration.coerceAtLeast(10),
+            energyLevel = effectiveEnergy,
+            targetDateMillis = effectiveScheduledDate,
+            deadlineMillis = resolvedDeadlineMillis,
+            existingTasks = activeTasks,
+            energyTimeline = energyTimeline,
+            prefs = preferences,
+            nowMillis = System.currentTimeMillis(),
+            excludeTaskId = editingTaskId,
+            isFrog = effectiveFrog,
+            priority = effectivePriority,
+            burnoutRiskState = burnoutRiskState
+        )
     }
 
     val nestedScrollInterop = rememberNestedScrollInteropConnection()
@@ -409,9 +547,7 @@ fun SmartTaskComposerSheetV2(
                 .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(top = 8.dp, bottom = 20.dp)
-                .nestedScroll(nestedScrollInterop)
-                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 16.dp)
         ) {
             // Header Bar
             Row(
@@ -421,24 +557,54 @@ fun SmartTaskComposerSheetV2(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = if (mode is SheetMode.Edit) "Edit Task" else "Smart Task Composer",
+                        text = when {
+                            isEditingReminder -> "Edit Reminder"
+                            mode is SheetMode.Edit -> "Edit Task"
+                            entryKind == ComposerEntryKind.REMINDER -> "New Reminder"
+                            else -> "Smart Composer"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = NeuroFlowThemeV2Colors.TextPrimary
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    IconButton(
-                        onClick = { showSyntaxGuide = !showSyntaxGuide },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                            contentDescription = "Formatting Guide",
-                            tint = if (showSyntaxGuide) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.TextTertiary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (entryKind == ComposerEntryKind.TASK) {
+                        Surface(
+                            onClick = { showShortcuts = !showShortcuts },
+                            shape = RoundedCornerShape(50),
+                            color = if (showShortcuts) NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.22f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (showShortcuts) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.SlateBorder
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("composer_shortcuts_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lightbulb,
+                                    contentDescription = "Toggle syntax shortcuts",
+                                    tint = if (showShortcuts) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.WarmAmber,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Shortcuts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (showShortcuts) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                            }
+                        }
                     }
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
@@ -446,1397 +612,409 @@ fun SmartTaskComposerSheetV2(
                 }
             }
 
-            // Syntax Guide & Inspiration Examples (Expandable)
-            AnimatedVisibility(visible = showSyntaxGuide) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.Lightbulb, contentDescription = null, tint = NeuroFlowThemeV2Colors.WarmAmber, modifier = Modifier.size(16.dp))
-                            Text(
-                                "Natural Language Formatting Guide",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = NeuroFlowThemeV2Colors.TextPrimary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            "Type naturally! The engine automatically detects durations, deadlines, priorities, and tags:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NeuroFlowThemeV2Colors.TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("• ⏱️ Duration: '30m', '45m', '90m', '1h 30m'", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextTertiary)
-                        Text("• 📅 Deadline: 'tomorrow', 'Friday 10am', 'today at 3pm'", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextTertiary)
-                        Text("• 🐸 Crucial: '!frog' (sets daily frog), '#high', '!urgent'", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextTertiary)
-                        Text("• 🏛️ Eisenhower: '!q1' / '!dofirst', '!q2' / '!schedule', '!q3' / '!delegate', '!q4' / '!eliminate'", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextTertiary)
-                        Text("• 🏷️ Tags & Boosts: '#deepwork', '#coding', '#creative', '#admin'", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextTertiary)
-                    }
-                }
-            }
-
-            // Quick Preset Starters (when input is empty)
-            if (rawInput.isBlank()) {
-                Text(
-                    "💡 Quick Starters (Tap to try):",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeuroFlowThemeV2Colors.TextTertiary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        "Ship core patch 45m #coding #deepwork",
-                        "Workout & cardio 30m #exercise tomorrow",
-                        "Inbox zero 15m #admin",
-                        "Roadmap brainstorm 60m #creative",
-                        "Mindful reset 10m #mindfulness"
-                    ).forEach { sample ->
-                        Surface(
-                            onClick = { rawInput = sample },
-                            shape = RoundedCornerShape(50),
-                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-                        ) {
-                            Text(
-                                text = sample,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NeuroFlowThemeV2Colors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            } else {
+            // Task | Reminder Mode Switcher (in Create mode when reminders are wired)
+            if (mode is SheetMode.Create && !isEditingReminder && onSaveReminder != null) {
                 Spacer(modifier = Modifier.height(6.dp))
+                ComposerModeSwitcher(
+                    selectedKind = entryKind,
+                    onSelectKind = { entryKind = it }
+                )
             }
 
-            // NLP Input Field
-            OutlinedTextField(
-                value = rawInput,
-                onValueChange = {
-                    rawInput = it
-                    if (!it.isBlank()) {
-                        val newInferred = TaskInferenceEngine.inferFromInput(it, completedTasks)
-                        if (newInferred.isDurationExplicit) userDurationOverride = null
-                        if (newInferred.isEnergyExplicit) userEnergyOverride = null
-                        if (newInferred.isPriorityExplicit) userPriorityOverride = null
-                        if (newInferred.isQuadrantExplicit) userQuadrantOverride = null
-                        if (newInferred.isFrog) userFrogOverride = null
-                        if (newInferred.isScheduledDateExplicit) {
-                            userScheduledDateOverride = null
-                            scheduledDateCleared = false
-                        }
-                        if (newInferred.scheduledTime != null) {
-                            userScheduledTimeOverride = null
-                            scheduledTimeCleared = false
-                        }
-                        if (newInferred.isDeadlineDateExplicit) {
-                            userDeadlineDateOverride = null
-                            deadlineDateCleared = false
-                        }
-                        if (newInferred.deadlineTime != null) {
-                            userDeadlineTimeOverride = null
-                            deadlineTimeCleared = false
-                        }
-                    }
-                    val explicitTagMatches = Regex("""[@#]([a-zA-Z0-9_\-]+)""").findAll(it).map { m -> m.groupValues[1].lowercase(Locale.ROOT) }.toSet()
-                    if (explicitTagMatches.isNotEmpty()) {
-                        excludedTags = excludedTags.filterNot { tag -> explicitTagMatches.any { it.equals(tag, ignoreCase = true) } }.toSet()
-                    }
-                },
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Scrollable Body (keeps Pinned Footer always visible!)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(focusRequester),
-                placeholder = {
-                    Text(
-                        "e.g. Design core mockups 90m #high !frog tomorrow",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NeuroFlowThemeV2Colors.TextTertiary
-                    )
-                },
-                shape = RoundedCornerShape(14.dp),
-                trailingIcon = {
-                    IconButton(
-                        onClick = {
-                            try {
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak task (e.g. 'Ship quarterly patch 45m #high')")
-                                }
-                                speechLauncher.launch(intent)
-                            } catch (_: Exception) {}
+                    .weight(1f, fill = false)
+                    .nestedScroll(nestedScrollInterop)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (entryKind == ComposerEntryKind.REMINDER && onSaveReminder != null) {
+                    ComposerReminderForm(
+                        rawInput = rawInput,
+                        onRawInputChange = {
+                            rawInput = it
+                            val parsed = TaskInferenceEngine.inferReminderFromInput(it)
+                            if (parsed.eventDateMillis != null) reminderDateOverride = null
+                            if (parsed.eventTimeMillis != null) {
+                                reminderTimeOverride = null
+                                reminderTimeCleared = false
+                            }
                         },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = "Voice Dictation",
-                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                        inferredReminder = inferredReminder,
+                        effectiveCategory = effectiveReminderCategory,
+                        effectiveDateMillis = effectiveReminderDate,
+                        effectiveTimeMillis = effectiveReminderTime,
+                        selectedAlertOffsets = reminderAlertOffsets,
+                        notes = reminderNotes,
+                        onSelectCategory = { reminderCategoryOverride = it },
+                        onSelectQuickDate = { reminderDateOverride = startOfLocalDay(it) },
+                        onOpenDatePicker = {
+                            datePickerTarget = "reminder"
+                            showDatePicker = true
+                        },
+                        onOpenTimePicker = {
+                            timePickerTarget = "reminder"
+                            showTimePicker = true
+                        },
+                        onClearTime = {
+                            reminderTimeOverride = null
+                            reminderTimeCleared = true
+                        },
+                        onToggleAlertOffset = { offset ->
+                            reminderAlertOffsets = if (offset in reminderAlertOffsets) {
+                                reminderAlertOffsets - offset
+                            } else {
+                                reminderAlertOffsets + offset
+                            }
+                        },
+                        onNotesChange = { reminderNotes = it }
+                    )
+                } else {
+                    // Collapsible interactive 1-tap syntax shortcuts
+                    AnimatedVisibility(visible = showShortcuts) {
+                        ComposerSyntaxShortcutsStrip(
+                            onInsertToken = { token ->
+                                val alreadyPresent = rawInput.contains(token, ignoreCase = true)
+                                if (!alreadyPresent) {
+                                    rawInput = if (rawInput.isBlank()) "$token " else "${rawInput.trimEnd()} $token"
+                                }
+                            }
                         )
                     }
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                    unfocusedBorderColor = NeuroFlowThemeV2Colors.SlateBorder
-                )
-            )
 
-            // Live NLP Inference Token Strip
-            LiveNlpInferenceStrip(
-                inferred = inferred,
-                rawInputNotEmpty = rawInput.isNotBlank(),
-                modifier = Modifier.padding(top = 4.dp)
-            )
+                    // Plain-English Input Field + Voice Dictation
+                    OutlinedTextField(
+                        value = rawInput,
+                        onValueChange = {
+                            rawInput = it
+                            if (it.isNotBlank()) {
+                                val newInferred = TaskInferenceEngine.inferFromInput(it, completedTasks)
+                                if (newInferred.isDurationExplicit) userDurationOverride = null
+                                if (newInferred.isEnergyExplicit) userEnergyOverride = null
+                                if (newInferred.isPriorityExplicit) userPriorityOverride = null
+                                if (newInferred.isQuadrantExplicit) userQuadrantOverride = null
+                                if (newInferred.isFrog) userFrogOverride = null
+                                if (newInferred.isRecurrenceExplicit) {
+                                    userRecurrenceOverride = null
+                                    userRecurrenceIntervalOverride = null
+                                }
+                                if (newInferred.isScheduledDateExplicit) {
+                                    userScheduledDateOverride = null
+                                    scheduledDateCleared = false
+                                }
+                                if (newInferred.scheduledTime != null) {
+                                    userScheduledTimeOverride = null
+                                    scheduledTimeCleared = false
+                                }
+                                if (newInferred.isDeadlineDateExplicit) {
+                                    userDeadlineDateOverride = null
+                                    deadlineDateCleared = false
+                                }
+                                if (newInferred.deadlineTime != null) {
+                                    userDeadlineTimeOverride = null
+                                    deadlineTimeCleared = false
+                                }
+                            }
+                            val explicitTagMatches = Regex("""[@#]([a-zA-Z0-9_\-]+)""").findAll(it).map { m -> m.groupValues[1].lowercase(Locale.ROOT) }.toSet()
+                            if (explicitTagMatches.isNotEmpty()) {
+                                excludedTags = excludedTags.filterNot { tag -> explicitTagMatches.any { it.equals(tag, ignoreCase = true) } }.toSet()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
+                        placeholder = {
+                            Text(
+                                "e.g. Debug auth crash 45m tomorrow 2pm urgent",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NeuroFlowThemeV2Colors.TextTertiary
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    try {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak task (e.g. 'Ship quarterly patch 45m #high')")
+                                        }
+                                        speechLauncher.launch(intent)
+                                    } catch (_: Exception) {}
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Voice Dictation",
+                                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                            unfocusedBorderColor = NeuroFlowThemeV2Colors.SlateBorder
+                        )
+                    )
 
-            // Primary 3 Controls: Duration, Energy, Placement (Today vs Inbox)
-            val todayStart = remember { startOfLocalDay(System.currentTimeMillis()) }
-            val isTodaySelected = effectiveScheduledDate != null
-            val isInboxSelected = effectiveScheduledDate == null
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-            ) {
-                // Duration Chip with Calibration Transparency
-                val durationLabel = if (inferred.isDurationExplicit) {
-                    "⏱ ${effectiveDuration}m"
-                } else {
-                    "⏱ ${effectiveDuration}m (${inferred.calibrationFactorApplied}x)"
-                }
-                FilterChip(
-                    selected = true,
-                    onClick = {
-                        val cycles = listOf(15, 25, 45, 60, 90, 120)
-                        val nextVal = cycles.firstOrNull { it > effectiveDuration } ?: cycles.first()
-                        userDurationOverride = nextVal
-                    },
-                    label = { Text(durationLabel) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                )
+                    // Live Editable Summary Pills + Auto-Why Provenance
+                    ComposerDeterministicSummaryBar(
+                        rawInput = rawInput,
+                        inferred = inferred,
+                        effectiveDuration = effectiveDuration,
+                        effectiveEnergy = effectiveEnergy,
+                        effectivePriority = effectivePriority,
+                        effectiveFrog = effectiveFrog,
+                        effectiveScheduledDate = effectiveScheduledDate,
+                        effectiveScheduledTime = effectiveScheduledTime,
+                        effectiveDeadlineDate = effectiveDeadlineDate,
+                        effectiveRecurrence = effectiveRecurrence,
+                        effectiveRecurrenceIntervalDays = effectiveRecurrenceIntervalDays,
+                        allActiveTags = allActiveTags,
+                        suggestedAutoTags = suggestedAutoTags,
+                        hasManualOverrides = hasManualOverrides,
+                        onCycleDuration = {
+                            val cycles = listOf(15, 25, 45, 60, 90, 120)
+                            userDurationOverride = cycles.firstOrNull { it > effectiveDuration } ?: cycles.first()
+                        },
+                        onCycleEnergy = {
+                            userEnergyOverride = when (effectiveEnergy) {
+                                EnergyLevel.HIGH -> EnergyLevel.MEDIUM
+                                EnergyLevel.MEDIUM -> EnergyLevel.LOW
+                                EnergyLevel.LOW -> EnergyLevel.HIGH
+                            }
+                        },
+                        onSelectToday = {
+                            scheduledDateCleared = false
+                            userScheduledDateOverride = initialDate ?: todayStart
+                        },
+                        onSelectInbox = {
+                            userScheduledDateOverride = null
+                            scheduledDateCleared = true
+                            if (effectiveRecurrence == Recurrence.NONE) {
+                                userScheduledTimeOverride = null
+                                scheduledTimeCleared = true
+                            }
+                        },
+                        onCyclePriority = {
+                            userPriorityOverride = when (effectivePriority) {
+                                Priority.HIGH -> Priority.MEDIUM
+                                Priority.MEDIUM -> Priority.LOW
+                                Priority.LOW -> Priority.HIGH
+                            }
+                        },
+                        onToggleFrog = { userFrogOverride = !effectiveFrog },
+                        onRemoveTag = { removeTag(it) },
+                        onResetAuto = { resetManualOverrides() }
+                    )
 
-                // Energy Chip
-                FilterChip(
-                    selected = true,
-                    onClick = {
-                        userEnergyOverride = when (effectiveEnergy) {
-                            EnergyLevel.HIGH -> EnergyLevel.MEDIUM
-                            EnergyLevel.MEDIUM -> EnergyLevel.LOW
-                            EnergyLevel.LOW -> EnergyLevel.HIGH
-                        }
-                    },
-                    label = {
-                        val label = when (effectiveEnergy) {
-                            EnergyLevel.HIGH -> "⚡ High Energy"
-                            EnergyLevel.MEDIUM -> "🔋 Med Energy"
-                            EnergyLevel.LOW -> "☕ Low Energy"
-                        }
-                        Text(label)
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                )
-
-                // Placement Toggle: Today vs Inbox
-                val todayChipLabel = if (effectiveScheduledDate != null && effectiveScheduledDate != todayStart) {
-                    "📅 ${SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(effectiveScheduledDate))}"
-                } else {
-                    "📅 Today"
-                }
-                FilterChip(
-                    selected = isTodaySelected,
-                    onClick = {
-                        scheduledDateCleared = false
-                        userScheduledDateOverride = initialDate ?: todayStart
-                    },
-                    label = { Text(todayChipLabel) },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("composer_placement_today")
-                )
-                FilterChip(
-                    selected = isInboxSelected,
-                    onClick = {
-                        userScheduledDateOverride = null
-                        scheduledDateCleared = true
-                        if (recurrence == Recurrence.NONE) {
+                    // Prominent Real Deterministic Circadian Slot Card (1-Tap Apply!)
+                    ComposerSlotRecommendationCard(
+                        recommendedSlots = recommendedSlots,
+                        effectiveScheduledDate = effectiveScheduledDate,
+                        effectiveScheduledTime = effectiveScheduledTime,
+                        onApplySlot = { slot ->
+                            userScheduledDateOverride = slot.dayStartMillis
+                            scheduledDateCleared = false
+                            userScheduledTimeOverride = slot.timeOfDayOffsetMillis
+                            scheduledTimeCleared = false
+                        },
+                        onClearSlot = {
+                            userScheduledDateOverride = null
+                            scheduledDateCleared = true
                             userScheduledTimeOverride = null
                             scheduledTimeCleared = true
                         }
-                    },
-                    label = { Text("📥 Inbox") },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("composer_placement_inbox")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Compact Best Window Preview
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("🤖", fontSize = 15.sp)
-                    val peakHour = circadianSummary?.peakWindowStartHour ?: 9
-                    val dipHour = circadianSummary?.dipWindowStartHour ?: 14
-                    val plateauHour = ((peakHour + 5) % 24).coerceIn(13, 17)
-
-                    fun formatHour(hour: Int): String {
-                        val h = if (hour == 0) 12 else if (hour > 12) hour - 12 else hour
-                        val amPm = if (hour < 12) "AM" else "PM"
-                        return String.format("%02d:00 %s", h, amPm)
-                    }
-
-                    val slotRecommendation = when {
-                        isInboxSelected -> "Saved to Inbox · Auto-plan whenever ready (${effectiveDuration}m)"
-                        effectiveEnergy == EnergyLevel.HIGH -> "Fits ${formatHour(peakHour)} Peak Window · ${effectiveDuration}m"
-                        effectiveEnergy == EnergyLevel.MEDIUM -> "Fits ${formatHour(plateauHour)} Plateau Window · ${effectiveDuration}m"
-                        else -> "Fits ${formatHour(dipHour)} Recovery Window · ${effectiveDuration}m"
-                    }
-                    Text(
-                        text = slotRecommendation,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
                     )
-                }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Progressive Disclosure: More Options (Priority, Tags, Dates, Sliders)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable { isExpanded = !isExpanded }
-                    .padding(vertical = 8.dp)
-                    .semantics { role = Role.Button }
-                    .testTag("composer_more_options_toggle"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isExpanded) "Hide More Options" else "More Options (Priority, Tags, Dates)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                    modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                )
-            }
-
-            AnimatedVisibility(visible = isExpanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                ) {
-                    // Priority, Frog & Active Context Tags
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    // Progressive Disclosure: Clean 3-Tab Manual Options
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { isExpanded = !isExpanded }
+                            .padding(vertical = 4.dp)
+                            .semantics { role = Role.Button }
+                            .testTag("composer_more_options_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = true,
-                            onClick = {
+                        Text(
+                            text = if (isExpanded) "Hide Manual Options" else "More Options (Schedule, Priority, Notes)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                        )
+                    }
+
+                    AnimatedVisibility(visible = isExpanded) {
+                        ComposerManualOptionsSection(
+                            selectedTab = selectedManualTab,
+                            onSelectTab = { selectedManualTab = it },
+                            effectivePriority = effectivePriority,
+                            effectiveFrog = effectiveFrog,
+                            effectiveQuadrant = effectiveQuadrant,
+                            allActiveTags = allActiveTags,
+                            effectiveDeadlineDate = effectiveDeadlineDate,
+                            effectiveDeadlineTime = effectiveDeadlineTime,
+                            effectiveScheduledDate = effectiveScheduledDate,
+                            effectiveScheduledTime = effectiveScheduledTime,
+                            recurrence = effectiveRecurrence,
+                            recurrenceIntervalDays = effectiveRecurrenceIntervalDays,
+                            isScheduleLocked = isScheduleLocked,
+                            impactScore = impactScore,
+                            effortScore = effortScore,
+                            description = description,
+                            onCyclePriority = {
                                 userPriorityOverride = when (effectivePriority) {
                                     Priority.HIGH -> Priority.MEDIUM
                                     Priority.MEDIUM -> Priority.LOW
                                     Priority.LOW -> Priority.HIGH
                                 }
                             },
-                            label = {
-                                val pLabel = when (effectivePriority) {
-                                    Priority.HIGH -> "🔴 High Priority"
-                                    Priority.MEDIUM -> "🟡 Med Priority"
-                                    Priority.LOW -> "🟢 Low Priority"
-                                }
-                                Text(pLabel)
+                            onToggleFrog = { userFrogOverride = !effectiveFrog },
+                            onSelectQuadrant = { userQuadrantOverride = it },
+                            onToggleTag = { toggleTag(it) },
+                            onPickDeadlineDate = {
+                                datePickerTarget = "deadline"
+                                showDatePicker = true
                             },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-
-                        FilterChip(
-                            selected = effectiveFrog,
-                            onClick = { userFrogOverride = !effectiveFrog },
-                            label = { Text(if (effectiveFrog) "🐸 Frog (Crucial)" else "🐸 Normal") },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-
-                        allActiveTags.forEach { tag ->
-                            SuggestionChip(
-                                onClick = { removeTag(tag) },
-                                label = { Text("#${tag.removePrefix("#").removePrefix("@")} ✕") },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Available Tags & Boosts Section (User Guidance & 1-Tap Toggle)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f, fill = false),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                "🏷️ Available Tags & Boosts",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = NeuroFlowThemeV2Colors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "(Tap to add)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NeuroFlowThemeV2Colors.TextTertiary,
-                                maxLines = 1
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        TextButton(
-                            onClick = { showTagCatalogGuide = !showTagCatalogGuide },
-                            contentPadding = PaddingValues(0.dp)
-                        ) {
-                            Text(
-                                text = if (showTagCatalogGuide) "Hide Details" else "View Boost Guide",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SMART_TAG_PRESETS.forEach { preset ->
-                            val isSelected = allActiveTags.any { it.equals(preset.tag, ignoreCase = true) }
-
-                            Surface(
-                                onClick = { toggleTag(preset.tag) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.25f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.SlateBorder
-                                ),
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(preset.emoji, fontSize = 12.sp)
-                                    Text(
-                                        text = "#${preset.tag}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSelected) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.TextPrimary
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = if (isSelected) NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.4f) else NeuroFlowThemeV2Colors.SlateSurface
-                                    ) {
-                                        Text(
-                                            text = preset.shortBoost,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            color = if (isSelected) Color.White else NeuroFlowThemeV2Colors.TextSecondary,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                        )
-                                    }
+                            onClearDeadlineDate = {
+                                userDeadlineDateOverride = null
+                                deadlineDateCleared = true
+                                userDeadlineTimeOverride = null
+                                deadlineTimeCleared = true
+                            },
+                            onPickDeadlineTime = {
+                                timePickerTarget = "deadline"
+                                showTimePicker = true
+                            },
+                            onClearDeadlineTime = {
+                                userDeadlineTimeOverride = null
+                                deadlineTimeCleared = true
+                            },
+                            onPickScheduledDate = {
+                                datePickerTarget = "scheduled"
+                                showDatePicker = true
+                            },
+                            onClearScheduledDate = {
+                                userScheduledDateOverride = null
+                                scheduledDateCleared = true
+                                if (effectiveRecurrence == Recurrence.NONE) {
+                                    userScheduledTimeOverride = null
+                                    scheduledTimeCleared = true
                                 }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = showTagCatalogGuide) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    "⚡ Biophysical Scheduling Boost Matrix",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = NeuroFlowThemeV2Colors.TextPrimary
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                SMART_TAG_PRESETS.forEach { p ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text("${p.emoji} #${p.tag}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = NeuroFlowThemeV2Colors.ElectricIndigoGlow, modifier = Modifier.width(90.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${p.biologicalWindow} • ${p.energyDemand} Energy",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = NeuroFlowThemeV2Colors.TextPrimary
-                                            )
-                                            Text(
-                                                text = "${p.boostDescription} (${p.fragmentationTolerance})",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = NeuroFlowThemeV2Colors.TextTertiary,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                    }
-                                    if (p != SMART_TAG_PRESETS.last()) {
-                                        HorizontalDivider(color = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.4f), modifier = Modifier.padding(vertical = 2.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    val matchedPresets = SMART_TAG_PRESETS.filter { p ->
-                        allActiveTags.any { it.equals(p.tag, ignoreCase = true) }
-                    }
-                    if (matchedPresets.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.4f))
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow, modifier = Modifier.size(15.dp))
-                                    Text(
-                                        "Active Scheduling Strategy:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                matchedPresets.forEach { p ->
-                                    Text(
-                                        text = "• #${p.tag}: ${p.boostDescription} • ${p.biologicalWindow}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NeuroFlowThemeV2Colors.TextPrimary,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Eisenhower Matrix Quadrant Section
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "🏛️ Eisenhower Matrix Quadrant",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary,
-                            modifier = Modifier.weight(1f, fill = false),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val qDescriptor = when (effectiveQuadrant) {
-                            Quadrant.DO_FIRST -> "Urgent & Important"
-                            Quadrant.SCHEDULE -> "Important, Not Urgent"
-                            Quadrant.DELEGATE -> "Urgent, Low Impact"
-                            Quadrant.ELIMINATE -> "Neither (Deprioritized)"
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = qDescriptor,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeuroFlowThemeV2Colors.TextSecondary,
-                            maxLines = 1
+                            },
+                            onPickScheduledTime = {
+                                timePickerTarget = "scheduled"
+                                showTimePicker = true
+                            },
+                            onClearScheduledTime = {
+                                userScheduledTimeOverride = null
+                                scheduledTimeCleared = true
+                            },
+                            onSelectRecurrence = { userRecurrenceOverride = it },
+                            onChangeRecurrenceInterval = { userRecurrenceIntervalOverride = it },
+                            onToggleScheduleLocked = { isScheduleLocked = it },
+                            onImpactChange = { impactScore = it },
+                            onEffortChange = { effortScore = it },
+                            onDescriptionChange = { description = it }
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    val quadrantOptions = listOf(
-                        ComposerQuadrantOption(Quadrant.DO_FIRST, "🎯 Do First", "Urgent & Important", NeuroFlowThemeV2Colors.RoseCoral),
-                        ComposerQuadrantOption(Quadrant.SCHEDULE, "🔵 Schedule", "Important, Not Urgent", NeuroFlowThemeV2Colors.ElectricIndigoGlow),
-                        ComposerQuadrantOption(Quadrant.DELEGATE, "🟢 Delegate", "Urgent, Low Impact", NeuroFlowThemeV2Colors.SageGreen),
-                        ComposerQuadrantOption(Quadrant.ELIMINATE, "⚪ Eliminate", "Backlog / Someday", NeuroFlowThemeV2Colors.TextTertiary)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        quadrantOptions.take(2).forEach { option ->
-                            val isSelected = effectiveQuadrant == option.quadrant
-                            Surface(
-                                onClick = { userQuadrantOverride = option.quadrant },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) option.accentColor.copy(alpha = 0.16f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) option.accentColor else NeuroFlowThemeV2Colors.SlateBorder
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 54.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = option.title,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) option.accentColor else NeuroFlowThemeV2Colors.TextPrimary,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (isSelected) {
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = "Selected",
-                                                tint = option.accentColor,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = option.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 11.sp,
-                                        color = if (isSelected) option.accentColor.copy(alpha = 0.85f) else NeuroFlowThemeV2Colors.TextTertiary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        quadrantOptions.drop(2).forEach { option ->
-                            val isSelected = effectiveQuadrant == option.quadrant
-                            Surface(
-                                onClick = { userQuadrantOverride = option.quadrant },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) option.accentColor.copy(alpha = 0.16f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) option.accentColor else NeuroFlowThemeV2Colors.SlateBorder
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 54.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = option.title,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) option.accentColor else NeuroFlowThemeV2Colors.TextPrimary,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (isSelected) {
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = "Selected",
-                                                tint = option.accentColor,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = option.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 11.sp,
-                                        color = if (isSelected) option.accentColor.copy(alpha = 0.85f) else NeuroFlowThemeV2Colors.TextTertiary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Deadline & Calendar
-                    Text("📅 Deadline Date & Time", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    datePickerTarget = "deadline"
-                                    showDatePicker = true
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = NeuroFlowThemeV2Colors.ElectricIndigo, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = if (effectiveDeadlineDate != null) SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(effectiveDeadlineDate)) else "Pick Due Date",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (effectiveDeadlineDate != null) {
-                                    IconButton(
-                                        onClick = {
-                                            userDeadlineDateOverride = null
-                                            deadlineDateCleared = true
-                                            userDeadlineTimeOverride = null
-                                            deadlineTimeCleared = true
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Clear deadline date",
-                                            tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    timePickerTarget = "deadline"
-                                    showTimePicker = true
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.Schedule, contentDescription = null, tint = NeuroFlowThemeV2Colors.ElectricIndigo, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = if (effectiveDeadlineTime != null) {
-                                        val offset = if (effectiveDeadlineTime >= ONE_DAY_MILLIS) localTimeOfDayOffset(effectiveDeadlineTime) else effectiveDeadlineTime
-                                        val h = (offset / 3_600_000L).toInt().coerceIn(0, 23)
-                                        val m = ((offset % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59)
-                                        String.format("%02d:%02d", h, m)
-                                    } else "Pick Due Time",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (effectiveDeadlineTime != null) {
-                                    IconButton(
-                                        onClick = {
-                                            userDeadlineTimeOverride = null
-                                            deadlineTimeCleared = true
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Clear deadline time",
-                                            tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Scheduled Slot & Calendar
-                    Text("⏰ Scheduled Slot Date & Time", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    datePickerTarget = "scheduled"
-                                    showDatePicker = true
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = if (effectiveScheduledDate != null) SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(effectiveScheduledDate)) else "Pick Slot Date",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (effectiveScheduledDate != null) {
-                                    IconButton(
-                                        onClick = {
-                                            userScheduledDateOverride = null
-                                            scheduledDateCleared = true
-                                            if (recurrence == Recurrence.NONE) {
-                                                userScheduledTimeOverride = null
-                                                scheduledTimeCleared = true
-                                            }
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Clear scheduled date",
-                                            tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    timePickerTarget = "scheduled"
-                                    showTimePicker = true
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.Schedule, contentDescription = null, tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = if (effectiveScheduledTime != null) {
-                                        val offset = if (effectiveScheduledTime >= ONE_DAY_MILLIS) localTimeOfDayOffset(effectiveScheduledTime) else effectiveScheduledTime
-                                        val h = (offset / 3_600_000L).toInt().coerceIn(0, 23)
-                                        val m = ((offset % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59)
-                                        String.format("%02d:%02d", h, m)
-                                    } else "Pick Slot Time",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (effectiveScheduledTime != null) {
-                                    IconButton(
-                                        onClick = {
-                                            userScheduledTimeOverride = null
-                                            scheduledTimeCleared = true
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Clear scheduled time",
-                                            tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Recurrence / Habit
-                    Text("🔁 Recurrence / Habit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            Recurrence.NONE to "None",
-                            Recurrence.DAILY to "Daily",
-                            Recurrence.WEEKLY to "Weekly",
-                            Recurrence.MONTHLY to "Monthly",
-                            Recurrence.CUSTOM to "Custom"
-                        ).forEach { (recOption, label) ->
-                            val isSelected = recurrence == recOption
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { recurrence = recOption },
-                                label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.25f),
-                                    selectedLabelColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                    containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                                    labelColor = NeuroFlowThemeV2Colors.TextSecondary
-                                ),
-                                shape = RoundedCornerShape(8.dp)
-                            )
-                        }
-                    }
-
-                    if (recurrence == Recurrence.CUSTOM) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(NeuroFlowThemeV2Colors.SlateSurfaceAlt, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "Repeat every",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = NeuroFlowThemeV2Colors.TextSecondary
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilledTonalIconButton(
-                                    onClick = { if (recurrenceIntervalDays > 1) recurrenceIntervalDays-- },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Text("-", fontWeight = FontWeight.Bold)
-                                }
-                                Text(
-                                    "$recurrenceIntervalDays ${if (recurrenceIntervalDays == 1) "day" else "days"}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = NeuroFlowThemeV2Colors.TextPrimary
-                                )
-                                FilledTonalIconButton(
-                                    onClick = { if (recurrenceIntervalDays < 365) recurrenceIntervalDays++ },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Text("+", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Lock Schedule Toggle (Pin to Slot)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isScheduleLocked) NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.15f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                        border = BorderStroke(1.dp, if (isScheduleLocked) NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.5f) else NeuroFlowThemeV2Colors.SlateBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { isScheduleLocked = !isScheduleLocked }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = if (isScheduleLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                                    contentDescription = null,
-                                    tint = if (isScheduleLocked) NeuroFlowThemeV2Colors.WarmAmber else NeuroFlowThemeV2Colors.TextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = if (isScheduleLocked) "🔒 Schedule Locked (Pinned)" else "Schedule Unlocked (Flexible)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isScheduleLocked) NeuroFlowThemeV2Colors.WarmAmber else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (isScheduleLocked) "Auto-scheduler will never displace this task" else "Auto-scheduler can optimize slot placement",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NeuroFlowThemeV2Colors.TextSecondary
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = isScheduleLocked,
-                                onCheckedChange = { isScheduleLocked = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = NeuroFlowThemeV2Colors.WarmAmber
-                                )
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Strategic Impact Slider (0-100)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("⭐ Strategic Impact: ${impactScore.toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text(if (impactScore >= 75) "Crucial" else "Standard", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.WarmAmber)
-                    }
-                    Slider(
-                        value = impactScore,
-                        onValueChange = { impactScore = it },
-                        valueRange = 0f..100f
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Effort Slider (0-100)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("💪 Cognitive Effort: ${effortScore.toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text(if (effortScore >= 70) "Deep Focus" else "Light", style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.SageGreen)
-                    }
-                    Slider(
-                        value = effortScore,
-                        onValueChange = { effortScore = it },
-                        valueRange = 0f..100f
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Description / Notes
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { description = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Notes & Objectives") },
-                        minLines = 2,
-                        maxLines = 4,
-                        shape = RoundedCornerShape(10.dp)
-                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // End-of-Form Section: Recommended Slot Card + Save Action (scrolls naturally at the bottom)
-            val editingTaskId = (mode as? SheetMode.Edit)?.task?.id
-            val resolvedDeadlineMillis = remember(effectiveDeadlineDate, effectiveDeadlineTime) {
-                if (effectiveDeadlineDate != null) {
-                    val timeOffset = effectiveDeadlineTime?.let { if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it }
-                        ?: (23 * 3_600_000L + 59 * 60_000L)
-                    startOfLocalDay(effectiveDeadlineDate) + timeOffset
-                } else null
-            }
-            val recommendedSlots = remember(
-                effectiveDuration,
-                effectiveEnergy,
-                effectiveScheduledDate,
-                effectiveFrog,
-                effectivePriority,
-                resolvedDeadlineMillis,
-                activeTasks,
-                energyTimeline,
-                preferences,
-                editingTaskId,
-                burnoutRiskState
-            ) {
-                TaskSlotRecommender.recommendSlots(
-                    durationMinutes = effectiveDuration.coerceAtLeast(10),
-                    energyLevel = effectiveEnergy,
-                    targetDateMillis = effectiveScheduledDate,
-                    deadlineMillis = resolvedDeadlineMillis,
-                    existingTasks = activeTasks,
-                    energyTimeline = energyTimeline,
-                    prefs = preferences,
-                    nowMillis = System.currentTimeMillis(),
-                    excludeTaskId = editingTaskId,
-                    isFrog = effectiveFrog,
-                    priority = effectivePriority,
-                    burnoutRiskState = burnoutRiskState
-                )
-            }
-
+            // Pinned Contextual Save Footer
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("composer_footer_section"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HorizontalDivider(
                     color = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.55f),
                     thickness = 0.75.dp
                 )
 
-                    if (recommendedSlots.isNotEmpty()) {
-                        val topSlot = recommendedSlots.first()
-                        val alternates = recommendedSlots.drop(1)
-                        val normalizedScheduledTime = effectiveScheduledTime?.let {
-                            if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it
-                        }
-                        val isSlotApplied: (com.neuroflow.app.domain.assistant.RecommendedSlotProposal) -> Boolean = { slot ->
-                            effectiveScheduledDate != null &&
-                                startOfLocalDay(effectiveScheduledDate) == slot.dayStartMillis &&
-                                normalizedScheduledTime != null &&
-                                kotlin.math.abs(normalizedScheduledTime - slot.timeOfDayOffsetMillis) <= 60_000L
-                        }
-                        val isTopApplied = isSlotApplied(topSlot)
-                        val matchAccent = when {
-                            topSlot.isOvertimeSlot -> NeuroFlowThemeV2Colors.WarmAmber
-                            topSlot.predictedEnergyPercent >= 70 -> NeuroFlowThemeV2Colors.SageGreen
-                            topSlot.predictedEnergyPercent >= 45 -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                            else -> NeuroFlowThemeV2Colors.WarmAmber
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.09f),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isTopApplied) {
-                                    NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.55f)
-                                } else {
-                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.42f)
-                                }
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("composer_recommended_slot_card")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = if (topSlot.isTodayFullFallback) {
-                                                    "Today Full · ${topSlot.dayLabel}"
-                                                } else {
-                                                    "Recommended · ${topSlot.dayLabel}"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                                            )
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = matchAccent.copy(alpha = 0.16f),
-                                                border = BorderStroke(0.75.dp, matchAccent.copy(alpha = 0.4f))
-                                            ) {
-                                                Text(
-                                                    text = topSlot.energyMatchLabel,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = matchAccent,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        }
-
-                                        Text(
-                                            text = topSlot.timeRangeLabel,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = FontWeight.Bold,
-                                            color = NeuroFlowThemeV2Colors.TextPrimary
-                                        )
-
-                                        Text(
-                                            text = topSlot.gapContextLabel.ifBlank { topSlot.reason },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = NeuroFlowThemeV2Colors.TextSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-
-                                        topSlot.burnoutSafetyBadge?.let { safetyBadge ->
-                                            val isPositiveBuffer = topSlot.includesRecoveryBuffer
-                                            val badgeColor = if (isPositiveBuffer) {
-                                                NeuroFlowThemeV2Colors.SageGreen
-                                            } else {
-                                                NeuroFlowThemeV2Colors.WarmAmber
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = badgeColor.copy(alpha = 0.14f),
-                                                border = BorderStroke(0.75.dp, badgeColor.copy(alpha = 0.4f)),
-                                                modifier = Modifier.testTag("composer_slot_burnout_badge")
-                                            ) {
-                                                Text(
-                                                    text = if (isPositiveBuffer) "🌿 $safetyBadge" else "⚠️ $safetyBadge",
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = badgeColor,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    FilledTonalButton(
-                                        onClick = {
-                                            if (isTopApplied) {
-                                                userScheduledDateOverride = null
-                                                scheduledDateCleared = true
-                                                userScheduledTimeOverride = null
-                                                scheduledTimeCleared = true
-                                            } else {
-                                                userScheduledDateOverride = topSlot.dayStartMillis
-                                                scheduledDateCleared = false
-                                                userScheduledTimeOverride = topSlot.timeOfDayOffsetMillis
-                                                scheduledTimeCleared = false
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = if (isTopApplied) {
-                                                NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.22f)
-                                            } else {
-                                                NeuroFlowThemeV2Colors.ElectricIndigo
-                                            },
-                                            contentColor = if (isTopApplied) {
-                                                NeuroFlowThemeV2Colors.SageGreen
-                                            } else {
-                                                Color.White
-                                            }
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("composer_use_recommended_slot")
-                                    ) {
-                                        Text(
-                                            text = if (isTopApplied) "Applied ✓" else "Use Slot",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-
-                                if (alternates.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Other:",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = NeuroFlowThemeV2Colors.TextTertiary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        alternates.forEachIndexed { idx, alt ->
-                                            val isAltApplied = isSlotApplied(alt)
-                                            val chipText = if (alt.dayLabel == topSlot.dayLabel) {
-                                                "${alt.shortStartTimeLabel} · ${alt.predictedEnergyPercent}%"
-                                            } else {
-                                                "${alt.dayLabel} ${alt.shortStartTimeLabel} · ${alt.predictedEnergyPercent}%"
-                                            }
-                                            FilterChip(
-                                                selected = isAltApplied,
-                                                onClick = {
-                                                    if (isAltApplied) {
-                                                        userScheduledDateOverride = null
-                                                        scheduledDateCleared = true
-                                                        userScheduledTimeOverride = null
-                                                        scheduledTimeCleared = true
-                                                    } else {
-                                                        userScheduledDateOverride = alt.dayStartMillis
-                                                        scheduledDateCleared = false
-                                                        userScheduledTimeOverride = alt.timeOfDayOffsetMillis
-                                                        scheduledTimeCleared = false
-                                                    }
-                                                },
-                                                label = {
-                                                    Text(
-                                                        text = chipText,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                        fontWeight = if (isAltApplied) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("composer_alt_slot_$idx")
-                                            )
-                                        }
-                                    }
-                                }
+                Button(
+                    onClick = {
+                        if (!isSaving) {
+                            if (entryKind == ComposerEntryKind.REMINDER && onSaveReminder != null) {
+                                handleSaveReminder()
+                            } else {
+                                handleSaveTask()
                             }
                         }
-                    }
-
-                    // Save Button
-                    Button(
-                        onClick = {
-                            if (!isSaving) {
-                                handleSave()
-                            }
-                        },
-                        enabled = rawInput.isNotBlank() && !isSaving,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("composer_save_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = NeuroFlowThemeV2Colors.ElectricIndigo)
-                    ) {
-                        Icon(if (mode is SheetMode.Edit) Icons.Default.Check else Icons.Default.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        val saveLabel = when {
-                            mode is SheetMode.Edit -> "Save Changes"
-                            effectiveScheduledDate != null -> "Add to Day"
-                            else -> "Save to Inbox"
+                    },
+                    enabled = rawInput.isNotBlank() && !isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("composer_save_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (entryKind == ComposerEntryKind.REMINDER) {
+                            reminderCategoryAccent(effectiveReminderCategory)
+                        } else {
+                            NeuroFlowThemeV2Colors.ElectricIndigo
                         }
-                        Text(
-                            text = saveLabel,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
+                    )
+                ) {
+                    val icon = when {
+                        entryKind == ComposerEntryKind.REMINDER -> Icons.Default.NotificationsActive
+                        mode is SheetMode.Edit -> Icons.Default.Check
+                        else -> Icons.Default.Add
                     }
+                    Icon(icon, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    val saveLabel = when {
+                        entryKind == ComposerEntryKind.REMINDER -> {
+                            if (isEditingReminder) "Save Reminder" else "Add ${effectiveReminderCategory.displayName} Reminder"
+                        }
+                        mode is SheetMode.Edit -> "Save Changes"
+                        effectiveScheduledDate != null && effectiveScheduledTime != null -> {
+                            val off = if (effectiveScheduledTime >= ONE_DAY_MILLIS) localTimeOfDayOffset(effectiveScheduledTime) else effectiveScheduledTime
+                            val h = (off / 3_600_000L).toInt().coerceIn(0, 23)
+                            val m = ((off % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59)
+                            val dayStr = if (startOfLocalDay(effectiveScheduledDate) == todayStart) "Today"
+                            else SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(effectiveScheduledDate))
+                            "Add to $dayStr · ${String.format(Locale.US, "%02d:%02d", h, m)}"
+                        }
+                        effectiveScheduledDate != null -> "Add to Day"
+                        else -> "Save to Inbox"
+                    }
+                    Text(
+                        text = saveLabel,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
-        // DatePickerDialog
+        // DatePickerDialog (shared cleanly across Task scheduled/deadline & Reminder date)
         if (showDatePicker) {
-            val initialDateMillis = if (datePickerTarget == "deadline") {
-                effectiveDeadlineDate?.let { localStartOfDayToUtcDateMillis(it) }
-            } else {
-                effectiveScheduledDate?.let { localStartOfDayToUtcDateMillis(it) }
+            val initialDateMillis = when (datePickerTarget) {
+                "deadline" -> effectiveDeadlineDate?.let { localStartOfDayToUtcDateMillis(it) }
+                "reminder" -> localStartOfDayToUtcDateMillis(effectiveReminderDate)
+                else -> effectiveScheduledDate?.let { localStartOfDayToUtcDateMillis(it) }
             }
             key(datePickerTarget, initialDateMillis) {
                 val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialDateMillis)
@@ -1847,12 +1025,18 @@ fun SmartTaskComposerSheetV2(
                             val selected = datePickerState.selectedDateMillis
                             if (selected != null) {
                                 val localDate = utcDateMillisToLocalStartOfDay(selected)
-                                if (datePickerTarget == "deadline") {
-                                    userDeadlineDateOverride = localDate
-                                    deadlineDateCleared = false
-                                } else {
-                                    userScheduledDateOverride = localDate
-                                    scheduledDateCleared = false
+                                when (datePickerTarget) {
+                                    "deadline" -> {
+                                        userDeadlineDateOverride = localDate
+                                        deadlineDateCleared = false
+                                    }
+                                    "reminder" -> {
+                                        reminderDateOverride = localDate
+                                    }
+                                    else -> {
+                                        userScheduledDateOverride = localDate
+                                        scheduledDateCleared = false
+                                    }
                                 }
                             }
                             showDatePicker = false
@@ -1860,22 +1044,24 @@ fun SmartTaskComposerSheetV2(
                     },
                     dismissButton = {
                         Row {
-                            TextButton(onClick = {
-                                if (datePickerTarget == "deadline") {
-                                    userDeadlineDateOverride = null
-                                    deadlineDateCleared = true
-                                    userDeadlineTimeOverride = null
-                                    deadlineTimeCleared = true
-                                } else {
-                                    userScheduledDateOverride = null
-                                    scheduledDateCleared = true
-                                    if (recurrence == Recurrence.NONE) {
-                                        userScheduledTimeOverride = null
-                                        scheduledTimeCleared = true
+                            if (datePickerTarget != "reminder") {
+                                TextButton(onClick = {
+                                    if (datePickerTarget == "deadline") {
+                                        userDeadlineDateOverride = null
+                                        deadlineDateCleared = true
+                                        userDeadlineTimeOverride = null
+                                        deadlineTimeCleared = true
+                                    } else {
+                                        userScheduledDateOverride = null
+                                        scheduledDateCleared = true
+                                        if (effectiveRecurrence == Recurrence.NONE) {
+                                            userScheduledTimeOverride = null
+                                            scheduledTimeCleared = true
+                                        }
                                     }
-                                }
-                                showDatePicker = false
-                            }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                                    showDatePicker = false
+                                }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                            }
                             TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
                         }
                     }
@@ -1885,12 +1071,16 @@ fun SmartTaskComposerSheetV2(
             }
         }
 
-        // TimePickerDialog
+        // TimePickerDialog (shared cleanly across Task scheduled/deadline & Reminder time)
         if (showTimePicker) {
-            val targetTime = if (timePickerTarget == "deadline") effectiveDeadlineTime else effectiveScheduledTime
+            val targetTime = when (timePickerTarget) {
+                "deadline" -> effectiveDeadlineTime
+                "reminder" -> effectiveReminderTime
+                else -> effectiveScheduledTime
+            }
             val offset = targetTime?.let { if (it >= ONE_DAY_MILLIS) localTimeOfDayOffset(it) else it }
             key(timePickerTarget, offset) {
-                val initialHour = offset?.let { (it / 3_600_000L).toInt().coerceIn(0, 23) } ?: 12
+                val initialHour = offset?.let { (it / 3_600_000L).toInt().coerceIn(0, 23) } ?: 9
                 val initialMinute = offset?.let { ((it % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59) } ?: 0
                 val timePickerState = rememberTimePickerState(initialHour = initialHour, initialMinute = initialMinute)
                 AlertDialog(
@@ -1900,19 +1090,26 @@ fun SmartTaskComposerSheetV2(
                     confirmButton = {
                         TextButton(onClick = {
                             val millis = timePickerState.hour * 3_600_000L + timePickerState.minute * 60_000L
-                            if (timePickerTarget == "deadline") {
-                                userDeadlineTimeOverride = millis
-                                deadlineTimeCleared = false
-                                deadlineDateCleared = false
-                                if (effectiveDeadlineDate == null) {
-                                    userDeadlineDateOverride = effectiveScheduledDate ?: initialDate ?: startOfLocalDay(System.currentTimeMillis())
+                            when (timePickerTarget) {
+                                "deadline" -> {
+                                    userDeadlineTimeOverride = millis
+                                    deadlineTimeCleared = false
+                                    deadlineDateCleared = false
+                                    if (effectiveDeadlineDate == null) {
+                                        userDeadlineDateOverride = effectiveScheduledDate ?: initialDate ?: startOfLocalDay(System.currentTimeMillis())
+                                    }
                                 }
-                            } else {
-                                userScheduledTimeOverride = millis
-                                scheduledTimeCleared = false
-                                scheduledDateCleared = false
-                                if (effectiveScheduledDate == null) {
-                                    userScheduledDateOverride = effectiveDeadlineDate ?: initialDate ?: startOfLocalDay(System.currentTimeMillis())
+                                "reminder" -> {
+                                    reminderTimeOverride = millis
+                                    reminderTimeCleared = false
+                                }
+                                else -> {
+                                    userScheduledTimeOverride = millis
+                                    scheduledTimeCleared = false
+                                    scheduledDateCleared = false
+                                    if (effectiveScheduledDate == null) {
+                                        userScheduledDateOverride = effectiveDeadlineDate ?: initialDate ?: startOfLocalDay(System.currentTimeMillis())
+                                    }
                                 }
                             }
                             showTimePicker = false
@@ -1921,12 +1118,19 @@ fun SmartTaskComposerSheetV2(
                     dismissButton = {
                         Row {
                             TextButton(onClick = {
-                                if (timePickerTarget == "deadline") {
-                                    userDeadlineTimeOverride = null
-                                    deadlineTimeCleared = true
-                                } else {
-                                    userScheduledTimeOverride = null
-                                    scheduledTimeCleared = true
+                                when (timePickerTarget) {
+                                    "deadline" -> {
+                                        userDeadlineTimeOverride = null
+                                        deadlineTimeCleared = true
+                                    }
+                                    "reminder" -> {
+                                        reminderTimeOverride = null
+                                        reminderTimeCleared = true
+                                    }
+                                    else -> {
+                                        userScheduledTimeOverride = null
+                                        scheduledTimeCleared = true
+                                    }
                                 }
                                 showTimePicker = false
                             }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
@@ -1943,8 +1147,8 @@ fun SmartTaskComposerSheetV2(
 fun MetadataPill(
     icon: String,
     label: String,
-    tint: androidx.compose.ui.graphics.Color,
-    containerColor: androidx.compose.ui.graphics.Color,
+    tint: Color,
+    containerColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
