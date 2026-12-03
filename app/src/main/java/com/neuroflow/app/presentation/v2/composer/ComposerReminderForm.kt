@@ -4,7 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddAlarm
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Event
@@ -22,12 +25,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
+import com.neuroflow.app.data.local.entity.ReminderAlertSpec
 import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.formatCountdown
+import com.neuroflow.app.data.local.entity.formatDisplayLabel
 import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.domain.inference.InferredReminderMetadata
@@ -63,14 +69,17 @@ fun ComposerReminderForm(
     effectiveCategory: ReminderCategory,
     effectiveDateMillis: Long,
     effectiveTimeMillis: Long?,
-    selectedAlertOffsets: Set<Long>,
+    selectedAlerts: Set<ReminderAlertSpec>,
     notes: String,
     onSelectCategory: (ReminderCategory) -> Unit,
     onSelectQuickDate: (Long) -> Unit,
     onOpenDatePicker: () -> Unit,
     onOpenTimePicker: () -> Unit,
     onClearTime: () -> Unit,
-    onToggleAlertOffset: (Long) -> Unit,
+    onToggleAlert: (ReminderAlertSpec) -> Unit,
+    onAddAlert: (ReminderAlertSpec) -> Unit,
+    onRemoveAlert: (ReminderAlertSpec) -> Unit,
+    onOpenAddExactAlertPicker: () -> Unit,
     onNotesChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -313,39 +322,263 @@ fun ComposerReminderForm(
             }
         }
 
-        // Scheduled Alert Offsets
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
-                Text(
-                    text = "Alert Notifications",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = NeuroFlowThemeV2Colors.TextPrimary
+        // Scheduled Alert Notifications (Presets + Unlimited Manual Custom Alerts)
+        val presetOffsets = remember {
+            listOf(
+                10080L to "1 week before",
+                1440L to "1 day before",
+                60L to "1 hour before",
+                0L to "At time"
+            )
+        }
+        val presetSpecs = remember(presetOffsets) {
+            presetOffsets.map { ReminderAlertSpec.BeforeMinutes(it.first) }.toSet()
+        }
+        val customAlerts = remember(selectedAlerts, presetSpecs) {
+            selectedAlerts
+                .filterNot { it in presetSpecs }
+                .sortedWith(
+                    compareBy<ReminderAlertSpec>(
+                        { if (it is ReminderAlertSpec.ExactTime) 1 else 0 },
+                        {
+                            when (it) {
+                                is ReminderAlertSpec.BeforeMinutes -> -it.minutes
+                                is ReminderAlertSpec.ExactTime -> it.epochMillis
+                            }
+                        }
+                    )
                 )
+        }
+        var showCustomBeforeBuilder by remember { mutableStateOf(false) }
+        var customValueText by remember { mutableStateOf("2") }
+        var customUnitIndex by remember { mutableIntStateOf(2) } // 0=Min, 1=Hours, 2=Days, 3=Weeks
+        val customUnits = remember {
+            listOf(
+                "Min" to 1L,
+                "Hours" to 60L,
+                "Days" to 1440L,
+                "Weeks" to 10080L
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "Alert Notifications",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = "${selectedAlerts.size} ${if (selectedAlerts.size == 1) "alert" else "alerts"}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(
-                    10080L to "1 week before",
-                    1440L to "1 day before",
-                    60L to "1 hour before",
-                    0L to "At time"
-                ).forEach { (offsetMin, label) ->
-                    val isSelected = offsetMin in selectedAlertOffsets
+                presetOffsets.forEach { (offsetMin, label) ->
+                    val spec = ReminderAlertSpec.BeforeMinutes(offsetMin)
+                    val isSelected = spec in selectedAlerts
                     FilterChip(
                         selected = isSelected,
-                        onClick = { onToggleAlertOffset(offsetMin) },
+                        onClick = { onToggleAlert(spec) },
                         label = { Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold) },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("reminder_alert_$offsetMin")
                     )
+                }
+            }
+
+            // Manually added custom alerts (unlimited, each removable with 1 tap)
+            if (customAlerts.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("reminder_custom_alerts_list")
+                ) {
+                    customAlerts.forEach { spec ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveAlert(spec) },
+                            label = {
+                                Text(
+                                    text = spec.formatDisplayLabel(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove alert",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+            }
+
+            // Add-more manual alert buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showCustomBeforeBuilder = !showCustomBeforeBuilder },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (showCustomBeforeBuilder) accent else NeuroFlowThemeV2Colors.SlateBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("reminder_add_custom_before_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Custom Before",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenAddExactAlertPicker,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("reminder_add_exact_time_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddAlarm,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Exact Date & Time",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Inline custom relative lead-time builder
+            if (showCustomBeforeBuilder) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                    border = BorderStroke(0.85.dp, accent.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reminder_custom_before_builder")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customValueText,
+                                onValueChange = { input ->
+                                    customValueText = input.filter { it.isDigit() }.take(3)
+                                },
+                                label = { Text("Amount") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .testTag("reminder_custom_amount_input")
+                            )
+                            Button(
+                                onClick = {
+                                    val count = customValueText.toLongOrNull()?.coerceIn(1L, 365L) ?: return@Button
+                                    val multiplier = customUnits[customUnitIndex].second
+                                    onAddAlert(ReminderAlertSpec.BeforeMinutes(count * multiplier))
+                                    showCustomBeforeBuilder = false
+                                },
+                                enabled = (customValueText.toLongOrNull() ?: 0L) > 0L,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reminder_confirm_custom_before_btn")
+                            ) {
+                                Text(
+                                    text = "Add ${customValueText.ifBlank { "—" }} ${customUnits[customUnitIndex].first.lowercase()} before",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            customUnits.forEachIndexed { idx, (unitLabel, _) ->
+                                FilterChip(
+                                    selected = customUnitIndex == idx,
+                                    onClick = { customUnitIndex = idx },
+                                    label = {
+                                        Text(
+                                            text = unitLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

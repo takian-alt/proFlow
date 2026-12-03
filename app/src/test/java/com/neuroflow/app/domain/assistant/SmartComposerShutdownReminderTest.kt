@@ -1,10 +1,14 @@
 package com.neuroflow.app.domain.assistant
 
 import com.neuroflow.app.data.local.entity.EventReminderEntity
+import com.neuroflow.app.data.local.entity.ReminderAlertSpec
 import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.formatCountdown
+import com.neuroflow.app.data.local.entity.formatDisplayLabel
 import com.neuroflow.app.data.local.entity.parsedAlertOffsets
+import com.neuroflow.app.data.local.entity.parsedAlertSpecs
+import com.neuroflow.app.data.local.entity.serializeAlertSpecs
 import com.neuroflow.app.domain.inference.TaskInferenceEngine
 import com.neuroflow.app.domain.model.Recurrence
 import org.junit.Assert.assertEquals
@@ -186,5 +190,33 @@ class SmartComposerShutdownReminderTest {
         val twoHourCountdown = in2Hours.formatCountdown(nowMillis = nowMillis, zoneId = zone)
         assertEquals("In 2h", twoHourCountdown.badgeText)
         assertTrue(twoHourCountdown.isUrgent)
+    }
+
+    @Test
+    fun `event reminder supports unlimited manual custom lead times and exact timestamps`() {
+        val examDay = LocalDate.of(2026, 5, 14)
+        val exactAlert1 = LocalDate.of(2026, 5, 11).atTime(LocalTime.of(20, 0)).atZone(zone).toInstant().toEpochMilli()
+        val exactAlert2 = LocalDate.of(2026, 5, 13).atTime(LocalTime.of(19, 30)).atZone(zone).toInstant().toEpochMilli()
+
+        val specs = listOf(
+            ReminderAlertSpec.BeforeMinutes(4320L), // 3 days before
+            ReminderAlertSpec.BeforeMinutes(180L),  // 3 hours before
+            ReminderAlertSpec.BeforeMinutes(15L),   // 15 min before
+            ReminderAlertSpec.ExactTime(exactAlert1),
+            ReminderAlertSpec.ExactTime(exactAlert2)
+        )
+        val serialized = serializeAlertSpecs(specs)
+        val reminder = EventReminderEntity(
+            title = "Final Exam",
+            category = ReminderCategory.EXAM,
+            eventDateMillis = examDay.atStartOfDay(zone).toInstant().toEpochMilli(),
+            eventTimeMillis = 9 * 3600_000L,
+            alertOffsetsMinutes = serialized
+        )
+
+        val parsed = reminder.parsedAlertSpecs()
+        assertEquals(5, parsed.size)
+        assertEquals("3 days before", ReminderAlertSpec.BeforeMinutes(4320L).formatDisplayLabel(zone))
+        assertEquals("May 11 · 8:00 PM", ReminderAlertSpec.ExactTime(exactAlert1).formatDisplayLabel(zone))
     }
 }

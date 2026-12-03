@@ -45,12 +45,100 @@ data class ReminderCountdownDisplay(
     val isPast: Boolean
 )
 
-fun EventReminderEntity.parsedAlertOffsets(): List<Long> =
+sealed class ReminderAlertSpec {
+    data class BeforeMinutes(val minutes: Long) : ReminderAlertSpec()
+    data class ExactTime(val epochMillis: Long) : ReminderAlertSpec()
+}
+
+fun ReminderAlertSpec.storageKey(): String = when (this) {
+    is ReminderAlertSpec.BeforeMinutes -> "before_$minutes"
+    is ReminderAlertSpec.ExactTime -> "exact_$epochMillis"
+}
+
+fun ReminderAlertSpec.resolveTriggerMillis(eventEpochMillis: Long): Long = when (this) {
+    is ReminderAlertSpec.BeforeMinutes -> eventEpochMillis - minutes * 60_000L
+    is ReminderAlertSpec.ExactTime -> epochMillis
+}
+
+fun ReminderAlertSpec.formatDisplayLabel(zoneId: ZoneId = ZoneId.systemDefault()): String = when (this) {
+    is ReminderAlertSpec.BeforeMinutes -> when {
+        minutes <= 0L -> "At event time"
+        minutes % 10080L == 0L -> {
+            val weeks = minutes / 10080L
+            if (weeks == 1L) "1 week before" else "$weeks weeks before"
+        }
+        minutes % 1440L == 0L -> {
+            val days = minutes / 1440L
+            if (days == 1L) "1 day before" else "$days days before"
+        }
+        minutes % 60L == 0L -> {
+            val hours = minutes / 60L
+            if (hours == 1L) "1 hour before" else "$hours hours before"
+        }
+        minutes > 60L -> "${minutes / 60L}h ${minutes % 60L}m before"
+        else -> "$minutes min before"
+    }
+    is ReminderAlertSpec.ExactTime -> {
+        val zdt = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
+        zdt.format(DateTimeFormatter.ofPattern("MMM d · h:mm a"))
+    }
+}
+
+fun serializeAlertSpecs(specs: Collection<ReminderAlertSpec>): String =
+    specs
+        .distinct()
+        .sortedWith(
+            compareBy<ReminderAlertSpec>(
+                { if (it is ReminderAlertSpec.ExactTime) 1 else 0 },
+                {
+                    when (it) {
+                        is ReminderAlertSpec.BeforeMinutes -> -it.minutes
+                        is ReminderAlertSpec.ExactTime -> it.epochMillis
+                    }
+                }
+            )
+        )
+        .joinToString(",") { spec ->
+            when (spec) {
+                is ReminderAlertSpec.BeforeMinutes -> spec.minutes.toString()
+                is ReminderAlertSpec.ExactTime -> "at:${spec.epochMillis}"
+            }
+        }
+
+fun EventReminderEntity.parsedAlertSpecs(): List<ReminderAlertSpec> =
     alertOffsetsMinutes
         .split(",")
-        .mapNotNull { it.trim().toLongOrNull() }
-        .filter { it >= 0L }
+        .mapNotNull { raw ->
+            val token = raw.trim()
+            when {
+                token.isEmpty() -> null
+                token.startsWith("at:") ->
+                    token.removePrefix("at:").toLongOrNull()?.takeIf { it > 0L }?.let {
+                        ReminderAlertSpec.ExactTime(it)
+                    }
+                else ->
+                    token.toLongOrNull()?.takeIf { it >= 0L }?.let {
+                        ReminderAlertSpec.BeforeMinutes(it)
+                    }
+            }
+        }
         .distinct()
+        .sortedWith(
+            compareBy<ReminderAlertSpec>(
+                { if (it is ReminderAlertSpec.ExactTime) 1 else 0 },
+                {
+                    when (it) {
+                        is ReminderAlertSpec.BeforeMinutes -> -it.minutes
+                        is ReminderAlertSpec.ExactTime -> it.epochMillis
+                    }
+                }
+            )
+        )
+
+fun EventReminderEntity.parsedAlertOffsets(): List<Long> =
+    parsedAlertSpecs()
+        .filterIsInstance<ReminderAlertSpec.BeforeMinutes>()
+        .map { it.minutes }
         .sortedDescending()
 
 fun EventReminderEntity.resolveEventEpochMillis(
