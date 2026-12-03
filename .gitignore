@@ -37,7 +37,7 @@ secrets.properties
 private.properties
 *.key
 *.pem
-# app/google-services.json # Uncomment if your repository is public and you manage Firebase configs via CI secrets
+app/google-services.json
 
 # ==============================================================================
 # IDEs & Editors
