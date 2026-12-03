@@ -6,7 +6,6 @@ import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.repository.GoalRepository
-import com.neuroflow.app.data.repository.MindmapRepository
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
@@ -28,7 +27,6 @@ import com.neuroflow.app.domain.service.TaskCategory
 import com.neuroflow.app.domain.service.TaskScoreBreakdown
 import com.neuroflow.app.domain.service.TaskSchedulerService
 import com.neuroflow.app.domain.service.TimeSlotWindow
-import com.neuroflow.app.presentation.v2.mindmap.MindmapViewModel
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
@@ -387,74 +385,5 @@ class AutoBalanceAndMindmapNavigationTest : StringSpec({
         val startMins = (placed.window.startMillis - dayStart) / 60_000L
         val endMins = (placed.window.endMillis - dayStart) / 60_000L
         startMins shouldBe 540L // Flush-left at 9:00 AM (540 mins)
-    }
-
-    "MindmapViewModel computes default collapsed state collapsing other stages and months except Stage 1 and Month 1" {
-        val goal1 = GoalEntity(id = "goal_stage_1", title = "Stage 1: Memory, Linux & Core Backend")
-        val goal2 = GoalEntity(id = "goal_stage_2", title = "Stage 2: Async Runtimes & Distributed Systems")
-        val goal3 = GoalEntity(id = "goal_stage_3", title = "Stage 3: Advanced Storage & Consensus")
-        val goal4 = GoalEntity(id = "goal_stage_4", title = "Stage 4: Production Kernel & SRE")
-
-        val month1 = TaskEntity(id = "task_s1_m1", title = "Month 1: Raw C & OS Memory Mechanics", goalId = goal1.id)
-        val month1Item1 = TaskEntity(id = "task_s1_m1_item1", title = "LEARN: Virtual Memory", parentTaskId = month1.id, goalId = goal1.id)
-        val month1Item2 = TaskEntity(id = "task_s1_m1_item2", title = "BUILD: Malloc", parentTaskId = month1.id, goalId = goal1.id)
-
-        val month2 = TaskEntity(id = "task_s1_m2", title = "Month 2: POSIX & Concurrency", goalId = goal1.id)
-        val month2Item1 = TaskEntity(id = "task_s1_m2_item1", title = "LEARN: Threads", parentTaskId = month2.id, goalId = goal1.id)
-
-        val month3 = TaskEntity(id = "task_s1_m3", title = "Month 3: Network Mechanics", goalId = goal1.id)
-        val month3Item1 = TaskEntity(id = "task_s1_m3_item1", title = "LEARN: TCP", parentTaskId = month3.id, goalId = goal1.id)
-
-        val repository = mockk<MindmapRepository>(relaxed = true)
-        val viewModel = MindmapViewModel(repository)
-
-        val goals = listOf(goal1, goal2, goal3, goal4)
-        val tasks = listOf(month1, month1Item1, month1Item2, month2, month2Item1, month3, month3Item1)
-
-        val defaultCollapsed = viewModel.computeDefaultCollapsedNodeIds(goals, tasks)
-
-        // Stage 1 must NOT be collapsed
-        defaultCollapsed shouldNotContain "goal_stage_1"
-        // Month 1 must NOT be collapsed
-        defaultCollapsed shouldNotContain "task_s1_m1"
-
-        // Stages 2, 3, 4 MUST be collapsed
-        defaultCollapsed shouldContain "goal_stage_2"
-        defaultCollapsed shouldContain "goal_stage_3"
-        defaultCollapsed shouldContain "goal_stage_4"
-
-        // Month 2 and Month 3 subtrees MUST be collapsed
-        defaultCollapsed shouldContain "task_s1_m2"
-        defaultCollapsed shouldContain "task_s1_m3"
-    }
-
-    "MindmapViewModel identifies Month 1 Item 1 as activeStartingNodeId and advances when completed" {
-        val month1 = TaskEntity(id = "task_s1_m1", title = "Month 1: Raw C & OS Memory Mechanics")
-        val item1 = TaskEntity(
-            id = "task_s1_m1_item1",
-            title = "LEARN: Virtual Memory, Stack vs. Heap",
-            parentTaskId = month1.id,
-            dependsOnTaskIds = "",
-            status = TaskStatus.ACTIVE
-        )
-        val item2 = TaskEntity(
-            id = "task_s1_m1_item2",
-            title = "BUILD: Custom malloc in C",
-            parentTaskId = month1.id,
-            dependsOnTaskIds = "task_s1_m1_item1",
-            status = TaskStatus.ACTIVE
-        )
-
-        val repository = mockk<MindmapRepository>(relaxed = true)
-        val viewModel = MindmapViewModel(repository)
-
-        // Initially item 1 is uncompleted and has no prereqs
-        val activeBeacon1 = viewModel.findActiveStartingNodeId(listOf(month1, item1, item2))
-        activeBeacon1 shouldBe "task_s1_m1_item1"
-
-        // Once item 1 is completed, item 2 becomes actionable and prerequisites are met
-        val item1Completed = item1.copy(status = TaskStatus.COMPLETED)
-        val activeBeacon2 = viewModel.findActiveStartingNodeId(listOf(month1, item1Completed, item2))
-        activeBeacon2 shouldBe "task_s1_m1_item2"
     }
 })

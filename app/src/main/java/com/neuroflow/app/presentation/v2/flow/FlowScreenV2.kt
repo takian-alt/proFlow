@@ -57,7 +57,6 @@ private val PART_PREFIX_REGEX = Regex("""([#_]part)\d+""")
 fun FlowScreenV2(
     onNavigateToSettings: () -> Unit,
     onStartFocus: (String) -> Unit,
-    onNavigateToMindmap: () -> Unit = {},
     onNavigateToMEQ: () -> Unit = {},
     onNavigateToSleepLogs: () -> Unit = {},
     onNavigateToNotes: () -> Unit = {},

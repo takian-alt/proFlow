@@ -1,4 +1,4 @@
-package com.neuroflow.app.presentation.v2.mindmap
+package com.neuroflow.app.presentation.v2.goals
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
@@ -64,7 +63,7 @@ private data class OutlineRowItem(
 @Composable
 fun GoalsHubScreenV2(
     onStartFocus: (String) -> Unit,
-    viewModel: MindmapViewModel = hiltViewModel()
+    viewModel: GoalsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
     val composerPrefs by viewModel.userPreferences.collectAsState()
@@ -115,8 +114,6 @@ fun GoalsHubScreenV2(
                     state = state,
                     onBackToOverview = { viewModel.clearSelectedGoal() },
                     onEditGoal = { editingGoalEntity = activeSummary.goal },
-                    onSelectWorkspaceMode = { viewModel.setWorkspaceMode(it) },
-                    onToggleShowAllGoalsInMap = { viewModel.toggleShowAllGoalsInMap() },
                     onQuickAddStep = { title, parentId, priority ->
                         viewModel.quickAddOutlineStep(activeSummary.goal.id, title, parentId, priority)
                     },
@@ -129,8 +126,7 @@ fun GoalsHubScreenV2(
                     onPushToToday = { viewModel.pushTaskToToday(it) },
                     onAutoScheduleGoal = { viewModel.autoScheduleGoalNextSteps(activeSummary.goal.id) },
                     onRequestSmartBreakdown = { viewModel.requestSmartBreakdown(activeSummary.goal.id) },
-                    onStartFocus = onStartFocus,
-                    viewModel = viewModel
+                    onStartFocus = onStartFocus
                 )
             }
         }
@@ -243,7 +239,7 @@ private fun GoalsOverviewContent(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Goals & Mind Maps",
+                    text = "Goals",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                     color = NeuroFlowThemeV2Colors.TextPrimary
@@ -654,11 +650,9 @@ private fun GoalOverviewCard(
 @Composable
 private fun SingleGoalWorkspaceContent(
     summary: GoalSummaryUi,
-    state: MindmapUiState,
+    state: GoalsUiState,
     onBackToOverview: () -> Unit,
     onEditGoal: () -> Unit,
-    onSelectWorkspaceMode: (GoalWorkspaceMode) -> Unit,
-    onToggleShowAllGoalsInMap: () -> Unit,
     onQuickAddStep: (String, String?, Priority) -> Unit,
     onToggleTaskCompletion: (String) -> Unit,
     onCycleTaskPriority: (String) -> Unit,
@@ -669,8 +663,7 @@ private fun SingleGoalWorkspaceContent(
     onPushToToday: (String) -> Unit,
     onAutoScheduleGoal: () -> Unit,
     onRequestSmartBreakdown: () -> Unit,
-    onStartFocus: (String) -> Unit,
-    viewModel: MindmapViewModel
+    onStartFocus: (String) -> Unit
 ) {
     val goalTags = remember(summary.goal.tags) { parseTagsList(summary.goal.tags) }
 
@@ -736,35 +729,21 @@ private fun SingleGoalWorkspaceContent(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (state.workspaceMode == GoalWorkspaceMode.MINDMAP) {
-                        FilterChip(
-                            selected = state.showAllGoalsInMap,
-                            onClick = onToggleShowAllGoalsInMap,
-                            label = {
-                                Text(
-                                    if (state.showAllGoalsInMap) "All Goals" else "This Goal",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    } else {
-                        FilledTonalButton(
-                            onClick = onRequestSmartBreakdown,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.2f),
-                                contentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("goal_smart_breakdown_button")
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Break Down", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        }
+                    FilledTonalButton(
+                        onClick = onRequestSmartBreakdown,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.2f),
+                            contentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("goal_smart_breakdown_button")
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Break Down", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -799,61 +778,10 @@ private fun SingleGoalWorkspaceContent(
                         }
                     }
                 }
-
-                // Segmented Switcher: Outline | Mind Map
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("goal_workspace_mode_switcher")
-                ) {
-                    SegmentedButton(
-                        selected = state.workspaceMode == GoalWorkspaceMode.OUTLINE,
-                        onClick = { onSelectWorkspaceMode(GoalWorkspaceMode.OUTLINE) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.FormatListBulleted,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("goal_mode_outline")
-                    ) {
-                        Text("Outline", fontWeight = FontWeight.Bold)
-                    }
-                    SegmentedButton(
-                        selected = state.workspaceMode == GoalWorkspaceMode.MINDMAP,
-                        onClick = { onSelectWorkspaceMode(GoalWorkspaceMode.MINDMAP) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.AccountTree,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("goal_mode_mindmap")
-                    ) {
-                        Text("Mind Map", fontWeight = FontWeight.Bold)
-                    }
-                }
             }
         }
 
-        if (state.workspaceMode == GoalWorkspaceMode.MINDMAP) {
-            Box(modifier = Modifier.weight(1f)) {
-                MindmapCanvasScreen(
-                    viewModel = viewModel,
-                    onNavigateBack = { onSelectWorkspaceMode(GoalWorkspaceMode.OUTLINE) },
-                    onTaskClick = onStartFocus
-                )
-            }
-        } else {
-            GoalOutlineModeContent(
+        GoalOutlineModeContent(
                 goal = summary.goal,
                 allGoalTasks = state.allRawTasks.filter { it.goalId == summary.goal.id },
                 onQuickAddStep = onQuickAddStep,
@@ -869,7 +797,6 @@ private fun SingleGoalWorkspaceContent(
                 onStartFocus = onStartFocus,
                 modifier = Modifier.weight(1f)
             )
-        }
     }
 }
 
@@ -1532,7 +1459,7 @@ private fun SmartBreakdownPreviewSheet(
                 )
             }
             Text(
-                text = "Choose which milestones and action steps to add to your Outline & Mind Map:",
+                text = "Choose which milestones and action steps to add to your Outline:",
                 style = MaterialTheme.typography.bodySmall,
                 color = NeuroFlowPaletteV2.TextSecondary
             )

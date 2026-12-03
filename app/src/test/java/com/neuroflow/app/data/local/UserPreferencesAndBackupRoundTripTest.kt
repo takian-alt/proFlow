@@ -127,7 +127,6 @@ class UserPreferencesAndBackupRoundTripTest {
             taskMicroStepDao = db.taskMicroStepDao(),
             quickNoteDao = db.quickNoteDao(),
             focusSessionDao = db.focusSessionDao(),
-            mindmapDao = db.mindmapDao(),
             database = db
         )
 

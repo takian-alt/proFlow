@@ -18,7 +18,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bedtime
@@ -84,9 +83,7 @@ import com.neuroflow.app.presentation.v2.flow.FlowViewModelV2
 import com.neuroflow.app.presentation.v2.focus.FocusScreenV2
 import com.neuroflow.app.presentation.v2.focus.service.FocusService
 import com.neuroflow.app.presentation.v2.insights.InsightsScreenV2
-import com.neuroflow.app.presentation.v2.mindmap.GoalsHubScreenV2
-import com.neuroflow.app.presentation.v2.mindmap.MindmapCanvasScreen
-import com.neuroflow.app.presentation.v2.mindmap.MindmapViewModel
+import com.neuroflow.app.presentation.v2.goals.GoalsHubScreenV2
 import com.neuroflow.app.presentation.v2.plan.PlanScreenV2
 import com.neuroflow.app.presentation.v2.plan.PlanViewModelV2
 import com.neuroflow.app.presentation.v2.theme.MiniFocusSessionBar
@@ -337,15 +334,6 @@ fun NeuroFlowAppV2(
                                 initialOpenComposer = initialOpenComposer,
                                 onInitialComposerConsumed = onInitialComposerConsumed,
                                 onNavigateToSettings = { navController.navigate("settings") { launchSingleTop = true } },
-                                onNavigateToMindmap = {
-                                    navController.navigate(NavHubsV2.Goals.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
                                 onStartFocus = { taskId ->
                                     if (taskId.isNotBlank()) {
                                         navController.navigate("focus_v2/${android.net.Uri.encode(taskId)}") {
@@ -382,15 +370,6 @@ fun NeuroFlowAppV2(
                                 },
                                 onNavigateToWeeklySchedule = { navController.navigate("weekly_schedule") { launchSingleTop = true } },
                                 onNavigateToNotes = { navController.navigate("notes") { launchSingleTop = true } },
-                                onNavigateToMindmap = {
-                                    navController.navigate(NavHubsV2.Goals.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
                                 onOpenToolsSheet = { showToolsSheet = true },
                                 burnoutRiskState = assistantState.burnoutRiskState,
                                 viewModel = planViewModel
@@ -636,21 +615,6 @@ fun NeuroFlowAppV2(
                         }
                     )
                 }
-
-                composable("mindmap_canvas") {
-                    val mindmapViewModel: MindmapViewModel = hiltViewModel()
-                    MindmapCanvasScreen(
-                        viewModel = mindmapViewModel,
-                        onNavigateBack = { navController.popBackStack() },
-                        onTaskClick = { taskId ->
-                            if (taskId.isNotBlank()) {
-                                navController.navigate("focus_v2/${android.net.Uri.encode(taskId)}") {
-                                    launchSingleTop = true
-                                }
-                            }
-                        }
-                    )
-                }
             }
 
                     // Global Proactive Check-In & Energy Wellness Nudge Overlay (Hub screens only)
@@ -751,7 +715,6 @@ fun ToolsSheet(
 ) {
     val tools = remember {
         listOf(
-            ToolHubEntry("mindmap_canvas", "Mind Map", Icons.Default.AccountTree, Color(0xFF818CF8)),
             ToolHubEntry("notes", "Notes", Icons.AutoMirrored.Filled.Notes, Color(0xFF38BDF8)),
             ToolHubEntry("weekly_schedule", "Weekly Plan", Icons.Default.DateRange, Color(0xFF10B981)),
             ToolHubEntry("sleep_logs", "Sleep Logs", Icons.Default.Bedtime, Color(0xFFA78BFA)),

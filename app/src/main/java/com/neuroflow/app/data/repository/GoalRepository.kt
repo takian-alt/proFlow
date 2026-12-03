@@ -2,7 +2,6 @@ package com.neuroflow.app.data.repository
 
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.GoalDao
-import com.neuroflow.app.data.local.dao.MindmapDao
 import com.neuroflow.app.data.local.dao.TaskDao
 import com.neuroflow.app.data.local.entity.GoalEntity
 import kotlinx.coroutines.flow.Flow
@@ -14,10 +13,9 @@ import javax.inject.Singleton
 class GoalRepository @Inject constructor(
     private val goalDao: GoalDao,
     private val taskDao: TaskDao? = null,
-    private val mindmapDao: MindmapDao? = null,
     private val preferencesDataStore: UserPreferencesDataStore? = null
 ) {
-    constructor(goalDao: GoalDao) : this(goalDao, null, null, null)
+    constructor(goalDao: GoalDao) : this(goalDao, null, null)
 
     fun observeActiveGoals(): Flow<List<GoalEntity>> = goalDao.observeActiveGoals()
     fun observeAll(): Flow<List<GoalEntity>> = goalDao.observeAll()
@@ -28,8 +26,6 @@ class GoalRepository @Inject constructor(
     suspend fun update(goal: GoalEntity) = goalDao.update(goal)
     suspend fun delete(goal: GoalEntity) {
         taskDao?.clearGoalId(goal.id)
-        mindmapDao?.deletePositionByEntityId(goal.id)
-        mindmapDao?.deleteEdgesForEntity(goal.id)
         goalDao.delete(goal)
     }
     suspend fun deleteAll() = goalDao.deleteAll()

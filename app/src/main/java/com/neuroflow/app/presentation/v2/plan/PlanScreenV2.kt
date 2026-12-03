@@ -102,7 +102,6 @@ fun PlanScreenV2(
     onNavigateToFocus: (String) -> Unit,
     onNavigateToWeeklySchedule: () -> Unit = {},
     onNavigateToNotes: () -> Unit = {},
-    onNavigateToMindmap: () -> Unit = {},
     onOpenToolsSheet: () -> Unit = {},
     burnoutRiskState: com.neuroflow.app.domain.assistant.BurnoutRiskState? = null,
     viewModel: PlanViewModelV2 = hiltViewModel()

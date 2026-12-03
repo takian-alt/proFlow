@@ -8,7 +8,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
-import com.neuroflow.app.data.local.dao.MindmapDao
 import com.neuroflow.app.data.local.dao.NoteDao
 import com.neuroflow.app.data.local.dao.ProtectedSlotDao
 import com.neuroflow.app.data.local.dao.QuickNoteDao
@@ -21,8 +20,6 @@ import com.neuroflow.app.data.local.dao.WoopDao
 import com.neuroflow.app.data.local.entity.EnergyPredictionEntity
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.data.local.entity.GoalEntity
-import com.neuroflow.app.data.local.entity.MindmapEdgeEntity
-import com.neuroflow.app.data.local.entity.MindmapNodePositionEntity
 import com.neuroflow.app.data.local.entity.NoteEntity
 import com.neuroflow.app.data.local.entity.ProtectedSlotEntity
 import com.neuroflow.app.data.local.entity.QuickNoteEntity
@@ -518,6 +515,13 @@ val MIGRATION_25_26 = object : Migration(25, 26) {
     }
 }
 
+val MIGRATION_26_27 = object : Migration(26, 27) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP TABLE IF EXISTS `mindmap_node_positions`")
+        db.execSQL("DROP TABLE IF EXISTS `mindmap_edges`")
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -534,11 +538,9 @@ val MIGRATION_25_26 = object : Migration(25, 26) {
         TaskMicroStepEntity::class,
         FocusSessionEntity::class,
         QuickNoteEntity::class,
-        ProtectedSlotEntity::class,
-        MindmapNodePositionEntity::class,
-        MindmapEdgeEntity::class
+        ProtectedSlotEntity::class
     ],
-    version = 26,
+    version = 27,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -558,5 +560,4 @@ abstract class NeuroFlowDatabase : RoomDatabase() {
     abstract fun focusSessionDao(): FocusSessionDao
     abstract fun quickNoteDao(): QuickNoteDao
     abstract fun protectedSlotDao(): ProtectedSlotDao
-    abstract fun mindmapDao(): MindmapDao
 }

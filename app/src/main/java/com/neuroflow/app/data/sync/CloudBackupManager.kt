@@ -7,7 +7,6 @@ import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
-import com.neuroflow.app.data.local.dao.MindmapDao
 import com.neuroflow.app.data.local.dao.NoteDao
 import com.neuroflow.app.data.local.dao.ProtectedSlotDao
 import com.neuroflow.app.data.local.dao.QuickNoteDao
@@ -57,7 +56,6 @@ class CloudBackupManager @Inject constructor(
     private val taskMicroStepDao: TaskMicroStepDao? = null,
     private val quickNoteDao: QuickNoteDao? = null,
     private val focusSessionDao: FocusSessionDao? = null,
-    private val mindmapDao: MindmapDao? = null,
     private val database: com.neuroflow.app.data.local.NeuroFlowDatabase? = null
 ) {
 
@@ -88,8 +86,6 @@ class CloudBackupManager @Inject constructor(
                 val protectedSlots = protectedSlotDao?.getAll() ?: emptyList()
                 val taskMicroSteps = taskMicroStepDao?.getAll() ?: emptyList()
                 val quickNotes = quickNoteDao?.getAll() ?: emptyList()
-                val mindmapPositions = mindmapDao?.getAllPositions() ?: emptyList()
-                val mindmapEdges = mindmapDao?.getAllEdges() ?: emptyList()
                 val focusSessions = focusSessionDao?.getAll() ?: emptyList()
 
                 val prefs = preferencesDataStore.preferencesFlow.first()
@@ -109,8 +105,6 @@ class CloudBackupManager @Inject constructor(
                     protectedSlots = protectedSlots,
                     taskMicroSteps = taskMicroSteps,
                     quickNotes = quickNotes,
-                    mindmapPositions = mindmapPositions,
-                    mindmapEdges = mindmapEdges,
                     focusSessions = focusSessions
                 )
 
@@ -269,12 +263,6 @@ class CloudBackupManager @Inject constructor(
             }
             payload.quickNotes.forEach { qNote ->
                 runCatching { quickNoteDao?.insert(qNote); itemCount++ }
-            }
-            payload.mindmapPositions.forEach { pos ->
-                runCatching { mindmapDao?.upsertPosition(pos); itemCount++ }
-            }
-            payload.mindmapEdges.forEach { edge ->
-                runCatching { mindmapDao?.insertEdge(edge); itemCount++ }
             }
 
             return itemCount

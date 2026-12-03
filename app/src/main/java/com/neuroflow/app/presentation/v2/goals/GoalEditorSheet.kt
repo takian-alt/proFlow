@@ -1,4 +1,4 @@
-package com.neuroflow.app.presentation.v2.mindmap
+package com.neuroflow.app.presentation.v2.goals
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll

@@ -7,8 +7,6 @@ import com.google.firebase.firestore.WriteBatch
 import com.neuroflow.app.data.local.entity.EnergyPredictionEntity
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.data.local.entity.GoalEntity
-import com.neuroflow.app.data.local.entity.MindmapEdgeEntity
-import com.neuroflow.app.data.local.entity.MindmapNodePositionEntity
 import com.neuroflow.app.data.local.entity.NoteEntity
 import com.neuroflow.app.data.local.entity.ProtectedSlotEntity
 import com.neuroflow.app.data.local.entity.QuickNoteEntity
@@ -49,8 +47,6 @@ data class BackupPayload(
     val protectedSlots: List<ProtectedSlotEntity> = emptyList(),
     val taskMicroSteps: List<TaskMicroStepEntity> = emptyList(),
     val quickNotes: List<QuickNoteEntity> = emptyList(),
-    val mindmapPositions: List<MindmapNodePositionEntity> = emptyList(),
-    val mindmapEdges: List<MindmapEdgeEntity> = emptyList(),
     val focusSessions: List<FocusSessionEntity> = emptyList()
 )
 
@@ -109,8 +105,6 @@ class FirestoreBackupRepository @Inject constructor(
                 "protectedSlotCount" to payload.protectedSlots.size,
                 "taskMicroStepCount" to payload.taskMicroSteps.size,
                 "quickNoteCount" to payload.quickNotes.size,
-                "mindmapPositionCount" to payload.mindmapPositions.size,
-                "mindmapEdgeCount" to payload.mindmapEdges.size,
                 "focusSessionCount" to payload.focusSessions.size
             )
 
@@ -150,8 +144,6 @@ class FirestoreBackupRepository @Inject constructor(
             uploadCollection(backupRef.collection("protectedSlots"), payload.protectedSlots.map { it.toMap() })
             uploadCollection(backupRef.collection("taskMicroSteps"), payload.taskMicroSteps.map { it.toMap() })
             uploadCollection(backupRef.collection("quickNotes"), payload.quickNotes.map { it.toMap() })
-            uploadCollection(backupRef.collection("mindmapPositions"), payload.mindmapPositions.map { it.toMap() })
-            uploadCollection(backupRef.collection("mindmapEdges"), payload.mindmapEdges.map { it.toMap() })
             uploadCollection(backupRef.collection("focusSessions"), payload.focusSessions.map { it.toMap() })
 
             // --- preferences (single document) ---------------------------
@@ -273,7 +265,7 @@ class FirestoreBackupRepository @Inject constructor(
                 "meta", "tasks", "goals", "timeSessions", "woopData",
                 "ulyssesContracts", "sleepLogs", "hyperFocusSessions",
                 "energyPredictions", "notes", "protectedSlots", "taskMicroSteps", "quickNotes",
-                "mindmapPositions", "mindmapEdges", "focusSessions", "preferences"
+                "focusSessions", "preferences"
             )
             for (colName in subCollections) {
                 deleteCollection(backupRef.collection(colName))
@@ -405,12 +397,6 @@ class FirestoreBackupRepository @Inject constructor(
         val quickNotes = backupRef.collection("quickNotes").get().await()
             .documents.mapNotNull { it.data?.toQuickNoteEntity() }
 
-        val mindmapPositions = backupRef.collection("mindmapPositions").get().await()
-            .documents.mapNotNull { it.data?.toMindmapNodePositionEntity() }
-
-        val mindmapEdges = backupRef.collection("mindmapEdges").get().await()
-            .documents.mapNotNull { it.data?.toMindmapEdgeEntity() }
-
         val focusSessions = backupRef.collection("focusSessions").get().await()
             .documents.mapNotNull { it.data?.toFocusSessionEntity() }
 
@@ -433,8 +419,6 @@ class FirestoreBackupRepository @Inject constructor(
             protectedSlots = protectedSlots,
             taskMicroSteps = taskMicroSteps,
             quickNotes = quickNotes,
-            mindmapPositions = mindmapPositions,
-            mindmapEdges = mindmapEdges,
             focusSessions = focusSessions
         )
     }
@@ -903,44 +887,6 @@ private fun Map<String, Any?>.toQuickNoteEntity(): QuickNoteEntity? = runCatchin
         convertedTaskId = str("convertedTaskId"),
         createdAt = long("createdAt") ?: System.currentTimeMillis(),
         updatedAt = long("updatedAt") ?: System.currentTimeMillis()
-    )
-}.getOrNull()
-
-private fun MindmapNodePositionEntity.toMap(): Map<String, Any?> = mapOf(
-    "id" to id,
-    "entityId" to entityId,
-    "entityType" to entityType,
-    "x" to x,
-    "y" to y,
-    "updatedAt" to updatedAt
-)
-
-private fun Map<String, Any?>.toMindmapNodePositionEntity(): MindmapNodePositionEntity? = runCatching {
-    MindmapNodePositionEntity(
-        id = str("id") ?: return null,
-        entityId = str("entityId") ?: "",
-        entityType = str("entityType") ?: "TASK",
-        x = float("x") ?: 0f,
-        y = float("y") ?: 0f,
-        updatedAt = long("updatedAt") ?: System.currentTimeMillis()
-    )
-}.getOrNull()
-
-private fun MindmapEdgeEntity.toMap(): Map<String, Any?> = mapOf(
-    "id" to id,
-    "sourceId" to sourceId,
-    "targetId" to targetId,
-    "edgeType" to edgeType,
-    "createdAt" to createdAt
-)
-
-private fun Map<String, Any?>.toMindmapEdgeEntity(): MindmapEdgeEntity? = runCatching {
-    MindmapEdgeEntity(
-        id = str("id") ?: return null,
-        sourceId = str("sourceId") ?: "",
-        targetId = str("targetId") ?: "",
-        edgeType = str("edgeType") ?: "VISUAL",
-        createdAt = long("createdAt") ?: System.currentTimeMillis()
     )
 }.getOrNull()
 
