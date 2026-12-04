@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lightbulb
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.entity.EventReminderEntity
+import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
 import com.neuroflow.app.data.local.entity.ReminderAlertSpec
 import com.neuroflow.app.data.local.entity.ReminderCategory
@@ -57,6 +59,7 @@ import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.DailyCircadianSummary
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
@@ -114,12 +117,14 @@ fun SmartTaskComposerSheetV2(
     initialDate: Long? = null,
     initialScheduledTimeOffset: Long? = null,
     activeTasks: List<TaskEntity> = emptyList(),
+    availableGoals: List<GoalEntity> = emptyList(),
     energyTimeline: List<CircadianSnapshot> = emptyList(),
     preferences: UserPreferences = UserPreferences(),
     burnoutRiskState: com.neuroflow.app.domain.assistant.BurnoutRiskState? = null,
     onSaveReminder: ((EventReminderEntity) -> Unit)? = null,
     initialEntryKind: ComposerEntryKind = ComposerEntryKind.TASK,
-    editingReminder: EventReminderEntity? = null
+    editingReminder: EventReminderEntity? = null,
+    onDelete: ((TaskEntity) -> Unit)? = null
 ) {
     val existingTask = (mode as? SheetMode.Edit)?.task
     val isEditingReminder = editingReminder != null
@@ -166,6 +171,15 @@ fun SmartTaskComposerSheetV2(
     var deadlineTimeCleared by remember(existingTask) { mutableStateOf(false) }
     var isScheduleLocked by remember(existingTask) { mutableStateOf(existingTask?.isScheduleLocked ?: false) }
     var description by remember(existingTask) { mutableStateOf(existingTask?.description ?: "") }
+    var selectedGoalId by remember(existingTask) { mutableStateOf(existingTask?.goalId) }
+    var selectedDependencyIds by remember(existingTask) {
+        mutableStateOf(DependencyGraphResolver.parseIdCsv(existingTask?.dependsOnTaskIds.orEmpty()).toSet())
+    }
+    var waitingFor by remember(existingTask) { mutableStateOf(existingTask?.waitingFor.orEmpty()) }
+    var ifThenPlan by remember(existingTask) { mutableStateOf(existingTask?.ifThenPlan.orEmpty()) }
+    var isAnxietyTask by remember(existingTask) { mutableStateOf(existingTask?.isAnxietyTask ?: false) }
+    var isPublicCommitment by remember(existingTask) { mutableStateOf(existingTask?.isPublicCommitment ?: false) }
+    var confirmDeleteTask by remember(existingTask) { mutableStateOf(false) }
 
     // Reminder state
     val todayStart = remember { startOfLocalDay(System.currentTimeMillis()) }
@@ -282,7 +296,10 @@ fun SmartTaskComposerSheetV2(
     }
 
     val focusRequester = remember { FocusRequester() }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -410,6 +427,7 @@ fun SmartTaskComposerSheetV2(
         val finalSavedDeadlineTime = if (finalDeadlineDate == null) null else normalizedDeadlineTime
         val finalSavedScheduledTime = if (finalScheduledDate == null && effectiveRecurrence == Recurrence.NONE) null else normalizedScheduledTime
 
+        val formattedDepsCsv = DependencyGraphResolver.formatIdCsv(selectedDependencyIds)
         val taskToSave = if (existingTask != null) {
             existingTask.copy(
                 title = title,
@@ -440,6 +458,12 @@ fun SmartTaskComposerSheetV2(
                 recurrenceIntervalDays = if (effectiveRecurrence == Recurrence.CUSTOM) effectiveRecurrenceIntervalDays else 0,
                 habitDate = effectiveHabitDate,
                 isHabitual = effectiveRecurrence != Recurrence.NONE,
+                goalId = selectedGoalId,
+                dependsOnTaskIds = formattedDepsCsv,
+                waitingFor = waitingFor.trim(),
+                ifThenPlan = ifThenPlan.trim(),
+                isAnxietyTask = isAnxietyTask,
+                isPublicCommitment = isPublicCommitment,
                 schedulingCategory = if (effectiveTags != existingTask.tags) null else existingTask.schedulingCategory,
                 updatedAt = System.currentTimeMillis()
             )
@@ -465,7 +489,13 @@ fun SmartTaskComposerSheetV2(
                 recurrence = effectiveRecurrence,
                 recurrenceIntervalDays = if (effectiveRecurrence == Recurrence.CUSTOM) effectiveRecurrenceIntervalDays else 0,
                 habitDate = effectiveHabitDate,
-                isHabitual = effectiveRecurrence != Recurrence.NONE
+                isHabitual = effectiveRecurrence != Recurrence.NONE,
+                goalId = selectedGoalId,
+                dependsOnTaskIds = formattedDepsCsv,
+                waitingFor = waitingFor.trim(),
+                ifThenPlan = ifThenPlan.trim(),
+                isAnxietyTask = isAnxietyTask,
+                isPublicCommitment = isPublicCommitment
             )
         }
         onSave(taskToSave)
@@ -547,6 +577,7 @@ fun SmartTaskComposerSheetV2(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = NeuroFlowThemeV2Colors.SlateSurface,
         modifier = modifier
     ) {
@@ -864,7 +895,7 @@ fun SmartTaskComposerSheetV2(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isExpanded) "Hide Manual Options" else "More Options (Schedule, Priority, Notes)",
+                            text = if (isExpanded) "Hide More Options" else "More Options (Schedule, Links, Boosters)",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
@@ -887,6 +918,8 @@ fun SmartTaskComposerSheetV2(
                             effectivePriority = effectivePriority,
                             effectiveFrog = effectiveFrog,
                             effectiveQuadrant = effectiveQuadrant,
+                            effectiveEnergy = effectiveEnergy,
+                            effectiveTaskType = effectiveTaskType,
                             allActiveTags = allActiveTags,
                             effectiveDeadlineDate = effectiveDeadlineDate,
                             effectiveDeadlineTime = effectiveDeadlineTime,
@@ -898,6 +931,16 @@ fun SmartTaskComposerSheetV2(
                             impactScore = impactScore,
                             effortScore = effortScore,
                             description = description,
+                            availableGoals = availableGoals,
+                            selectedGoalId = selectedGoalId,
+                            candidateDependencyTasks = activeTasks,
+                            allTasksForCycleCheck = activeTasks,
+                            editingTaskId = editingTaskId,
+                            selectedDependencyIds = selectedDependencyIds,
+                            waitingFor = waitingFor,
+                            ifThenPlan = ifThenPlan,
+                            isAnxietyTask = isAnxietyTask,
+                            isPublicCommitment = isPublicCommitment,
                             onCyclePriority = {
                                 userPriorityOverride = when (effectivePriority) {
                                     Priority.HIGH -> Priority.MEDIUM
@@ -907,6 +950,8 @@ fun SmartTaskComposerSheetV2(
                             },
                             onToggleFrog = { userFrogOverride = !effectiveFrog },
                             onSelectQuadrant = { userQuadrantOverride = it },
+                            onSelectEnergy = { userEnergyOverride = it },
+                            onSelectTaskType = { userTaskTypeOverride = it },
                             onToggleTag = { toggleTag(it) },
                             onPickDeadlineDate = {
                                 datePickerTarget = "deadline"
@@ -951,7 +996,32 @@ fun SmartTaskComposerSheetV2(
                             onToggleScheduleLocked = { isScheduleLocked = it },
                             onImpactChange = { impactScore = it },
                             onEffortChange = { effortScore = it },
-                            onDescriptionChange = { description = it }
+                            onDescriptionChange = { description = it },
+                            onSelectGoal = { goal ->
+                                selectedGoalId = goal?.id
+                                if (goal != null) {
+                                    val goalTags = goal.tags.split(",")
+                                        .map { it.trim().removePrefix("#").removePrefix("@") }
+                                        .filter { it.isNotBlank() }
+                                    if (goalTags.isNotEmpty()) {
+                                        activeCustomTags = activeCustomTags + goalTags
+                                    }
+                                    if (goal.targetDate != null && effectiveDeadlineDate == null && !deadlineDateCleared) {
+                                        userDeadlineDateOverride = goal.targetDate
+                                    }
+                                }
+                            },
+                            onToggleDependency = { depId ->
+                                selectedDependencyIds = if (depId in selectedDependencyIds) {
+                                    selectedDependencyIds - depId
+                                } else {
+                                    selectedDependencyIds + depId
+                                }
+                            },
+                            onWaitingForChange = { waitingFor = it },
+                            onIfThenPlanChange = { ifThenPlan = it },
+                            onToggleAnxietyTask = { isAnxietyTask = it },
+                            onTogglePublicCommitment = { isPublicCommitment = it }
                         )
                     }
                 }
@@ -971,60 +1041,98 @@ fun SmartTaskComposerSheetV2(
                     thickness = 0.75.dp
                 )
 
-                Button(
-                    onClick = {
-                        if (!isSaving) {
-                            if (entryKind == ComposerEntryKind.REMINDER && onSaveReminder != null) {
-                                handleSaveReminder()
-                            } else {
-                                handleSaveTask()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (existingTask != null && entryKind == ComposerEntryKind.TASK && onDelete != null) {
+                        if (confirmDeleteTask) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDelete(existingTask)
+                                    onDismiss()
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.RoseCoral),
+                                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.RoseCoral),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("composer_confirm_delete_btn")
+                            ) {
+                                Text("Confirm Delete", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { confirmDeleteTask = true },
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("composer_delete_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Delete task",
+                                    tint = NeuroFlowThemeV2Colors.RoseCoral
+                                )
                             }
                         }
-                    },
-                    enabled = rawInput.isNotBlank() && !isSaving,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("composer_save_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (entryKind == ComposerEntryKind.REMINDER) {
-                            reminderCategoryAccent(effectiveReminderCategory)
-                        } else {
-                            NeuroFlowThemeV2Colors.ElectricIndigo
-                        }
-                    )
-                ) {
-                    val icon = when {
-                        entryKind == ComposerEntryKind.REMINDER -> Icons.Default.NotificationsActive
-                        mode is SheetMode.Edit -> Icons.Default.Check
-                        else -> Icons.Default.Add
                     }
-                    Icon(icon, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    val saveLabel = when {
-                        entryKind == ComposerEntryKind.REMINDER -> {
-                            if (isEditingReminder) "Save Reminder" else "Add ${effectiveReminderCategory.displayName} Reminder"
+
+                    Button(
+                        onClick = {
+                            if (!isSaving) {
+                                if (entryKind == ComposerEntryKind.REMINDER && onSaveReminder != null) {
+                                    handleSaveReminder()
+                                } else {
+                                    handleSaveTask()
+                                }
+                            }
+                        },
+                        enabled = rawInput.isNotBlank() && !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .testTag("composer_save_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (entryKind == ComposerEntryKind.REMINDER) {
+                                reminderCategoryAccent(effectiveReminderCategory)
+                            } else {
+                                NeuroFlowThemeV2Colors.ElectricIndigo
+                            }
+                        )
+                    ) {
+                        val icon = when {
+                            entryKind == ComposerEntryKind.REMINDER -> Icons.Default.NotificationsActive
+                            mode is SheetMode.Edit -> Icons.Default.Check
+                            else -> Icons.Default.Add
                         }
-                        mode is SheetMode.Edit -> "Save Changes"
-                        effectiveScheduledDate != null && effectiveScheduledTime != null -> {
-                            val off = if (effectiveScheduledTime >= ONE_DAY_MILLIS) localTimeOfDayOffset(effectiveScheduledTime) else effectiveScheduledTime
-                            val h = (off / 3_600_000L).toInt().coerceIn(0, 23)
-                            val m = ((off % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59)
-                            val dayStr = if (startOfLocalDay(effectiveScheduledDate) == todayStart) "Today"
-                            else SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(effectiveScheduledDate))
-                            "Add to $dayStr · ${String.format(Locale.US, "%02d:%02d", h, m)}"
+                        Icon(icon, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val saveLabel = when {
+                            entryKind == ComposerEntryKind.REMINDER -> {
+                                if (isEditingReminder) "Save Reminder" else "Add ${effectiveReminderCategory.displayName} Reminder"
+                            }
+                            mode is SheetMode.Edit -> "Save Changes"
+                            effectiveScheduledDate != null && effectiveScheduledTime != null -> {
+                                val off = if (effectiveScheduledTime >= ONE_DAY_MILLIS) localTimeOfDayOffset(effectiveScheduledTime) else effectiveScheduledTime
+                                val h = (off / 3_600_000L).toInt().coerceIn(0, 23)
+                                val m = ((off % 3_600_000L) / 60_000L).toInt().coerceIn(0, 59)
+                                val dayStr = if (startOfLocalDay(effectiveScheduledDate) == todayStart) "Today"
+                                else SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(effectiveScheduledDate))
+                                "Add to $dayStr · ${String.format(Locale.US, "%02d:%02d", h, m)}"
+                            }
+                            effectiveScheduledDate != null -> "Add to Day"
+                            else -> "Save to Inbox"
                         }
-                        effectiveScheduledDate != null -> "Add to Day"
-                        else -> "Save to Inbox"
+                        Text(
+                            text = saveLabel,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        text = saveLabel,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -1190,37 +1298,6 @@ fun SmartTaskComposerSheetV2(
                     }
                 )
             }
-        }
-    }
-}
-
-@Composable
-fun MetadataPill(
-    icon: String,
-    label: String,
-    tint: Color,
-    containerColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f)),
-        modifier = modifier,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(text = icon, fontSize = 11.sp)
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = tint,
-                maxLines = 1,
-            )
         }
     }
 }

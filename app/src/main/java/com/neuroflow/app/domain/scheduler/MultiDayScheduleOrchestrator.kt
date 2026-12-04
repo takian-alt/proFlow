@@ -94,7 +94,10 @@ class MultiDayScheduleOrchestrator @Inject constructor(
     ): MultiDaySchedulingOutcome {
         val dayOutcomes = mutableMapOf<LocalDate, SchedulingOutcome>()
         val crossDaySplits = mutableListOf<CrossDaySplitInfo>()
-        val carriedOverTasks = tasks.toMutableList()
+        val carriedOverTasks = tasks
+            .filter { it.id != TaskEntity.TASK_UNTRACKED_FOCUS }
+            .map { it.copy(estimatedMinutes = it.estimatedMinutes.coerceIn(5, 480)) }
+            .toMutableList()
 
         val prefs = preferencesDataStore?.preferencesFlow?.firstOrNull() ?: UserPreferences()
         val sleepLogs = sleepTelemetryRepository?.observeAllSleepLogs()?.firstOrNull() ?: emptyList()

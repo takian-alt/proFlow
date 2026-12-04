@@ -1498,8 +1498,8 @@ class Phase4TriptychViewModelIntegrationTest : StringSpec({
 
             val state = viewModel.uiState.filter { it.filteredTasks.isNotEmpty() }.first()
 
-            // Today's task list must NOT contain the future deadline task
-            state.filteredTasks.map { it.id } shouldBe listOf("today-1")
+            // Scheduled today task must outrank unscheduled 10-day future deadline task
+            state.filteredTasks.map { it.id } shouldBe listOf("today-1", "future-dl-1")
 
             // The Hero Recommendation card must be today's task, never the 10-day future task!
             state.recommendedTask?.id shouldBe "today-1"

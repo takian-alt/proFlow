@@ -9,16 +9,19 @@ import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkerParameters
 import com.neuroflow.app.data.calendar.CalendarSyncRepository
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.effectiveScheduledDateMillis
 import com.neuroflow.app.data.local.entity.resolveDeadlineEpochMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
+import com.neuroflow.app.data.repository.GoalRepository
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.scheduler.AutoSchedulingContracts
+import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.scheduler.PlacementStability
 import com.neuroflow.app.domain.scheduler.SchedulePreparationOrchestrator
 import com.neuroflow.app.domain.scheduler.SchedulingDateSanityValidator
@@ -49,7 +52,8 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
     private val preferencesDataStore: UserPreferencesDataStore,
     private val sessionRepository: SessionRepository,
     private val calendarSyncRepository: CalendarSyncRepository? = null,
-    private val sleepTelemetryRepository: SleepTelemetryRepository? = null
+    private val sleepTelemetryRepository: SleepTelemetryRepository? = null,
+    private val goalRepository: GoalRepository? = null
 ) : CoroutineWorker(context, params) {
 
     private val scheduleOrchestrator = SchedulePreparationOrchestrator(
@@ -164,13 +168,29 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
         internal fun buildBlockedTaskIds(
             tasks: List<TaskEntity>,
             allKnownTasks: List<TaskEntity> = emptyList(),
-            dayEnd: Long = Long.MAX_VALUE
+            dayEnd: Long = Long.MAX_VALUE,
+            goalsById: Map<String, GoalEntity> = emptyMap()
         ): Set<String> {
             val taskMap = (allKnownTasks.ifEmpty { tasks }).associateBy { it.id }
             val candidateIds = tasks.map { it.id }.toSet()
+            val allActiveKnown = (allKnownTasks.ifEmpty { tasks }).filter { it.status == TaskStatus.ACTIVE && it.isSchedulableUserTask() }
             return tasks.filter { task ->
+                if (!task.isSchedulableUserTask()) return@filter true
                 if (task.waitingFor.isNotBlank()) {
                     return@filter true
+                }
+                val taskGoal = task.goalId?.let { goalsById[it] }
+                if (taskGoal != null && goalsById.isNotEmpty()) {
+                    val unfinishedPrereqGoals = DependencyGraphResolver.unfinishedPrerequisiteGoals(taskGoal, goalsById)
+                    val blockedByEmptyOrCrossDayGoal = unfinishedPrereqGoals.any { prereqGoal ->
+                        val prereqTasks = allActiveKnown.filter { it.goalId == prereqGoal.id }
+                        if (prereqTasks.isEmpty()) return@any true
+                        prereqTasks.any { pTask ->
+                            val pStart = pTask.resolveScheduledEpochMillis()
+                            (pStart != null && pStart > dayEnd) || (pTask.id !in candidateIds)
+                        }
+                    }
+                    if (blockedByEmptyOrCrossDayGoal) return@filter true
                 }
                 val deps = task.dependsOnTaskIds
                     .split(',')
@@ -216,9 +236,10 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
             isPartBlocked: (TaskEntity) -> Boolean = { false },
             zoneId: ZoneId = ZoneId.systemDefault()
         ): WorkerCandidateBuckets {
+            val schedulableTasks = allTasks.filter { it.isSchedulableUserTask() }
             val dayDate = Instant.ofEpochMilli(dayStart).atZone(zoneId).toLocalDate()
 
-            val unscheduledTasks = allTasks.filter { task ->
+            val unscheduledTasks = schedulableTasks.filter { task ->
                 val sDate = task.effectiveScheduledDateMillis()
                 SchedulingDateSanityValidator.isEntityEligibleForDay(
                     task = task,
@@ -394,15 +415,18 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
                 }
             }
 
-            val allKnownTasks = taskRepository.getAllTasks()
+            val allKnownTasks = taskRepository.getAllTasks().filter { it.isSchedulableUserTask() }
             val allTasks = allKnownTasks.filter { it.status == TaskStatus.ACTIVE }
+            val goalsById = runCatching {
+                goalRepository?.observeAll()?.first().orEmpty().associateBy { it.id }
+            }.getOrDefault(emptyMap())
 
             val zoneId = ZoneId.systemDefault()
             val dayDate = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
             val dayStart = dayDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
             val dayEnd = com.neuroflow.app.data.local.entity.startOfNextLocalDay(dayStart) - 1
 
-            val blockedTaskIds = buildBlockedTaskIds(allTasks, allKnownTasks, dayEnd)
+            val blockedTaskIds = buildBlockedTaskIds(allTasks, allKnownTasks, dayEnd, goalsById)
             val activeTaskIds = allTasks.map { it.id }.toSet()
             val isPartBlocked: (TaskEntity) -> Boolean = { task ->
                 isPartBlocked(task, activeTaskIds, allTasks)
@@ -529,7 +553,8 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
                 activeTaskId = activeTaskId,
                 microStepCounts = microStepCounts,
                 dailyCognitiveCapacityMinutes = effectiveRemainingCapacity,
-                allowFutureDeadlinedBacklog = false
+                allowFutureDeadlinedBacklog = false,
+                goalsById = goalsById
             )
             val placements = outcome.placements
 

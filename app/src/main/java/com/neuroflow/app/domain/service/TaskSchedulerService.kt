@@ -100,7 +100,8 @@ data class TaskScoreBreakdown(
     val energyFitScore: Double,  // [0.0..100.0]
     val momentumScore: Double,   // [0.0..100.0]
     val bufferedDurationMinutes: Int,
-    val fatigueAdjustment: Double = 0.0
+    val fatigueAdjustment: Double = 0.0,
+    val scheduleCommitmentDelta: Double = 0.0
 )
 
 data class TimeSlotWindow(
@@ -118,8 +119,11 @@ data class ProtectedLocalSlot(
     val durationMinutes: Int
 ) {
     fun resolveForDate(date: LocalDate, zoneId: ZoneId): TimeSlotWindow {
-        val startZdt = date.atTime(LocalTime.of(startHour, startMinute)).atZone(zoneId)
-        val endZdt = startZdt.plusMinutes(durationMinutes.toLong())
+        val safeHour = startHour.coerceIn(0, 23)
+        val safeMinute = startMinute.coerceIn(0, 59)
+        val safeDuration = durationMinutes.coerceIn(0, 720)
+        val startZdt = date.atTime(LocalTime.of(safeHour, safeMinute)).atZone(zoneId)
+        val endZdt = startZdt.plusMinutes(safeDuration.toLong())
         return TimeSlotWindow(
             startMillis = startZdt.toInstant().toEpochMilli(),
             endMillis = endZdt.toInstant().toEpochMilli()
@@ -332,9 +336,9 @@ class DefaultTaskSchedulerService @Inject constructor(
         // Bug 1 Fix (ADR-025): Anchor urgency calculation to referenceNowMillis to prevent procrastination bias
         val nowAnchor = referenceNowMillis ?: snapshot.timestampMillis
 
-        // 1. Urgency Vector U in [0..100] with Parkinson's Law ADHD Urgency Ignition
+        // 1. Urgency Vector U in [0..100] with Parkinson's Law ADHD Urgency Ignition + Schedule Proximity
         val postponeBonus = min(12.0, task.postponeCount * 2.5)
-        val urgency = if (task.deadlineMillis != null) {
+        val rawUrgency = if (task.deadlineMillis != null) {
             val hoursRemaining = (task.deadlineMillis - nowAnchor) / 3_600_000.0
             val slackHours = hoursRemaining - (bufferedMins / 60.0)
             val baseLogistic = 100.0 / (1.0 + exp(0.12 * (slackHours - 24.0)))
@@ -348,6 +352,22 @@ class DefaultTaskSchedulerService @Inject constructor(
             val noDeadlinePostpone = min(10.0, task.postponeCount * 2.0)
             min(32.0, 10.0 + 14.0 * (1.0 - exp(-ageDays / 7.0)) + noDeadlinePostpone)
         }
+        val scheduledProximityUrgency = if (task.scheduledStartMillis != null) {
+            val hoursUntilStart = (task.scheduledStartMillis - nowAnchor) / 3_600_000.0
+            when {
+                hoursUntilStart <= 0.0 -> 70.0
+                hoursUntilStart <= 36.0 -> (70.0 - (hoursUntilStart / 36.0) * 52.0).coerceIn(18.0, 70.0)
+                else -> 12.0
+            }
+        } else if (task.preferredDayStartMillis != null) {
+            val hoursUntilDay = (task.preferredDayStartMillis - nowAnchor) / 3_600_000.0
+            when {
+                hoursUntilDay <= 36.0 -> 34.0
+                hoursUntilDay <= 72.0 -> 18.0
+                else -> 0.0
+            }
+        } else 0.0
+        val urgency = max(rawUrgency, scheduledProximityUrgency).coerceIn(0.0, 100.0)
 
         // 2. Impact Vector I in [0..100] (incorporates strategic impact, intrinsic value, ROI effort, frog, and transitive blockers)
         val rawBasePriority = when {
@@ -465,11 +485,25 @@ class DefaultTaskSchedulerService @Inject constructor(
         val rawWm = W_MOMENTUM * weights.momentumWeight.coerceIn(0.0, 3.0)
         val weightSum = (rawWu + rawWi + rawWe + rawWm).coerceAtLeast(0.001)
 
+        val hasUpcomingScheduleAnchor = (task.scheduledStartMillis != null &&
+            (task.scheduledStartMillis - nowAnchor) <= 48 * 3_600_000.0) ||
+            (task.preferredDayStartMillis != null &&
+                (task.preferredDayStartMillis - nowAnchor) <= 36 * 3_600_000.0)
+        val hasUrgentDeadline = task.deadlineMillis != null &&
+            ((task.deadlineMillis - nowAnchor) / 3_600_000.0) <= 48.0
+        val scheduleCommitmentDelta = when {
+            task.scheduledStartMillis != null && (task.scheduledStartMillis - nowAnchor) <= 36 * 3_600_000.0 -> 7.5
+            hasUpcomingScheduleAnchor -> 4.0
+            !task.isLocked && !hasUrgentDeadline && task.scheduledStartMillis == null && task.preferredDayStartMillis == null -> -6.5
+            else -> 0.0
+        }
+
         val waitingPenalty = if (task.isWaitingFor && !task.isLocked) -22.0 else 0.0
         val baseCompositeScore =
             ((rawWu * urgency + rawWi * impact + rawWe * energyFit + rawWm * momentum) / weightSum) * quadrantModifier +
                 quadrantAdditiveBoost +
-                waitingPenalty
+                waitingPenalty +
+                scheduleCommitmentDelta
         val fatigueResult = FatigueHeuristic.evaluatePriorityAdjustment(
             task = task,
             bufferedDurationMinutes = bufferedMins,
@@ -487,7 +521,8 @@ class DefaultTaskSchedulerService @Inject constructor(
             energyFitScore = energyFit,
             momentumScore = momentum,
             bufferedDurationMinutes = bufferedMins,
-            fatigueAdjustment = fatigueResult.priorityDelta
+            fatigueAdjustment = fatigueResult.priorityDelta,
+            scheduleCommitmentDelta = scheduleCommitmentDelta
         )
     }
 
@@ -582,21 +617,42 @@ class DefaultTaskSchedulerService @Inject constructor(
         rejectionPatternsJson: String,
         categoryCalibrationRatios: Map<TaskCategory, Double>
     ): SchedulingOutcome {
-        if (tasks.isEmpty()) return SchedulingOutcome(emptyList())
+        val userTasks = tasks
+            .filter { it.id != com.neuroflow.app.data.local.entity.TaskEntity.TASK_UNTRACKED_FOCUS }
+            .map { task ->
+                task.copy(estimatedMinutes = task.estimatedMinutes.coerceIn(5, 480))
+            }
+        if (userTasks.isEmpty()) return SchedulingOutcome(emptyList())
+
+        @Suppress("NAME_SHADOWING")
+        val lastSleepDurationMinutes = lastSleepDurationMinutes.coerceIn(60, 960)
+        @Suppress("NAME_SHADOWING")
+        val busyWindows = busyWindows.filter { it.endMillis > it.startMillis }
+        @Suppress("NAME_SHADOWING")
+        val protectedSlots = protectedSlots.filter { it.durationMinutes > 0 }
+        @Suppress("NAME_SHADOWING")
+        val naps = naps.filter { it.endMillis > it.startMillis }
 
         fun calibrationFor(task: SchedulableTask): Double =
             (categoryCalibrationRatios[task.category] ?: calibrationRatio).coerceIn(0.8, 1.6)
 
         // 0a. Date-Eligibility Sanity Check: prevent future-anchored tasks from ever being pulled onto an earlier day
         val dateEligibleTasks = SchedulingDateSanityValidator.validateSchedulableTasksForDay(
-            tasks = tasks,
+            tasks = userTasks,
             targetDate = dayDate,
             zoneId = zoneId
         ).eligibleTasks
         if (dateEligibleTasks.isEmpty()) return SchedulingOutcome(emptyList())
 
-        // 0b. Cycle-Safe DAG Sanitization (ADR-020): guarantees circular dependencies never starve Kahn's queue
-        val sanitizedTasks = DependencyGraphValidator.sanitizeDag(dateEligibleTasks).tasks
+        // 0b. Cycle-Safe DAG Sanitization (ADR-020 + DependencyGraphResolver): guarantees circular dependencies never crash or starve Kahn's queue
+        val acyclicPrereqMap = com.neuroflow.app.domain.scheduler.DependencyGraphResolver.sanitizeAcyclicPrerequisites(
+            dateEligibleTasks.associate { it.id to it.prerequisiteIds }
+        )
+        val cycleCleanedTasks = dateEligibleTasks.map { t ->
+            val sanitizedDeps = acyclicPrereqMap[t.id].orEmpty()
+            if (sanitizedDeps != t.prerequisiteIds) t.copy(prerequisiteIds = sanitizedDeps) else t
+        }
+        val sanitizedTasks = DependencyGraphValidator.sanitizeDag(cycleCleanedTasks).tasks
 
         // 1. Construct DST-safe day horizon respecting user's workDayStart and workDayEnd preferences
         val nowLocalDate = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
@@ -2514,8 +2570,9 @@ class DefaultTaskSchedulerService @Inject constructor(
     }
 
     private fun computeBufferedDuration(task: SchedulableTask, calibrationRatio: Double): Int {
-        val raw = max(5, task.estimatedMinutes)
-        return if (task.isDurationExplicit) raw else (raw * calibrationRatio).roundToInt().coerceAtLeast(5)
+        val raw = task.estimatedMinutes.coerceIn(5, 480)
+        val safeRatio = calibrationRatio.coerceIn(0.5, 2.5)
+        return if (task.isDurationExplicit) raw else (raw * safeRatio).roundToInt().coerceIn(5, 480)
     }
 
     fun computeSimulatedFocusLoadAt(
@@ -2656,7 +2713,8 @@ class DefaultTaskSchedulerService @Inject constructor(
     private data class EvaluatedSlot(
         val utility: Double,
         val breakdown: TaskScoreBreakdown,
-        val rejectionPenalty: Double
+        val rejectionPenalty: Double,
+        val isBiologicalCrashWindow: Boolean = false
     )
 
     private fun evaluateCandidateSlotUtility(
@@ -2872,19 +2930,40 @@ class DefaultTaskSchedulerService @Inject constructor(
             0.0
         }
 
+        val stimCrash = stimEffect != null && stimEffect.acuteAlertnessBoostPoints < -2.5
+        val isBiologicalCrashWindow = snap50.phase == EnergyPhase.CRASH ||
+            snap50.phase == EnergyPhase.RECOVERY_NEEDED ||
+            (stimCrash && minUsable < 35) ||
+            (anyDipOrCrash && minUsable < 28)
+        val crashShieldPenalty = if (isBiologicalCrashWindow) {
+            when {
+                task.energyDemand == EnergyDemand.HIGH ||
+                    task.category == TaskCategory.DEEP_WORK ||
+                    task.isFrog -> 42.0
+                task.energyDemand == EnergyDemand.MODERATE -> 24.0
+                else -> 10.0
+            }
+        } else 0.0
+
         val utility = breakdown.totalScore -
             (hourlyDecayLambda * hoursFromNow) -
             peakCannibalizationPenalty +
             contextDelta +
             stimAlignmentDelta -
             deadlineBreachPenalty -
-            dipBoundaryBreachPenalty +
+            dipBoundaryBreachPenalty -
+            crashShieldPenalty +
             antiFragmentationDelta +
             longerBlockHeadroomDelta +
             feedbackUtilityDelta -
             energyDebtPenalty
 
-        return EvaluatedSlot(utility = utility, breakdown = breakdown, rejectionPenalty = totalRejectionPenalty)
+        return EvaluatedSlot(
+            utility = utility,
+            breakdown = breakdown,
+            rejectionPenalty = totalRejectionPenalty,
+            isBiologicalCrashWindow = isBiologicalCrashWindow
+        )
     }
 
     internal fun findBestCircadianWindow(
@@ -2912,12 +2991,19 @@ class DefaultTaskSchedulerService @Inject constructor(
         allowDeadlineBreach: Boolean = false,
         rejectionPatternsJson: String = "{}"
     ): Pair<TimeSlotWindow, TaskScoreBreakdown>? {
-        var bestWindow: TimeSlotWindow? = null
-        var bestBreakdown: TaskScoreBreakdown? = null
-        var bestUtility = Double.NEGATIVE_INFINITY
+        var bestHealthyWindow: TimeSlotWindow? = null
+        var bestHealthyBreakdown: TaskScoreBreakdown? = null
+        var bestHealthyUtility = Double.NEGATIVE_INFINITY
+        var bestCrashFallbackWindow: TimeSlotWindow? = null
+        var bestCrashFallbackBreakdown: TaskScoreBreakdown? = null
+        var bestCrashFallbackUtility = Double.NEGATIVE_INFINITY
         val stepMillis = 15 * 60_000L
 
         val fiveMinMillis = 5 * 60_000L
+        val safeDurationMillis = durationMillis.coerceAtLeast(fiveMinMillis)
+        val anchorNow = referenceNowMillis ?: earliestStartMillis
+        val isEmergencyDeadline = allowDeadlineBreach ||
+            (task.deadlineMillis != null && (task.deadlineMillis - anchorNow) <= 4 * 3_600_000L)
 
         for (interval in freeIntervals) {
             val candidateStarts = mutableListOf<Long>()
@@ -2925,14 +3011,14 @@ class DefaultTaskSchedulerService @Inject constructor(
             val rem5 = rawCur % fiveMinMillis
             var cur = if (rem5 == 0L) rawCur else rawCur + (fiveMinMillis - rem5)
             val effectiveIntervalEnd = min(interval.endMillis, latestAllowedEndMillis)
-            while (cur + durationMillis <= effectiveIntervalEnd) {
+            while (cur + safeDurationMillis <= effectiveIntervalEnd) {
                 candidateStarts.add(cur)
                 cur += stepMillis
             }
             // ADR-061: Boundary-aligned slot packing (snug interval end anchor before meetings/protected slots)
             val maxHorizonEnd = freeIntervals.maxOfOrNull { it.endMillis } ?: Long.MAX_VALUE
             if (effectiveIntervalEnd < maxHorizonEnd || latestAllowedEndMillis != Long.MAX_VALUE) {
-                val snugEndStart = effectiveIntervalEnd - durationMillis
+                val snugEndStart = effectiveIntervalEnd - safeDurationMillis
                 if (snugEndStart >= max(interval.startMillis, earliestStartMillis) && snugEndStart !in candidateStarts) {
                     candidateStarts.add(snugEndStart)
                     candidateStarts.sort()
@@ -2941,7 +3027,7 @@ class DefaultTaskSchedulerService @Inject constructor(
 
             val effectiveStart = max(interval.startMillis, earliestStartMillis)
             for (candidateStart in candidateStarts) {
-                val candidateEnd = candidateStart + durationMillis
+                val candidateEnd = candidateStart + safeDurationMillis
                 // BUG-AUDIT-002: Hard filter post-deadline candidates in primary search so they cannot displace valid slots
                 if (!allowDeadlineBreach && task.deadlineMillis != null && candidateEnd > task.deadlineMillis) {
                     continue
@@ -2986,21 +3072,35 @@ class DefaultTaskSchedulerService @Inject constructor(
                     physiologicalBlocks = physiologicalBlocks,
                     stimulantDoses = stimulantDoses,
                     socialJetlagLagHours = socialJetlagLagHours,
-                    referenceNowMillis = referenceNowMillis ?: earliestStartMillis,
+                    referenceNowMillis = anchorNow,
                     earliestStartMillis = earliestStartMillis,
                     rejectionPatternsJson = rejectionPatternsJson,
                     intervalStartMillis = effectiveStart,
                     intervalEndMillis = effectiveIntervalEnd
                 )
 
-                if (evaluated.utility > bestUtility) {
-                    bestUtility = evaluated.utility
-                    bestWindow = TimeSlotWindow(candidateStart, candidateEnd)
-                    bestBreakdown = evaluated.breakdown
+                if (!evaluated.isBiologicalCrashWindow) {
+                    if (evaluated.utility > bestHealthyUtility) {
+                        bestHealthyUtility = evaluated.utility
+                        bestHealthyWindow = TimeSlotWindow(candidateStart, candidateEnd)
+                        bestHealthyBreakdown = evaluated.breakdown
+                    }
+                } else {
+                    val canUseCrashFallback = isEmergencyDeadline ||
+                        (task.energyDemand == EnergyDemand.LOW && !isCognitiveHeavy)
+                    if (canUseCrashFallback && evaluated.utility > bestCrashFallbackUtility) {
+                        bestCrashFallbackUtility = evaluated.utility
+                        bestCrashFallbackWindow = TimeSlotWindow(candidateStart, candidateEnd)
+                        bestCrashFallbackBreakdown = evaluated.breakdown
+                    }
                 }
             }
         }
-        return if (bestWindow != null && bestBreakdown != null) bestWindow to bestBreakdown else null
+        return when {
+            bestHealthyWindow != null && bestHealthyBreakdown != null -> bestHealthyWindow to bestHealthyBreakdown
+            bestCrashFallbackWindow != null && bestCrashFallbackBreakdown != null -> bestCrashFallbackWindow to bestCrashFallbackBreakdown
+            else -> null
+        }
     }
 
     // ADR-061: Pairwise 2-Opt Schedule Utility Optimization

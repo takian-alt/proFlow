@@ -41,7 +41,10 @@ fun QuickNotesBottomSheet(
     var title by remember { mutableStateOf("") }
     var content by remember { mutableStateOf("") }
     var synthesis by remember { mutableStateOf<com.neuroflow.app.domain.service.QuickNoteSynthesis?>(null) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     val noteDateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
     LaunchedEffect(content, title) {
@@ -85,7 +88,7 @@ fun QuickNotesBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = NeuroFlowThemeV2Colors.SlateSurface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.SlateBorder) }
+        dragHandle = null
     ) {
         LazyColumn(
             modifier = Modifier
@@ -135,7 +138,7 @@ fun QuickNotesBottomSheet(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,

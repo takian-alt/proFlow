@@ -9,14 +9,17 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.EventNote
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
@@ -30,7 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
+import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.domain.assistant.RecommendedSlotProposal
@@ -39,6 +44,9 @@ import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
+import com.neuroflow.app.domain.model.TaskStatus
+import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import java.text.SimpleDateFormat
@@ -53,8 +61,9 @@ enum class ComposerEntryKind {
 
 enum class ComposerManualTab(val label: String) {
     SCHEDULE("Schedule"),
-    PRIORITY_TAGS("Priority & Tags"),
-    DETAILS("Details")
+    LINKS("Links"),
+    PRIORITY("Priority"),
+    BOOSTERS("Boosters")
 }
 
 @Composable
@@ -78,7 +87,7 @@ fun ComposerModeSwitcher(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf(
-                Triple(ComposerEntryKind.TASK, "Task", Icons.Default.EventNote),
+                Triple(ComposerEntryKind.TASK, "Task", Icons.AutoMirrored.Filled.EventNote),
                 Triple(ComposerEntryKind.REMINDER, "Reminder", Icons.Default.NotificationsActive)
             ).forEach { (kind, label, icon) ->
                 val isSelected = selectedKind == kind
@@ -758,6 +767,8 @@ fun ComposerManualOptionsSection(
     effectivePriority: Priority,
     effectiveFrog: Boolean,
     effectiveQuadrant: Quadrant,
+    effectiveEnergy: EnergyLevel,
+    effectiveTaskType: TaskType,
     allActiveTags: List<String>,
     effectiveDeadlineDate: Long?,
     effectiveDeadlineTime: Long?,
@@ -769,9 +780,21 @@ fun ComposerManualOptionsSection(
     impactScore: Float,
     effortScore: Float,
     description: String,
+    availableGoals: List<GoalEntity>,
+    selectedGoalId: String?,
+    candidateDependencyTasks: List<TaskEntity>,
+    allTasksForCycleCheck: List<TaskEntity>,
+    editingTaskId: String?,
+    selectedDependencyIds: Set<String>,
+    waitingFor: String,
+    ifThenPlan: String,
+    isAnxietyTask: Boolean,
+    isPublicCommitment: Boolean,
     onCyclePriority: () -> Unit,
     onToggleFrog: () -> Unit,
     onSelectQuadrant: (Quadrant) -> Unit,
+    onSelectEnergy: (EnergyLevel) -> Unit,
+    onSelectTaskType: (TaskType) -> Unit,
     onToggleTag: (String) -> Unit,
     onPickDeadlineDate: () -> Unit,
     onClearDeadlineDate: () -> Unit,
@@ -786,7 +809,13 @@ fun ComposerManualOptionsSection(
     onToggleScheduleLocked: (Boolean) -> Unit,
     onImpactChange: (Float) -> Unit,
     onEffortChange: (Float) -> Unit,
-    onDescriptionChange: (String) -> Unit
+    onDescriptionChange: (String) -> Unit,
+    onSelectGoal: (GoalEntity?) -> Unit,
+    onToggleDependency: (String) -> Unit,
+    onWaitingForChange: (String) -> Unit,
+    onIfThenPlanChange: (String) -> Unit,
+    onToggleAnxietyTask: (Boolean) -> Unit,
+    onTogglePublicCommitment: (Boolean) -> Unit
 ) {
     var showTagCatalogGuide by remember { mutableStateOf(false) }
 
@@ -796,7 +825,7 @@ fun ComposerManualOptionsSection(
             .padding(top = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Clean 3-tab strip
+        // Clean 4-tab strip: Schedule · Links · Priority · Boosters
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
@@ -980,7 +1009,149 @@ fun ComposerManualOptionsSection(
                 }
             }
 
-            ComposerManualTab.PRIORITY_TAGS -> {
+            ComposerManualTab.LINKS -> {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Flag,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Parent Goal",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
+                    if (availableGoals.isEmpty()) {
+                        Text(
+                            text = "Create a goal in Goals tab to link tasks to long-term milestones.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedGoalId == null,
+                                onClick = { onSelectGoal(null) },
+                                label = { Text("Standalone", fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .heightIn(min = 42.dp)
+                                    .testTag("composer_goal_none")
+                            )
+                            availableGoals.forEach { goal ->
+                                val selected = selectedGoalId == goal.id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectGoal(if (selected) null else goal) },
+                                    label = {
+                                        Text(
+                                            text = goal.title,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .testTag("composer_goal_${goal.id}")
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Link,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Prerequisites (must finish first)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
+
+                    val eligibleCandidates = remember(candidateDependencyTasks, editingTaskId) {
+                        candidateDependencyTasks
+                            .filter {
+                                it.id != editingTaskId &&
+                                    it.status == TaskStatus.ACTIVE &&
+                                    it.isSchedulableUserTask()
+                            }
+                            .take(12)
+                    }
+
+                    if (eligibleCandidates.isEmpty()) {
+                        Text(
+                            text = "No other active tasks available to link.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            eligibleCandidates.forEach { candidate ->
+                                val isChecked = candidate.id in selectedDependencyIds
+                                val wouldCycle = editingTaskId != null &&
+                                    DependencyGraphResolver.wouldCreateTaskCycle(
+                                        taskId = editingTaskId,
+                                        candidatePrereqId = candidate.id,
+                                        allTasks = allTasksForCycleCheck
+                                    )
+                                FilterChip(
+                                    selected = isChecked,
+                                    enabled = !wouldCycle || isChecked,
+                                    onClick = { onToggleDependency(candidate.id) },
+                                    label = {
+                                        Text(
+                                            text = if (wouldCycle && !isChecked) "${candidate.title} (cycle)" else candidate.title,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 42.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = waitingFor,
+                        onValueChange = onWaitingForChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("composer_waiting_for_input"),
+                        label = { Text("Waiting For (delegated / external blocker)") },
+                        placeholder = { Text("e.g. Waiting for design review from Maya") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            }
+
+            ComposerManualTab.PRIORITY -> {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1111,11 +1282,7 @@ fun ComposerManualOptionsSection(
                             }
                         }
                     }
-                }
-            }
 
-            ComposerManualTab.DETAILS -> {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1136,6 +1303,162 @@ fun ComposerManualOptionsSection(
                         }
                         Slider(value = effortScore, onValueChange = onEffortChange, valueRange = 0f..100f)
                     }
+                }
+            }
+
+            ComposerManualTab.BOOSTERS -> {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Psychology,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Motivation & Anti-Procrastination",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isAnxietyTask) NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                        border = BorderStroke(1.dp, if (isAnxietyTask) NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f) else NeuroFlowThemeV2Colors.SlateBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleAnxietyTask(!isAnxietyTask) }
+                            .testTag("composer_anxiety_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "High Dread / Resistance Task",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isAnxietyTask) NeuroFlowThemeV2Colors.RoseCoral else NeuroFlowThemeV2Colors.TextPrimary
+                                )
+                                Text(
+                                    text = "Enables micro-step entry & friction reduction prompts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                            }
+                            Switch(checked = isAnxietyTask, onCheckedChange = onToggleAnxietyTask)
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isPublicCommitment) NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.14f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                        border = BorderStroke(1.dp, if (isPublicCommitment) NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.45f) else NeuroFlowThemeV2Colors.SlateBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onTogglePublicCommitment(!isPublicCommitment) }
+                            .testTag("composer_public_commitment_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Public Commitment",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isPublicCommitment) NeuroFlowThemeV2Colors.SageGreen else NeuroFlowThemeV2Colors.TextPrimary
+                                )
+                                Text(
+                                    text = "Shared with someone — boosts priority accountability",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                            }
+                            Switch(checked = isPublicCommitment, onCheckedChange = onTogglePublicCommitment)
+                        }
+                    }
+
+                    Text(
+                        text = "Task Archetype",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TaskType.entries.forEach { type ->
+                            val selected = effectiveTaskType == type
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectTaskType(type) },
+                                label = {
+                                    Text(
+                                        text = type.name.lowercase().replaceFirstChar { it.uppercase() },
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                modifier = Modifier.heightIn(min = 42.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Energy Demand",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            EnergyLevel.HIGH to "High",
+                            EnergyLevel.MEDIUM to "Medium",
+                            EnergyLevel.LOW to "Low"
+                        ).forEach { (level, label) ->
+                            FilterChip(
+                                selected = effectiveEnergy == level,
+                                onClick = { onSelectEnergy(level) },
+                                label = { Text(label, fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = ifThenPlan,
+                        onValueChange = onIfThenPlanChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("composer_ifthen_input"),
+                        label = { Text("If-Then Trigger Plan") },
+                        placeholder = { Text("If it's 9:00 AM, then I'll open the draft for 10m") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+
                     OutlinedTextField(
                         value = description,
                         onValueChange = onDescriptionChange,

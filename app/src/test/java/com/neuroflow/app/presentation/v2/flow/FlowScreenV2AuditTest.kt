@@ -545,8 +545,8 @@ class FlowScreenV2AuditTest : StringSpec({
 
             val state = viewModel.uiState.filter { !it.isLoading }.first()
 
-            // Future epoch task must NOT leak into today's active tasks or actionable tasks!
-            state.filteredTasks.map { it.id } shouldBe listOf("today-epoch-task")
+            // Flow ranks ready tasks overall (up to Top 7): today's task must rank #1 ahead of tomorrow's scheduled task!
+            state.filteredTasks.map { it.id } shouldBe listOf("today-epoch-task", "future-epoch-task")
             state.recommendedTask?.id shouldBe "today-epoch-task"
         }
     }

@@ -120,8 +120,11 @@ class SchedulePreparationOrchestrator @Inject constructor(
     ): OrchestrationOutcome {
         if (candidateTasks.isEmpty()) return OrchestrationOutcome(emptyList())
 
+        val schedulableCandidates = candidateTasks.filter { it.isSchedulableUserTask() }
+        if (schedulableCandidates.isEmpty()) return OrchestrationOutcome(emptyList())
+
         val eligibleCandidates = SchedulingDateSanityValidator.validateEntitiesForDay(
-            tasks = candidateTasks,
+            tasks = schedulableCandidates,
             targetDate = dayDate,
             nowMillis = nowMillis,
             zoneId = zoneId,
@@ -146,8 +149,10 @@ class SchedulePreparationOrchestrator @Inject constructor(
             sleepTelemetryRepository = sleepTelemetryRepository
         )
 
+        val allActiveKnownTasks = allKnownTasks.filter { it.status == TaskStatus.ACTIVE && it.isSchedulableUserTask() }
+        val virtualUnfinishedGoalIds = mutableSetOf<String>()
         val rawSchedulable = eligibleCandidates.map { task ->
-            SchedulableTaskMapper.toSchedulableTask(
+            val mapped = SchedulableTaskMapper.toSchedulableTask(
                 task = task,
                 allContextTasks = eligibleCandidates,
                 dayStartMillis = dayCtx.dayStartMillis,
@@ -156,9 +161,40 @@ class SchedulePreparationOrchestrator @Inject constructor(
                 microStepCounts = microStepCounts,
                 goalsById = goalsById
             )
+            if (goalsById.isEmpty() || task.goalId == null) {
+                mapped
+            } else {
+                val effectivePrereqs = DependencyGraphResolver.effectiveActivePrerequisiteTaskIds(
+                    task = task,
+                    allActiveTasks = allActiveKnownTasks,
+                    goalsById = goalsById
+                )
+                val taskGoal = goalsById[task.goalId]
+                val unfinishedPrereqGoals = if (taskGoal != null) {
+                    DependencyGraphResolver.unfinishedPrerequisiteGoals(taskGoal, goalsById)
+                } else emptyList()
+                val emptyGoalSentinels = unfinishedPrereqGoals
+                    .filter { prereqGoal -> allActiveKnownTasks.none { it.goalId == prereqGoal.id } }
+                    .map { prereqGoal ->
+                        val sentinel = "__goal_unfinished_${prereqGoal.id}"
+                        virtualUnfinishedGoalIds.add(sentinel)
+                        sentinel
+                    }
+                mapped.copy(
+                    prerequisiteIds = (mapped.prerequisiteIds + effectivePrereqs + emptyGoalSentinels)
+                )
+            }
         }
 
-        val sanitizedDag = DependencyGraphValidator.sanitizeDag(rawSchedulable).tasks
+        val sanitizedPrereqMap = DependencyGraphResolver.sanitizeAcyclicPrerequisites(
+            rawSchedulable.associate { it.id to it.prerequisiteIds }
+        )
+        val cycleCleaned = rawSchedulable.map { t ->
+            val cleaned = sanitizedPrereqMap[t.id].orEmpty()
+            val externalOnly = t.prerequisiteIds.filter { it !in sanitizedPrereqMap && it in (horizonCtx.activeUncompletedTaskIds + virtualUnfinishedGoalIds) }
+            t.copy(prerequisiteIds = cleaned + externalOnly)
+        }
+        val sanitizedDag = DependencyGraphValidator.sanitizeDag(cycleCleaned).tasks
         val preparedTasks = if (forceReplan) {
             behavioralSupportService.resetScheduleAnchors(sanitizedDag)
         } else {
@@ -194,13 +230,13 @@ class SchedulePreparationOrchestrator @Inject constructor(
             dayDate = dayDate,
             nowMillis = nowMillis,
             wakeTimeMillis = dayCtx.wakeTimeMillis,
-            lastSleepDurationMinutes = dayCtx.lastSleepDurationMinutes,
-            busyWindows = busyWindows,
-            protectedSlots = dayCtx.protectedSlots,
+            lastSleepDurationMinutes = dayCtx.lastSleepDurationMinutes.coerceIn(60, 960),
+            busyWindows = busyWindows.filter { it.endMillis > it.startMillis },
+            protectedSlots = dayCtx.protectedSlots.filter { it.durationMinutes > 0 },
             calibrationRatio = horizonCtx.globalCalibrationRatio,
             forceReplan = forceReplan,
             zoneId = zoneId,
-            naps = dayCtx.naps,
+            naps = dayCtx.naps.filter { it.endMillis > it.startMillis },
             chronotype = horizonCtx.chronotype,
             manualPeakStartHour = horizonCtx.manualPeakStartHour,
             priorityWeights = horizonCtx.priorityWeights,
@@ -209,7 +245,7 @@ class SchedulePreparationOrchestrator @Inject constructor(
             physiologicalBlocks = dayCtx.physiologicalBlocks,
             stimulantDoses = dayCtx.stimulantDoses,
             socialJetlagLagHours = horizonCtx.socialJetlagLagHours,
-            activeUncompletedTaskIds = horizonCtx.activeUncompletedTaskIds,
+            activeUncompletedTaskIds = horizonCtx.activeUncompletedTaskIds + virtualUnfinishedGoalIds,
             workDayStartHour = prefs.workDayStart,
             workDayEndHour = effectiveWorkDayEndHour,
             dailyCognitiveCapacityMinutes = effectiveDailyCapacity,

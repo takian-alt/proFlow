@@ -344,6 +344,15 @@ fun NeuroFlowAppV2(
                                 onNavigateToMEQ = { navController.navigate("meq_quiz") { launchSingleTop = true } },
                                 onNavigateToSleepLogs = { navController.navigate("sleep_logs") { launchSingleTop = true } },
                                 onNavigateToNotes = { navController.navigate("notes") { launchSingleTop = true } },
+                                onNavigateToPlan = {
+                                    navController.navigate(NavHubsV2.Plan.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
                                 onOpenToolsSheet = { showToolsSheet = true },
                                 onStartDoorwayFocus = { taskId ->
                                     if (taskId.isNotBlank()) {
