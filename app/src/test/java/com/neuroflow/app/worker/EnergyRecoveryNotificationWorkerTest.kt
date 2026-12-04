@@ -52,10 +52,14 @@ class EnergyRecoveryNotificationWorkerTest {
     }
 
     @Test
-    fun `createNotificationChannels registers energy recovery channel`() {
-        val channel = notificationManager.getNotificationChannel(CHANNEL_RECOVERY)
+    fun `createNotificationChannels registers check-ins and wellness channel`() {
+        val expectedChannelId = NotificationSoundManager.activeChannelId(
+            UserPreferences(),
+            NotificationCategory.CHECK_INS
+        )
+        val channel = notificationManager.getNotificationChannel(expectedChannelId)
         assertNotNull(channel)
-        assertEquals("Energy Recovery Breaks", channel?.name?.toString())
+        assertEquals(NotificationCategory.CHECK_INS.displayName, channel?.name?.toString())
     }
 
     @Test
@@ -138,7 +142,11 @@ class EnergyRecoveryNotificationWorkerTest {
         val shadowNm = Shadows.shadowOf(notificationManager)
         val posted = shadowNm.getNotification(EnergyRecoveryNotificationWorker.NOTIFICATION_ID_RECOVERY)
         assertNotNull("Expected break suggestion notification to be posted", posted)
-        assertTrue(posted!!.channelId == CHANNEL_RECOVERY)
+        val expectedChannelId = NotificationSoundManager.activeChannelId(
+            UserPreferences(),
+            NotificationCategory.CHECK_INS
+        )
+        assertEquals(expectedChannelId, posted!!.channelId)
         coVerify(exactly = 1) { prefsStore.recordRecoveryAlertSent(any()) }
     }
 

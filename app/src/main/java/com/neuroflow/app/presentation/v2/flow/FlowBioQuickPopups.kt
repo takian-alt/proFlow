@@ -18,10 +18,13 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.LocalCafe
@@ -49,11 +52,16 @@ import com.neuroflow.app.domain.assistant.EnergyBoostDeltaBanner
 import com.neuroflow.app.domain.assistant.EnergyBoosterEngine
 import com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation
 import com.neuroflow.app.domain.assistant.EnergyBoosterType
+import com.neuroflow.app.domain.assistant.SmartAssistantCodecs
+import com.neuroflow.app.data.local.PhysiologicalEventLog
 import com.neuroflow.app.data.local.PhysiologicalEventType
 import com.neuroflow.app.domain.service.CognitiveBlockWindow
 import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.domain.service.StimulantDoseBout
 import com.neuroflow.app.domain.service.StimulantType
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import androidx.compose.ui.graphics.Brush
@@ -851,7 +859,7 @@ fun BoostEnergyPopupContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun BioLogPopupContent(
     stimulantDoses: List<StimulantDoseBout>,
@@ -867,15 +875,215 @@ fun BioLogPopupContent(
     onClearStimulants: () -> Unit,
     onLogPhysiologicalEvent: (PhysiologicalEventType) -> Unit,
     onClearPhysiologicalEvents: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    todayPhysiologicalLogs: List<PhysiologicalEventLog> = emptyList(),
+    onLogStimulantAtTime: ((StimulantType, Long) -> Unit)? = null,
+    onUpdateStimulantDoseTime: ((StimulantDoseBout, Long) -> Unit)? = null,
+    onLogPhysiologicalEventAtTime: ((PhysiologicalEventType, Long) -> Unit)? = null,
+    onUpdatePhysiologicalEventTime: ((PhysiologicalEventLog, Long) -> Unit)? = null,
+    onRemovePhysiologicalEvent: ((PhysiologicalEventLog) -> Unit)? = null
 ) {
+    val zoneId = remember { ZoneId.systemDefault() }
     var showDoseHistoryDialog by remember { mutableStateOf(false) }
+
+    // Time selector state: 0 = Now, 1 = 15m ago, 2 = 30m ago, 3 = 1h ago, -1 = Exact picked time
+    var selectedTimePresetIndex by remember { mutableIntStateOf(0) }
+    var customLogTimestampMillis by remember { mutableLongStateOf(nowMillis) }
+    var showLogTimePicker by remember { mutableStateOf(false) }
+    var logTimeValidationError by remember { mutableStateOf<String?>(null) }
+
+    // Individual log item timestamp editing state
+    var editingPhysLog by remember { mutableStateOf<PhysiologicalEventLog?>(null) }
+    var editingStimDose by remember { mutableStateOf<StimulantDoseBout?>(null) }
+
+    val timePresetOptions = remember {
+        listOf(
+            "Now" to 0L,
+            "15m ago" to 15 * 60_000L,
+            "30m ago" to 30 * 60_000L,
+            "1h ago" to 60 * 60_000L
+        )
+    }
+
+    fun resolveSelectedLogTimestamp(): Long {
+        val freshNow = System.currentTimeMillis()
+        val preset = timePresetOptions.getOrNull(selectedTimePresetIndex)
+        return if (preset != null) {
+            (freshNow - preset.second).coerceAtMost(freshNow)
+        } else {
+            customLogTimestampMillis.coerceAtMost(freshNow)
+        }
+    }
+
+    fun dispatchStimulantLog(type: StimulantType) {
+        if (selectedTimePresetIndex == 0 || onLogStimulantAtTime == null) {
+            onLogStimulant(type)
+        } else {
+            onLogStimulantAtTime(type, resolveSelectedLogTimestamp())
+        }
+    }
+
+    fun dispatchPhysLog(type: PhysiologicalEventType) {
+        if (selectedTimePresetIndex == 0 || onLogPhysiologicalEventAtTime == null) {
+            onLogPhysiologicalEvent(type)
+        } else {
+            onLogPhysiologicalEventAtTime(type, resolveSelectedLogTimestamp())
+        }
+    }
 
     if (showDoseHistoryDialog) {
         ActiveDoseHistoryDialog(
             stimulantDoses = stimulantDoses,
             onDismiss = { showDoseHistoryDialog = false },
             onRemoveDose = onRemoveStimulantDose
+        )
+    }
+
+    // M3 TimePicker for choosing custom log time for new entries
+    if (showLogTimePicker) {
+        val seedZdt = Instant.ofEpochMilli(
+            if (selectedTimePresetIndex == -1) customLogTimestampMillis else System.currentTimeMillis()
+        ).atZone(zoneId)
+        val pickerState = rememberTimePickerState(
+            initialHour = seedZdt.hour,
+            initialMinute = seedZdt.minute
+        )
+        AlertDialog(
+            onDismissRequest = { showLogTimePicker = false },
+            title = {
+                Text(
+                    text = "When did this happen?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TimePicker(state = pickerState)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val freshNow = System.currentTimeMillis()
+                        val todayDate = Instant.ofEpochMilli(freshNow).atZone(zoneId).toLocalDate()
+                        val pickedMs = todayDate
+                            .atTime(LocalTime.of(pickerState.hour, pickerState.minute))
+                            .atZone(zoneId)
+                            .toInstant()
+                            .toEpochMilli()
+                        showLogTimePicker = false
+                        if (pickedMs > freshNow + 60_000L) {
+                            logTimeValidationError = "Pick a time earlier today — future events can't be logged yet."
+                        } else {
+                            customLogTimestampMillis = pickedMs
+                            selectedTimePresetIndex = -1
+                            logTimeValidationError = null
+                        }
+                    }
+                ) {
+                    Text("Use Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogTimePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // M3 TimePicker for editing an existing physiological log's timestamp
+    editingPhysLog?.let { targetLog ->
+        val seedZdt = Instant.ofEpochMilli(targetLog.timestampMillis).atZone(zoneId)
+        val pickerState = rememberTimePickerState(
+            initialHour = seedZdt.hour,
+            initialMinute = seedZdt.minute
+        )
+        AlertDialog(
+            onDismissRequest = { editingPhysLog = null },
+            title = {
+                Text(
+                    text = "Edit ${physEventDisplayLabel(targetLog.type)} Time",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TimePicker(state = pickerState)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val freshNow = System.currentTimeMillis()
+                        val logDate = Instant.ofEpochMilli(targetLog.timestampMillis).atZone(zoneId).toLocalDate()
+                        val updatedMs = logDate
+                            .atTime(LocalTime.of(pickerState.hour, pickerState.minute))
+                            .atZone(zoneId)
+                            .toInstant()
+                            .toEpochMilli()
+                            .coerceAtMost(freshNow)
+                        onUpdatePhysiologicalEventTime?.invoke(targetLog, updatedMs)
+                        editingPhysLog = null
+                    }
+                ) {
+                    Text("Save Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingPhysLog = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // M3 TimePicker for editing an existing stimulant dose timestamp
+    editingStimDose?.let { targetDose ->
+        val seedZdt = Instant.ofEpochMilli(targetDose.timestampMillis).atZone(zoneId)
+        val pickerState = rememberTimePickerState(
+            initialHour = seedZdt.hour,
+            initialMinute = seedZdt.minute
+        )
+        AlertDialog(
+            onDismissRequest = { editingStimDose = null },
+            title = {
+                Text(
+                    text = "Edit Dose Time",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TimePicker(state = pickerState)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val freshNow = System.currentTimeMillis()
+                        val doseDate = Instant.ofEpochMilli(targetDose.timestampMillis).atZone(zoneId).toLocalDate()
+                        val updatedMs = doseDate
+                            .atTime(LocalTime.of(pickerState.hour, pickerState.minute))
+                            .atZone(zoneId)
+                            .toInstant()
+                            .toEpochMilli()
+                            .coerceAtMost(freshNow)
+                        onUpdateStimulantDoseTime?.invoke(targetDose, updatedMs)
+                        editingStimDose = null
+                    }
+                ) {
+                    Text("Save Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingStimDose = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -977,6 +1185,119 @@ fun BioLogPopupContent(
             }
         }
 
+        // Log Time Selector strip (Now, presets, or Exact clock time)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("biolog_time_selector_card"),
+            shape = RoundedCornerShape(14.dp),
+            color = NeuroFlowPaletteV2.SurfaceCard,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (selectedTimePresetIndex == -1) {
+                    NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.55f)
+                } else {
+                    NeuroFlowPaletteV2.BorderSubtle
+                }
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val activeTimeLabel = if (selectedTimePresetIndex == 0) {
+                    "Logging at: Now"
+                } else {
+                    "Logging at: ${SmartAssistantCodecs.formatTimestampShort(resolveSelectedLogTimestamp(), zoneId)}"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "EVENT TIME",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = NeuroFlowPaletteV2.TextSecondary,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = activeTimeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowPaletteV2.ReboundCyan
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    timePresetOptions.forEachIndexed { idx, (label, _) ->
+                        val isSelected = selectedTimePresetIndex == idx
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                selectedTimePresetIndex = idx
+                                logTimeValidationError = null
+                            },
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("biolog_time_preset_$idx")
+                        )
+                    }
+                    val isExactSelected = selectedTimePresetIndex == -1
+                    OutlinedButton(
+                        onClick = { showLogTimePicker = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isExactSelected) NeuroFlowPaletteV2.ReboundCyan else NeuroFlowPaletteV2.BorderSubtle
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isExactSelected) NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.16f) else Color.Transparent,
+                            contentColor = if (isExactSelected) NeuroFlowPaletteV2.ReboundCyan else NeuroFlowThemeV2Colors.TextPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("biolog_pick_exact_time_btn")
+                    ) {
+                        Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isExactSelected) {
+                                SmartAssistantCodecs.formatTimestampShort(customLogTimestampMillis, zoneId)
+                            } else {
+                                "Pick time"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                logTimeValidationError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeuroFlowThemeV2Colors.RoseCoral,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
         ActiveBiophysicalImpulseStrip(
             cognitiveBlocks = cognitiveBlocks,
             activePlasmaMg = activePlasmaMg,
@@ -1031,28 +1352,28 @@ fun BioLogPopupContent(
                     icon = Icons.Default.LocalCafe,
                     iconTint = NeuroFlowPaletteV2.PeakAmber,
                     testTag = "biolog_stim_coffee",
-                    onClick = { onLogStimulant(StimulantType.CAFFEINE) }
+                    onClick = { dispatchStimulantLog(StimulantType.CAFFEINE) }
                 )
                 PopupActionChip(
                     label = "+ Green Tea (50mg)",
                     icon = Icons.Default.Spa,
                     iconTint = NeuroFlowPaletteV2.OptimalEmerald,
                     testTag = "biolog_stim_greentea",
-                    onClick = { onLogStimulant(StimulantType.GREEN_TEA_L_THEANINE) }
+                    onClick = { dispatchStimulantLog(StimulantType.GREEN_TEA_L_THEANINE) }
                 )
                 PopupActionChip(
                     label = "+ Meds IR (10mg)",
                     icon = Icons.Default.Medication,
                     iconTint = NeuroFlowPaletteV2.ReboundCyan,
                     testTag = "biolog_stim_meds_ir",
-                    onClick = { onLogStimulant(StimulantType.PRESCRIPTION_STIMULANT_IR) }
+                    onClick = { dispatchStimulantLog(StimulantType.PRESCRIPTION_STIMULANT_IR) }
                 )
                 PopupActionChip(
                     label = "+ Meds XR (20mg)",
                     icon = Icons.Default.Medication,
                     iconTint = NeuroFlowPaletteV2.DipIndigo,
                     testTag = "biolog_stim_meds_xr",
-                    onClick = { onLogStimulant(StimulantType.PRESCRIPTION_STIMULANT_XR) }
+                    onClick = { dispatchStimulantLog(StimulantType.PRESCRIPTION_STIMULANT_XR) }
                 )
             }
         }
@@ -1095,6 +1416,7 @@ fun BioLogPopupContent(
                 }
             }
 
+            val ignoreCooldownForCustomTime = selectedTimePresetIndex != 0
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1105,67 +1427,264 @@ fun BioLogPopupContent(
                     cooldownPrefix = "Water",
                     icon = Icons.Default.WaterDrop,
                     iconTint = NeuroFlowPaletteV2.ReboundCyan,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.HYDRATION] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.HYDRATION] ?: 0),
                     testTag = "bio_quick_log_water",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.HYDRATION) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.HYDRATION) }
                 )
                 PopupCooldownBioChip(
                     readyLabel = "+ Snack",
                     cooldownPrefix = "Snack",
                     icon = Icons.Default.Restaurant,
                     iconTint = NeuroFlowPaletteV2.OptimalEmerald,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.SNACK] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.SNACK] ?: 0),
                     testTag = "bio_quick_log_snack",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.SNACK) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.SNACK) }
                 )
                 PopupCooldownBioChip(
                     readyLabel = "+ Walk",
                     cooldownPrefix = "Walk",
                     icon = Icons.AutoMirrored.Filled.DirectionsWalk,
                     iconTint = NeuroFlowPaletteV2.PeakAmber,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.SUNLIGHT_WALK] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.SUNLIGHT_WALK] ?: 0),
                     testTag = "bio_quick_log_walk",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.SUNLIGHT_WALK) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.SUNLIGHT_WALK) }
                 )
                 PopupCooldownBioChip(
                     readyLabel = "+ 10m Rest",
                     cooldownPrefix = "Rest",
                     icon = Icons.Default.SelfImprovement,
                     iconTint = NeuroFlowPaletteV2.OptimalEmerald,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.REST_BREAK] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.REST_BREAK] ?: 0),
                     testTag = "bio_quick_log_rest",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.REST_BREAK) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.REST_BREAK) }
                 )
                 PopupCooldownBioChip(
-                    readyLabel = "+ Meal Dip",
+                    readyLabel = "+ Meal",
                     cooldownPrefix = "Meal",
                     icon = Icons.Default.Restaurant,
                     iconTint = NeuroFlowPaletteV2.PeakAmber,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.MEAL] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.MEAL] ?: 0),
                     testTag = "bio_quick_log_meal",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.MEAL) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.MEAL) }
                 )
                 PopupCooldownBioChip(
                     readyLabel = "+ Workout",
                     cooldownPrefix = "Workout",
                     icon = Icons.AutoMirrored.Filled.DirectionsRun,
                     iconTint = NeuroFlowPaletteV2.ReboundCyan,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.WORKOUT] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.WORKOUT] ?: 0),
                     testTag = "bio_quick_log_workout",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.WORKOUT) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.WORKOUT) }
                 )
                 PopupCooldownBioChip(
                     readyLabel = "+ 20m Nap",
                     cooldownPrefix = "Nap",
                     icon = Icons.Default.Bedtime,
                     iconTint = NeuroFlowPaletteV2.OptimalEmerald,
-                    cooldownMinutes = physEventCooldownMinutes[PhysiologicalEventType.NAP] ?: 0,
+                    cooldownMinutes = if (ignoreCooldownForCustomTime) 0 else (physEventCooldownMinutes[PhysiologicalEventType.NAP] ?: 0),
                     testTag = "bio_quick_log_nap",
-                    onClick = { onLogPhysiologicalEvent(PhysiologicalEventType.NAP) }
+                    onClick = { dispatchPhysLog(PhysiologicalEventType.NAP) }
                 )
             }
         }
+
+        // Today's Logged Bio Events & Doses (individual Edit Time + Delete)
+        if (todayPhysiologicalLogs.isNotEmpty() || stimulantDoses.isNotEmpty()) {
+            HorizontalDivider(color = NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.5f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("biolog_today_history_section"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "TODAY'S LOGGED EVENTS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = NeuroFlowPaletteV2.TextSecondary,
+                    letterSpacing = 0.8.sp
+                )
+
+                todayPhysiologicalLogs.take(10).forEach { log ->
+                    val slotTag = log.sourceCheckInType
+                        ?.lowercase()
+                        ?.replace('_', ' ')
+                        ?.replaceFirstChar { it.uppercase() }
+                    val title = if (slotTag != null && log.type == PhysiologicalEventType.MEAL) {
+                        slotTag
+                    } else {
+                        physEventDisplayLabel(log.type)
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("biolog_history_row_${log.type.name.lowercase()}_${log.timestampMillis}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = NeuroFlowPaletteV2.SurfaceCard,
+                        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.7f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(text = physEventEmoji(log.type), fontSize = 16.sp)
+                                Column {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeuroFlowThemeV2Colors.TextPrimary
+                                    )
+                                    Text(
+                                        text = SmartAssistantCodecs.formatTimestampShort(log.timestampMillis, zoneId),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = NeuroFlowPaletteV2.ReboundCyan,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (onUpdatePhysiologicalEventTime != null) {
+                                    IconButton(
+                                        onClick = { editingPhysLog = log },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("biolog_edit_${log.type.name.lowercase()}_${log.timestampMillis}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Edit $title time",
+                                            tint = NeuroFlowPaletteV2.TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                if (onRemovePhysiologicalEvent != null) {
+                                    IconButton(
+                                        onClick = { onRemovePhysiologicalEvent(log) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("biolog_delete_${log.type.name.lowercase()}_${log.timestampMillis}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete $title log",
+                                            tint = NeuroFlowThemeV2Colors.RoseCoral,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                stimulantDoses.sortedByDescending { it.timestampMillis }.take(6).forEach { dose ->
+                    val doseTitle = when (dose.type) {
+                        StimulantType.CAFFEINE -> "Coffee (${dose.doseMg.roundToInt()}mg)"
+                        StimulantType.GREEN_TEA_L_THEANINE -> "Green Tea (${dose.doseMg.roundToInt()}mg)"
+                        StimulantType.PRESCRIPTION_STIMULANT_IR -> "Meds IR (${dose.doseMg.roundToInt()}mg)"
+                        StimulantType.PRESCRIPTION_STIMULANT_XR -> "Meds XR (${dose.doseMg.roundToInt()}mg)"
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = NeuroFlowPaletteV2.SurfaceCard,
+                        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.7f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (dose.type == StimulantType.GREEN_TEA_L_THEANINE) "🍵" else "☕",
+                                    fontSize = 16.sp
+                                )
+                                Column {
+                                    Text(
+                                        text = doseTitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeuroFlowThemeV2Colors.TextPrimary
+                                    )
+                                    Text(
+                                        text = SmartAssistantCodecs.formatTimestampShort(dose.timestampMillis, zoneId),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = NeuroFlowPaletteV2.PeakAmber,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (onUpdateStimulantDoseTime != null) {
+                                    IconButton(
+                                        onClick = { editingStimDose = dose },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Edit $doseTitle time",
+                                            tint = NeuroFlowPaletteV2.TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveStimulantDose(dose) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete $doseTitle log",
+                                        tint = NeuroFlowThemeV2Colors.RoseCoral,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+private fun physEventDisplayLabel(type: PhysiologicalEventType): String = when (type) {
+    PhysiologicalEventType.MEAL -> "Meal"
+    PhysiologicalEventType.SNACK -> "Balanced Snack"
+    PhysiologicalEventType.WORKOUT -> "Workout"
+    PhysiologicalEventType.NAP -> "Power Nap"
+    PhysiologicalEventType.HYDRATION -> "Hydration"
+    PhysiologicalEventType.SUNLIGHT_WALK -> "Sunlight Walk"
+    PhysiologicalEventType.REST_BREAK -> "Rest Break"
+    PhysiologicalEventType.WIND_DOWN -> "Sleep Wind-Down"
+}
+
+private fun physEventEmoji(type: PhysiologicalEventType): String = when (type) {
+    PhysiologicalEventType.MEAL -> "🍽️"
+    PhysiologicalEventType.SNACK -> "🥜"
+    PhysiologicalEventType.WORKOUT -> "🏃"
+    PhysiologicalEventType.NAP -> "💤"
+    PhysiologicalEventType.HYDRATION -> "💧"
+    PhysiologicalEventType.SUNLIGHT_WALK -> "☀️"
+    PhysiologicalEventType.REST_BREAK -> "🌿"
+    PhysiologicalEventType.WIND_DOWN -> "🌙"
 }
 
 @OptIn(ExperimentalLayoutApi::class)

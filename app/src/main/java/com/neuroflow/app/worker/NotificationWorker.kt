@@ -148,41 +148,11 @@ fun scheduleNotificationWorkers(context: Context, prefs: UserPreferences) {
     }
 }
 
-fun createNotificationChannels(context: Context) {
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-    val taskChannel = NotificationChannel(
-        CHANNEL_TASKS, "Task Reminders", NotificationManager.IMPORTANCE_HIGH
-    ).apply { description = "Reminders for upcoming task deadlines" }
-
-    val focusChannel = NotificationChannel(
-        CHANNEL_FOCUS, "Focus & Streaks", NotificationManager.IMPORTANCE_DEFAULT
-    ).apply { description = "Focus time and streak notifications" }
-
-    val dailyChannel = NotificationChannel(
-        CHANNEL_DAILY, "Daily Plan", NotificationManager.IMPORTANCE_DEFAULT
-    ).apply { description = "Morning planning notifications" }
-
-    val autonomyNudgeChannel = NotificationChannel(
-        "autonomy_nudge", "Autonomy Nudges", NotificationManager.IMPORTANCE_DEFAULT
-    ).apply { description = "Gentle nudges when a task hasn't been started" }
-
-    val recoveryChannel = NotificationChannel(
-        CHANNEL_RECOVERY, "Energy Recovery Breaks", NotificationManager.IMPORTANCE_DEFAULT
-    ).apply { description = "Short-break alerts when predicted energy drops below your recovery threshold" }
-
-    val wellnessNudgesChannel = ProactiveWellnessNotificationService.buildChannel()
-
-    manager.createNotificationChannels(
-        listOf(
-            taskChannel,
-            focusChannel,
-            dailyChannel,
-            autonomyNudgeChannel,
-            recoveryChannel,
-            wellnessNudgesChannel
-        )
-    )
+fun createNotificationChannels(
+    context: Context,
+    prefs: UserPreferences = UserPreferences()
+) {
+    NotificationSoundManager.syncChannels(context, prefs)
 }
 
 @HiltWorker
@@ -300,7 +270,7 @@ class DailyPlanWorker @AssistedInject constructor(
                 showNotification(
                     "Your top tasks today",
                     "Your $countText: $taskNames. Tap to confirm.",
-                    CHANNEL_DAILY
+                    prefs
                 )
             }
             Result.success()
@@ -311,9 +281,14 @@ class DailyPlanWorker @AssistedInject constructor(
         Result.failure()
     }
 
-    private fun showNotification(title: String, message: String, channelId: String) {
+    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = NotificationSoundManager.ensureChannelForCategory(
+                applicationContext,
+                prefs,
+                NotificationCategory.CHECK_INS
+            )
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_SCHEDULE"
                 putExtra("notificationId", NOTIFICATION_ID_DAILY_PLAN)
@@ -325,14 +300,18 @@ class DailyPlanWorker @AssistedInject constructor(
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val notification = NotificationCompat.Builder(applicationContext, channelId)
+            val builder = NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-                .build()
+            val notification = NotificationSoundManager.applyAlertStyle(
+                builder,
+                applicationContext,
+                prefs,
+                NotificationCategory.CHECK_INS
+            ).build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS
@@ -384,7 +363,7 @@ class StreakCheckWorker @AssistedInject constructor(
             showNotification(
                 "Streak at risk! 🔥",
                 "Your ${prefs.dailyStreak}-day streak ends tonight. Complete 1 task!",
-                CHANNEL_FOCUS
+                prefs
             )
         }
 
@@ -395,9 +374,14 @@ class StreakCheckWorker @AssistedInject constructor(
         Result.failure()
     }
 
-    private fun showNotification(title: String, message: String, channelId: String) {
+    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = NotificationSoundManager.ensureChannelForCategory(
+                applicationContext,
+                prefs,
+                NotificationCategory.FOCUS
+            )
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_FOCUS"
                 putExtra("notificationId", NOTIFICATION_ID_STREAK)
@@ -409,14 +393,18 @@ class StreakCheckWorker @AssistedInject constructor(
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val notification = NotificationCompat.Builder(applicationContext, channelId)
+            val builder = NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-                .build()
+            val notification = NotificationSoundManager.applyAlertStyle(
+                builder,
+                applicationContext,
+                prefs,
+                NotificationCategory.FOCUS
+            ).build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS
@@ -475,7 +463,7 @@ class DeadlineEscalationWorker @AssistedInject constructor(
                 showNotification(
                     "⚠️ ${urgentTasks.size} task${if (urgentTasks.size > 1) "s" else ""} due soon",
                     "$names$more — escalated to Do First.",
-                    CHANNEL_TASKS
+                    prefs
                 )
             }
 
@@ -487,9 +475,14 @@ class DeadlineEscalationWorker @AssistedInject constructor(
         Result.failure()
     }
 
-    private fun showNotification(title: String, message: String, channelId: String) {
+    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = NotificationSoundManager.ensureChannelForCategory(
+                applicationContext,
+                prefs,
+                NotificationCategory.DEADLINES
+            )
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_SCHEDULE"
                 putExtra("notificationId", NOTIFICATION_ID_ESCALATION)
@@ -501,14 +494,18 @@ class DeadlineEscalationWorker @AssistedInject constructor(
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val notification = NotificationCompat.Builder(applicationContext, channelId)
+            val builder = NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-                .build()
+            val notification = NotificationSoundManager.applyAlertStyle(
+                builder,
+                applicationContext,
+                prefs,
+                NotificationCategory.DEADLINES
+            ).build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS
@@ -569,7 +566,7 @@ class TaskReminderWorker @AssistedInject constructor(
             showNotification(
                 notificationTitle,
                 taskTitle,
-                CHANNEL_TASKS
+                prefs
             )
 
             Result.success()
@@ -580,9 +577,14 @@ class TaskReminderWorker @AssistedInject constructor(
         }
     }
 
-    private fun showNotification(title: String, message: String, channelId: String) {
+    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = NotificationSoundManager.ensureChannelForCategory(
+                applicationContext,
+                prefs,
+                NotificationCategory.DEADLINES
+            )
             val taskId = inputData.getString("taskId") ?: ""
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_FOCUS"
@@ -596,14 +598,18 @@ class TaskReminderWorker @AssistedInject constructor(
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val notification = NotificationCompat.Builder(applicationContext, channelId)
+            val builder = NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-                .build()
+            val notification = NotificationSoundManager.applyAlertStyle(
+                builder,
+                applicationContext,
+                prefs,
+                NotificationCategory.DEADLINES
+            ).build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS

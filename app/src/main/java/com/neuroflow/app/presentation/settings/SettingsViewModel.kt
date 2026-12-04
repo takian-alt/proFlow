@@ -19,6 +19,10 @@ import com.neuroflow.app.domain.service.DefaultCircadianEnergyService
 import com.neuroflow.app.domain.repository.SleepPressureRepository
 import com.neuroflow.app.data.calendar.AvailableCalendar
 import com.neuroflow.app.data.calendar.CalendarSyncRepository
+import com.neuroflow.app.worker.NotificationCategory
+import com.neuroflow.app.worker.NotificationSoundManager
+import com.neuroflow.app.worker.NotificationSoundProfile
+import com.neuroflow.app.worker.NotificationVibrationMode
 import com.neuroflow.app.worker.scheduleNotificationWorkers
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -323,6 +327,17 @@ class SettingsViewModel @Inject constructor(
                     before.energyRecoveryAlertsEnabled != after.energyRecoveryAlertsEnabled ||
                     before.wellnessNudgesEnabled != after.wellnessNudgesEnabled
 
+            val soundOrAlertChanged =
+                before.deadlinesSoundProfile != after.deadlinesSoundProfile ||
+                    before.focusSoundProfile != after.focusSoundProfile ||
+                    before.checkInsSoundProfile != after.checkInsSoundProfile ||
+                    before.notificationVibrationMode != after.notificationVibrationMode ||
+                    before.notificationHeadsUpEnabled != after.notificationHeadsUpEnabled
+
+            if (soundOrAlertChanged) {
+                NotificationSoundManager.syncChannels(context, after)
+            }
+
             if (scheduleChanged) {
                 scheduleNotificationWorkers(context, after)
             }
@@ -342,11 +357,51 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    private val _notificationTestStatus = MutableStateFlow<String?>(null)
+    val notificationTestStatus: StateFlow<String?> = _notificationTestStatus.asStateFlow()
+
+    fun previewNotificationSound(
+        profile: NotificationSoundProfile,
+        includeVibration: Boolean = true
+    ) {
+        val vibration = if (includeVibration) {
+            NotificationSoundManager.resolveVibrationMode(preferences.value)
+        } else {
+            null
+        }
+        NotificationSoundManager.playPreview(context, profile, vibration)
+    }
+
+    fun previewVibrationMode(mode: NotificationVibrationMode) {
+        NotificationSoundManager.triggerPreviewVibration(context, mode)
+    }
+
+    fun sendTestNotification(category: NotificationCategory): Boolean {
+        val prefs = preferences.value
+        val posted = NotificationSoundManager.sendTestNotification(context, prefs, category)
+        _notificationTestStatus.value = if (posted) {
+            val profile = NotificationSoundManager.resolveProfileForCategory(prefs, category)
+            "Sent ${category.shortLabel} test (${profile.label})"
+        } else {
+            "Enable notification permission to receive test alerts"
+        }
+        return posted
+    }
+
+    fun clearNotificationTestStatus() {
+        _notificationTestStatus.value = null
+    }
+
     fun sendTestWellnessNudge() {
         com.neuroflow.app.worker.ProactiveWellnessNotificationService.enqueueImmediateWork(
             context = context,
             forcePreview = true
         )
+    }
+
+    override fun onCleared() {
+        NotificationSoundManager.stopPreview()
+        super.onCleared()
     }
 
     fun setTheme(theme: AppTheme) {

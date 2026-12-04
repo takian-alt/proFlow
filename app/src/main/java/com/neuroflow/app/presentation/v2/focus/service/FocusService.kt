@@ -20,6 +20,8 @@ import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.presentation.v2.focus.FocusDndHelper
 import com.neuroflow.app.presentation.v2.focus.engine.FocusTimingCalculator
+import com.neuroflow.app.worker.NotificationCategory
+import com.neuroflow.app.worker.NotificationSoundManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
@@ -348,12 +350,17 @@ class FocusService : Service() {
             )
 
             val title = if (taskTitle.isNotBlank()) taskTitle else "Deep Focus"
-            val notif = NotificationCompat.Builder(this, CHANNEL_ID_COMPLETED)
+            val completedChannelId = NotificationSoundManager.resolveLiveChannelId(
+                context = this,
+                category = NotificationCategory.FOCUS
+            )
+            val notif = NotificationCompat.Builder(this, completedChannelId)
                 .setContentTitle("🎯 Sprint Complete: $title")
                 .setContentText("Great job completing your sprint! Tap to keep going or take a rest.")
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setOngoing(false)
                 .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(contentPendingIntent)
@@ -486,18 +493,12 @@ class FocusService : Service() {
                     enableVibration(false)
                     setSound(null, null)
                 }
-                val completedChannel = NotificationChannel(
-                    CHANNEL_ID_COMPLETED,
-                    CHANNEL_NAME_COMPLETED,
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Alerts when your deep focus sprint timer completes"
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                    enableVibration(true)
-                }
                 val nm = getSystemService(NotificationManager::class.java)
                 nm?.createNotificationChannel(liveChannel)
-                nm?.createNotificationChannel(completedChannel)
+                NotificationSoundManager.resolveLiveChannelId(
+                    context = this,
+                    category = NotificationCategory.FOCUS
+                )
             }
         } catch (_: Throwable) {
             // Defensive: headless / unit test

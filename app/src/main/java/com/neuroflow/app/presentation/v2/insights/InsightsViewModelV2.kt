@@ -7,22 +7,29 @@ import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
+import com.neuroflow.app.data.repository.GoalRepository
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.data.repository.UlyssesContractRepository
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
+import com.neuroflow.app.domain.assistant.SmartAssistantBriefEngine
+import com.neuroflow.app.domain.assistant.SmartAssistantBriefModel
 import com.neuroflow.app.domain.engine.AnalyticsEngine
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.EnergyUiModel
 import com.neuroflow.app.domain.model.FatigueZone
 import com.neuroflow.app.domain.model.computeEnergyUiState
 import com.neuroflow.app.domain.scheduler.BehavioralInsightsEngine
+import com.neuroflow.app.domain.service.ChronotypeProfile
 import com.neuroflow.app.domain.service.CircadianEnergyService
 import com.neuroflow.app.domain.service.DefaultCircadianEnergyService
+import com.neuroflow.app.presentation.v2.focus.service.FocusService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Calendar
 import javax.inject.Inject
 
@@ -55,6 +62,7 @@ data class InsightsUiStateV2(
     val neuroscienceInterventions: List<String> = emptyList(),
     val plainEnglishTakeaways: List<String> = emptyList(),
     val plainEnglishEstimationNote: String = "",
+    val assistantBrief: SmartAssistantBriefModel = SmartAssistantBriefModel(),
     val isLoading: Boolean = true
 )
 
@@ -68,7 +76,8 @@ class InsightsViewModelV2 @Inject constructor(
     private val circadianEnergyService: CircadianEnergyService = DefaultCircadianEnergyService(),
     private val sleepTelemetryRepository: SleepTelemetryRepository? = null,
     private val geminiAiOnlineService: com.neuroflow.app.domain.service.GeminiAiOnlineService = com.neuroflow.app.domain.service.DefaultGeminiAiOnlineService(),
-    private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null
+    private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null,
+    private val goalRepository: GoalRepository? = null
 ) : ViewModel() {
 
     private val _isCalibratingCoach = MutableStateFlow(false)
@@ -134,9 +143,14 @@ class InsightsViewModelV2 @Inject constructor(
         contractRepository.observeActive(),
         combine(
             sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList()),
+            goalRepository?.observeAll() ?: flowOf(emptyList()),
+            FocusService.activeSession,
             clockTicker?.currentMinuteTick ?: flowOf(0L)
-        ) { sleepLogs, _ -> sleepLogs }
-    ) { allTasks, allSessions, prefs, activeContracts, sleepLogs ->
+        ) { sleepLogs, allGoals, activeFocus, _ ->
+            Triple(sleepLogs, allGoals, activeFocus)
+        }
+    ) { allTasks, allSessions, prefs, activeContracts, liveBundle ->
+        val (sleepLogs, allGoals, activeFocus) = liveBundle
         val now = System.currentTimeMillis()
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -205,12 +219,50 @@ class InsightsViewModelV2 @Inject constructor(
         } else 95
 
         // Calculate continuous Borbély circadian snapshot & energyUi
-        val (_, energyUi) = computeEnergyUiState(
+        val (circadianSnapshot, energyUi) = computeEnergyUiState(
             circadianEnergyService = circadianEnergyService,
             sleepTelemetryRepository = sleepTelemetryRepository,
             prefs = prefs,
             sleepLogs = sleepLogs,
             nowMillis = now
+        )
+
+        val zoneId = ZoneId.systemDefault()
+        val todayLocalDate = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
+        val latestSleep = sleepLogs
+            .filter { it.endAt <= now + 3_600_000L && it.durationMinutes in 60..960 }
+            .maxByOrNull { it.endAt }
+        val wakeTimeForTimeline = latestSleep?.endAt?.takeIf { it >= startOfToday - 4 * 3_600_000L }
+            ?: todayLocalDate.atTime(prefs.wakeUpHour.coerceIn(0, 23), 0).atZone(zoneId).toInstant().toEpochMilli()
+        val sleepDurForTimeline = latestSleep?.durationMinutes ?: 450
+        val dayTimeline = runCatching {
+            circadianEnergyService.projectDayTimeline(
+                dayStartMillis = startOfToday,
+                wakeTimeMillis = wakeTimeForTimeline,
+                lastSleepDurationMinutes = sleepDurForTimeline,
+                stepMinutes = 30,
+                zoneId = zoneId,
+                chronotype = ChronotypeProfile.fromString(prefs.manualChronotype?.takeIf { it.isNotBlank() } ?: prefs.quizChronotype),
+                stimulantDoses = com.neuroflow.app.data.local.parseStimulantLogs(prefs.stimulantLogsJson)
+            )
+        }.getOrElse { emptyList() }
+
+        val assistantBrief = SmartAssistantBriefEngine.buildBrief(
+            nowMillis = now,
+            zoneId = zoneId,
+            prefs = prefs,
+            snapshot = circadianSnapshot,
+            energyUi = energyUi,
+            dayTimeline = dayTimeline,
+            allTasks = allTasks,
+            allGoals = allGoals,
+            allSessions = allSessions,
+            sleepLogs = sleepLogs,
+            activeFocusTitle = activeFocus?.taskTitle,
+            activeFocusRemainingMinutes = activeFocus?.let { ((it.remainingSeconds + 59L) / 60L).toInt() },
+            activeFocusPaused = activeFocus?.isPaused == true,
+            todayFocusMinutes = todayFocusMinutes,
+            appSwitchesToday = appSwitches
         )
 
         // Compute full AnalyticsSummary with real sessions off the main thread
@@ -315,6 +367,7 @@ class InsightsViewModelV2 @Inject constructor(
             neuroscienceInterventions = interventions,
             plainEnglishTakeaways = takeaways.take(3),
             plainEnglishEstimationNote = estimationNote,
+            assistantBrief = assistantBrief,
             isLoading = false
         )
     }

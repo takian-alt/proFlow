@@ -51,6 +51,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.TaskStatus
@@ -60,6 +61,7 @@ import com.neuroflow.app.presentation.v2.composer.SmartTaskComposerSheetV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -1836,11 +1838,22 @@ private fun buildOutlineHierarchy(tasks: List<TaskEntity>): List<OutlineRowItem>
 }
 
 internal fun formatGoalDeadlineLabel(millis: Long): String {
-    val today = startOfLocalDay(System.currentTimeMillis())
+    val nowMillis = System.currentTimeMillis()
+    val today = startOfLocalDay(nowMillis)
     val day = startOfLocalDay(millis)
-    return when {
+    val nowYear = Calendar.getInstance().apply { timeInMillis = nowMillis }.get(Calendar.YEAR)
+    val targetYear = Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.YEAR)
+    val datePart = when {
         day == today -> "Today"
         day == today + ONE_DAY_MILLIS -> "Tomorrow"
+        nowYear == targetYear -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))
         else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
+    }
+    val timeOffset = localTimeOfDayOffset(millis)
+    return if (timeOffset > 0L) {
+        val timePart = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(millis))
+        "$datePart · $timePart"
+    } else {
+        datePart
     }
 }

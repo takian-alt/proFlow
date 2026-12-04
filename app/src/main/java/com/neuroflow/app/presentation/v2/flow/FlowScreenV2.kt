@@ -1325,7 +1325,19 @@ fun FlowScreenV2(
                         onClearStimulants = { viewModel.clearAllStimulants() },
                         onLogPhysiologicalEvent = { type -> viewModel.logPhysiologicalEvent(type) },
                         onClearPhysiologicalEvents = { viewModel.clearAllPhysiologicalEvents() },
-                        onClose = { activeQuickSheet = FlowQuickSheet.NONE }
+                        onClose = { activeQuickSheet = FlowQuickSheet.NONE },
+                        todayPhysiologicalLogs = state.todayPhysiologicalLogs,
+                        onLogStimulantAtTime = { type, ts -> viewModel.logStimulant(type, ts) },
+                        onUpdateStimulantDoseTime = { dose, newTs ->
+                            viewModel.updateStimulantDoseTimestamp(dose.timestampMillis, dose.type, newTs)
+                        },
+                        onLogPhysiologicalEventAtTime = { type, ts -> viewModel.logPhysiologicalEvent(type, ts) },
+                        onUpdatePhysiologicalEventTime = { log, newTs ->
+                            viewModel.updatePhysiologicalEventTimestamp(log.type, log.timestampMillis, newTs)
+                        },
+                        onRemovePhysiologicalEvent = { log ->
+                            viewModel.removePhysiologicalEvent(log.type, log.timestampMillis)
+                        }
                     )
                 }
 

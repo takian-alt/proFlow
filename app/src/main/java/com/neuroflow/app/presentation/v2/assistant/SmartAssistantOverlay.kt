@@ -252,7 +252,9 @@ fun SmartCheckInPopupCard(
     defaultBedHour: Int = 23,
     defaultWakeHour: Int = 7,
     initialStep: Int = 0, // 0 = ASK, 1 = PICK_PAST_TIME (used when editing from Vault Logbook)
-    proposal: DueCheckInProposal? = null
+    proposal: DueCheckInProposal? = null,
+    existingLoggedMillis: Long? = null,
+    onRemoveLog: (() -> Unit)? = null
 ) {
     var step by remember(type, initialStep) {
         mutableStateOf(if (initialStep == 1) CheckInPromptStep.PICK_PAST_TIME else CheckInPromptStep.ASK)
@@ -283,9 +285,13 @@ fun SmartCheckInPopupCard(
     var wakeMinute by remember(type) { mutableIntStateOf(0) }
     var activeSleepPicker by remember(type) { mutableStateOf<SleepTimePickerTarget?>(null) }
 
-    // Non-sleep explicit past timestamp & validation state (never frozen stale)
-    var selectedPastMillis by remember(type) { mutableLongStateOf(System.currentTimeMillis()) }
-    var selectedPastChipIndex by remember(type) { mutableIntStateOf(0) } // 0=Just now, 1..4=offsets, -1=custom
+    // Non-sleep explicit past timestamp & validation state (never frozen stale; pre-seeded when editing)
+    var selectedPastMillis by remember(type, existingLoggedMillis) {
+        mutableLongStateOf(existingLoggedMillis ?: System.currentTimeMillis())
+    }
+    var selectedPastChipIndex by remember(type, existingLoggedMillis) {
+        mutableIntStateOf(if (existingLoggedMillis != null) -1 else 0) // 0=Just now, 1..4=offsets, -1=custom
+    }
     var timeValidationError by remember(type, step) { mutableStateOf<String?>(null) }
 
     var showExactTimePicker by remember { mutableStateOf(false) }
@@ -926,11 +932,27 @@ fun SmartCheckInPopupCard(
                                 ) {
                                     Text("Remind later", fontSize = 12.sp, color = NeuroFlowThemeV2Colors.TextSecondary)
                                 }
-                                TextButton(
-                                    onClick = onSkipToday,
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text(type.skipLabel, fontSize = 12.sp, color = NeuroFlowThemeV2Colors.RoseCoral)
+                                if (existingLoggedMillis != null && onRemoveLog != null) {
+                                    TextButton(
+                                        onClick = onRemoveLog,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("checkin_remove_log_btn")
+                                    ) {
+                                        Text(
+                                            "Remove log",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NeuroFlowThemeV2Colors.RoseCoral
+                                        )
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = onSkipToday,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text(type.skipLabel, fontSize = 12.sp, color = NeuroFlowThemeV2Colors.RoseCoral)
+                                    }
                                 }
                             }
                         }

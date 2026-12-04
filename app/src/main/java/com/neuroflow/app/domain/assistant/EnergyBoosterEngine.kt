@@ -16,9 +16,12 @@ import com.neuroflow.app.domain.service.StimulantType
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.domain.model.EnergyLevel
+import com.neuroflow.app.domain.model.ProtectedTimeSlot
+import com.neuroflow.app.domain.model.PtsRecurrence
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskType
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
@@ -66,7 +69,17 @@ data class BoosterContext(
     val activePlasmaCaffeineMg: Double = 0.0,
     val isCaffeineCrashWindow: Boolean = false,
     val continuousFocusMinutes: Int = 0,
-    val curveLiftEvaluator: ((EnergyBoosterRecommendation) -> Int?)? = null
+    val curveLiftEvaluator: ((EnergyBoosterRecommendation) -> Int?)? = null,
+    val isFocusSessionActive: Boolean = false,
+    val activeCommitmentLabel: String? = null,
+    val nextProtectedSlotMinutesAway: Int? = null,
+    val nextProtectedSlotLabel: String? = null,
+    val minutesSinceLastMeal: Int? = null,
+    val todayHydrationCount: Int? = null,
+    val hydrationTargetCount: Int = 6,
+    val skippedCheckInTypesToday: Set<CheckInLogType> = emptySet(),
+    val energyDeltaNext60m: Int? = null,
+    val upcomingDipInMinutes: Int? = null
 )
 
 data class EnergyBoosterRecommendation(
@@ -271,16 +284,97 @@ object EnergyBoosterEngine {
     }
 
     /**
-     * Derives upcoming schedule context (minutes until next scheduled task, free gap duration,
-     * and whether the next block is high-energy / deep work) from active tasks.
+     * Evaluates forward circadian curve trajectory over the next 30-90 minutes to detect
+     * either an approaching energy dip/crash or a natural climb into a peak window.
+     * Returns Pair(energyDeltaNext60m, upcomingDipInMinutes).
+     */
+    fun computeCurveTrajectory(
+        dayTimeline: List<CircadianSnapshot>,
+        nowMillis: Long
+    ): Pair<Int?, Int?> {
+        if (dayTimeline.size < 2) return null to null
+        val nowSnap = dayTimeline.minByOrNull { abs(it.timestampMillis - nowMillis) } ?: return null to null
+        val snap60m = dayTimeline.minByOrNull { abs(it.timestampMillis - (nowMillis + 60 * 60_000L)) }
+        val delta60m = if (snap60m != null && abs(snap60m.timestampMillis - (nowMillis + 60 * 60_000L)) <= 30 * 60_000L) {
+            snap60m.usableEnergy - nowSnap.usableEnergy
+        } else {
+            null
+        }
+
+        val upcomingDip = dayTimeline
+            .filter { it.timestampMillis in (nowMillis + 15 * 60_000L)..(nowMillis + 90 * 60_000L) }
+            .sortedBy { it.timestampMillis }
+            .firstOrNull { futureSnap ->
+                val isDipPhase = futureSnap.phase == EnergyPhase.DIP ||
+                    futureSnap.phase == EnergyPhase.CRASH ||
+                    futureSnap.phase == EnergyPhase.RECOVERY_NEEDED
+                val dropsSharply = (nowSnap.usableEnergy - futureSnap.usableEnergy) >= 8
+                (isDipPhase && nowSnap.phase != futureSnap.phase) || dropsSharply
+            }
+            ?.let { ((it.timestampMillis - nowMillis) / 60_000L).toInt().coerceAtLeast(15) }
+
+        return delta60m to upcomingDip
+    }
+
+    private fun isProtectedSlotActiveOnDate(
+        slot: ProtectedTimeSlot,
+        date: java.time.LocalDate,
+        zoneId: ZoneId
+    ): Boolean {
+        if (!slot.isEnabled) return false
+        return when (slot.recurrence) {
+            PtsRecurrence.DAILY -> true
+            PtsRecurrence.WEEKDAYS -> date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
+            PtsRecurrence.WEEKENDS -> date.dayOfWeek in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
+            PtsRecurrence.CUSTOM -> {
+                val bit = when (date.dayOfWeek) {
+                    DayOfWeek.SUNDAY -> 1 shl 0
+                    DayOfWeek.MONDAY -> 1 shl 1
+                    DayOfWeek.TUESDAY -> 1 shl 2
+                    DayOfWeek.WEDNESDAY -> 1 shl 3
+                    DayOfWeek.THURSDAY -> 1 shl 4
+                    DayOfWeek.FRIDAY -> 1 shl 5
+                    DayOfWeek.SATURDAY -> 1 shl 6
+                }
+                (slot.weekdayBitmask and bit) != 0
+            }
+            PtsRecurrence.SPECIFIC_DATE -> {
+                val dm = slot.dateMillis ?: return false
+                Instant.ofEpochMilli(dm).atZone(zoneId).toLocalDate() == date
+            }
+        }
+    }
+
+    /**
+     * Derives upcoming schedule context (minutes until next scheduled task OR recurring protected
+     * calendar slot, true free gap duration, active commitment status, and whether the next block
+     * is high-energy / deep work) from active tasks and protected time slots.
      */
     fun buildScheduleBoosterContext(
         activeTasks: List<TaskEntity>,
         nowMillis: Long,
         dayStartMillis: Long,
-        dayEndMillis: Long
+        dayEndMillis: Long,
+        protectedTimeSlots: List<ProtectedTimeSlot> = emptyList(),
+        isFocusSessionActive: Boolean = false,
+        zoneId: ZoneId = ZoneId.systemDefault()
     ): BoosterContext {
-        val upcomingToday = activeTasks
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val todayDate = nowZdt.toLocalDate()
+
+        val activeScheduledTask = activeTasks
+            .asSequence()
+            .filter { it.status == TaskStatus.ACTIVE && it.scheduledTime != null }
+            .firstOrNull { task ->
+                val start = task.resolveScheduledEpochMillis(dayStartMillis) ?: return@firstOrNull false
+                val durMins = task.plannedBlockMinutes.takeIf { it > 0 }
+                    ?: task.estimatedDurationMinutes.takeIf { it > 0 }
+                    ?: 30
+                val end = start + durMins * 60_000L
+                nowMillis in start until end
+            }
+
+        val upcomingTaskPair = activeTasks
             .asSequence()
             .filter { it.status == TaskStatus.ACTIVE && it.scheduledTime != null }
             .mapNotNull { task ->
@@ -290,21 +384,56 @@ object EnergyBoosterEngine {
             .sortedBy { it.second }
             .firstOrNull()
 
-        if (upcomingToday == null) return BoosterContext()
+        val todaySlotsWithBounds = protectedTimeSlots
+            .asSequence()
+            .filter { isProtectedSlotActiveOnDate(it, todayDate, zoneId) }
+            .map { slot ->
+                val startMin = slot.startMinuteOfDay.coerceIn(0, 1439)
+                val durMins = slot.durationMinutes.coerceIn(5, 720)
+                val startMs = todayDate.atStartOfDay(zoneId).toInstant().toEpochMilli() + startMin * 60_000L
+                val endMs = startMs + durMins * 60_000L
+                Triple(slot, startMs, endMs)
+            }
+            .toList()
 
-        val (nextTask, startMillis) = upcomingToday
-        val minsUntil = ((startMillis - nowMillis) / 60_000L).toInt().coerceAtLeast(1)
-        val isHighDemand = nextTask.energyLevel == EnergyLevel.HIGH ||
-            nextTask.isFrog ||
-            nextTask.taskType == TaskType.ANALYTICAL ||
-            nextTask.tags.contains("deepwork", ignoreCase = true) ||
-            nextTask.contextTag.equals("deepwork", ignoreCase = true)
+        val activeSlot = todaySlotsWithBounds.firstOrNull { (_, startMs, endMs) ->
+            nowMillis in startMs until endMs
+        }?.first
+
+        val upcomingSlotPair = todaySlotsWithBounds
+            .filter { (_, startMs, _) -> startMs in (nowMillis + 60_000L)..dayEndMillis }
+            .minByOrNull { it.second }
+
+        val minsUntilTask = upcomingTaskPair?.let {
+            ((it.second - nowMillis) / 60_000L).toInt().coerceAtLeast(1)
+        }
+        val minsUntilSlot = upcomingSlotPair?.let {
+            ((it.second - nowMillis) / 60_000L).toInt().coerceAtLeast(1)
+        }
+
+        val trueGap = listOfNotNull(minsUntilTask, minsUntilSlot).minOrNull()
+
+        val nextTask = upcomingTaskPair?.first
+        val isHighDemand = nextTask != null && (
+            nextTask.energyLevel == EnergyLevel.HIGH ||
+                nextTask.isFrog ||
+                nextTask.taskType == TaskType.ANALYTICAL ||
+                nextTask.tags.contains("deepwork", ignoreCase = true) ||
+                nextTask.contextTag.equals("deepwork", ignoreCase = true)
+            )
+
+        val activeLabel = activeSlot?.label?.takeIf { it.isNotBlank() }?.take(28)
+            ?: activeScheduledTask?.title?.trim()?.take(28)
 
         return BoosterContext(
-            minutesUntilNextTask = minsUntil,
-            nextTaskTitle = nextTask.title.trim().take(28),
+            minutesUntilNextTask = minsUntilTask,
+            nextTaskTitle = nextTask?.title?.trim()?.take(28),
             nextTaskIsHighEnergy = isHighDemand,
-            availableGapMinutes = minsUntil
+            availableGapMinutes = trueGap,
+            isFocusSessionActive = isFocusSessionActive,
+            activeCommitmentLabel = activeLabel,
+            nextProtectedSlotMinutesAway = minsUntilSlot,
+            nextProtectedSlotLabel = upcomingSlotPair?.first?.label?.trim()?.take(28)
         )
     }
 
@@ -723,9 +852,41 @@ object EnergyBoosterEngine {
         )
         val minutesSinceHydration = if (lastHydrationAt > 0L) ((nowMillis - lastHydrationAt) / 60_000L).toInt().coerceAtLeast(0) else 180
 
-        val lastFuelAt = physLogs
-            .filter { it.type == PhysiologicalEventType.MEAL || it.type == PhysiologicalEventType.SNACK }
+        val epochDay = zdt.toLocalDate().toEpochDay()
+        val todayCheckInRecords = SmartAssistantCodecs.parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+        val skippedCheckIns = context.skippedCheckInTypesToday + todayCheckInRecords.values
+            .filter { it.status == CheckInDailyStatus.SKIPPED }
+            .map { it.type }
+
+        val lastMealCheckInAt = todayCheckInRecords.values
+            .filter {
+                it.status == CheckInDailyStatus.LOGGED &&
+                    it.type in setOf(CheckInLogType.BREAKFAST, CheckInLogType.LUNCH, CheckInLogType.DINNER) &&
+                    it.loggedAtMillis != null &&
+                    it.loggedAtMillis <= upperBound
+            }
+            .maxOfOrNull { it.loggedAtMillis ?: 0L } ?: 0L
+        val lastMealPhysAt = physLogs
+            .filter { it.type == PhysiologicalEventType.MEAL }
             .maxOfOrNull { it.timestampMillis } ?: 0L
+        val lastMealAt = maxOf(lastMealPhysAt, lastMealCheckInAt)
+        val computedMinutesSinceMeal = if (lastMealAt > 0L) {
+            ((nowMillis - lastMealAt) / 60_000L).toInt().coerceAtLeast(0)
+        } else {
+            null
+        }
+        val minutesSinceLastMeal = context.minutesSinceLastMeal ?: computedMinutesSinceMeal
+        val isRecentPostMealWindow = minutesSinceLastMeal != null && minutesSinceLastMeal in 0..120
+        val isPostMealWalkSweetSpot = minutesSinceLastMeal != null && minutesSinceLastMeal in 10..95
+
+        val lastSnackCheckInAt = todayCheckInRecords[CheckInLogType.SNACKS]
+            ?.takeIf { it.status == CheckInDailyStatus.LOGGED && it.loggedAtMillis != null && it.loggedAtMillis <= upperBound }
+            ?.loggedAtMillis ?: 0L
+        val lastFuelAt = maxOf(
+            lastMealAt,
+            lastSnackCheckInAt,
+            physLogs.filter { it.type == PhysiologicalEventType.SNACK }.maxOfOrNull { it.timestampMillis } ?: 0L
+        )
         val minutesSinceFuel = if (lastFuelAt > 0L) ((nowMillis - lastFuelAt) / 60_000L).toInt().coerceAtLeast(0) else 240
 
         val lastWalkAt = physLogs
@@ -733,9 +894,12 @@ object EnergyBoosterEngine {
             .maxOfOrNull { it.timestampMillis } ?: 0L
         val minutesSinceWalk = if (lastWalkAt > 0L) ((nowMillis - lastWalkAt) / 60_000L).toInt().coerceAtLeast(0) else 240
 
-        val lastWorkoutAt = physLogs
-            .filter { it.type == PhysiologicalEventType.WORKOUT }
-            .maxOfOrNull { it.timestampMillis } ?: 0L
+        val lastWorkoutAt = maxOf(
+            physLogs.filter { it.type == PhysiologicalEventType.WORKOUT }.maxOfOrNull { it.timestampMillis } ?: 0L,
+            todayCheckInRecords[CheckInLogType.WORKOUT]
+                ?.takeIf { it.status == CheckInDailyStatus.LOGGED && it.loggedAtMillis != null && it.loggedAtMillis <= upperBound }
+                ?.loggedAtMillis ?: 0L
+        )
         val minutesSinceWorkout = if (lastWorkoutAt > 0L) ((nowMillis - lastWorkoutAt) / 60_000L).toInt().coerceAtLeast(0) else 360
 
         val lastRestAt = maxOf(
@@ -745,19 +909,47 @@ object EnergyBoosterEngine {
         val minutesSinceRest = if (lastRestAt > 0L) ((nowMillis - lastRestAt) / 60_000L).toInt().coerceAtLeast(0) else 120
 
         val hasNappedToday = naps.any { it.startMillis >= dayStart } ||
-            physLogs.any { it.type == PhysiologicalEventType.NAP && it.timestampMillis >= dayStart }
+            physLogs.any { it.type == PhysiologicalEventType.NAP && it.timestampMillis >= dayStart } ||
+            todayCheckInRecords[CheckInLogType.NAP]?.status == CheckInDailyStatus.LOGGED
         val lastCaffeineAt = stimulants.maxOfOrNull { it.timestampMillis } ?: 0L
         val minutesSinceCaffeine = if (lastCaffeineAt > 0L) ((nowMillis - lastCaffeineAt) / 60_000L).toInt().coerceAtLeast(0) else 360
         val totalTodayCaffeineMg = stimulants.filter { it.timestampMillis >= dayStart }.sumOf { it.doseMg }
         val hasWindDownToday = physLogs.any { it.type == PhysiologicalEventType.WIND_DOWN && it.timestampMillis >= dayStart }
 
-        // Context signals: schedule gap, sleep debt, post-wake adenosine rule, caffeine crash, focus load
+        val hydrationTarget = context.hydrationTargetCount.coerceIn(4, 12)
+        val todayHydrationCount = context.todayHydrationCount ?: if (prefs.todayHydrationEpochDay == epochDay) {
+            prefs.todayHydrationCount
+        } else {
+            physLogs.count { it.type == PhysiologicalEventType.HYDRATION && it.timestampMillis >= dayStart }
+        }
+        val hoursAwakeSoFar = ((minuteOfDay - wakeUpHour * 60).coerceAtLeast(0) / 60.0)
+        val expectedHydrationByNow = (hoursAwakeSoFar / 2.2).toInt().coerceIn(1, hydrationTarget)
+        val hydrationDeficitGlasses = (expectedHydrationByNow - todayHydrationCount).coerceAtLeast(0)
+        val isBehindHydrationPace = hydrationDeficitGlasses >= 2
+
+        // Context signals: schedule gap (tasks + protected slots), active focus, sleep debt,
+        // post-wake adenosine rule, caffeine crash, focus load, and forward curve trajectory
         val availableGap = context.availableGapMinutes
         val minsUntilNextTask = context.minutesUntilNextTask
-        val isPreHighEnergyWindow = context.nextTaskIsHighEnergy &&
+        val minsUntilNextSlot = context.nextProtectedSlotMinutesAway
+        val nextCommitmentLabel = when {
+            minsUntilNextSlot != null && (minsUntilNextTask == null || minsUntilNextSlot <= minsUntilNextTask) ->
+                context.nextProtectedSlotLabel?.takeIf { it.isNotBlank() } ?: "Protected block"
+            else -> context.nextTaskTitle?.takeIf { it.isNotBlank() }
+        }
+        val isFocusActive = context.isFocusSessionActive
+        val isPreHighEnergyWindow = !isFocusActive &&
+            context.nextTaskIsHighEnergy &&
             minsUntilNextTask != null &&
             minsUntilNextTask in 8..45
         val shortNextTitle = context.nextTaskTitle?.takeIf { it.isNotBlank() }
+
+        val energyDeltaNext60m = context.energyDeltaNext60m
+        val upcomingDipInMinutes = context.upcomingDipInMinutes
+        val isApproachingDip = !isPastBedtime && !isNearBedtime &&
+            (upcomingDipInMinutes != null || (energyDeltaNext60m != null && energyDeltaNext60m <= -8))
+        val isRisingIntoPeak = !isPastBedtime && !isNearBedtime &&
+            energyDeltaNext60m != null && energyDeltaNext60m >= 6 && snapshot.usableEnergy >= 60
 
         val sleepDeficitMinutes = max(0, 450 - (context.lastSleepDurationMinutes ?: 480))
         val rollingSleepDeficit = context.rollingAverageSleepMinutes?.let { it < 420.0 } == true
@@ -817,26 +1009,31 @@ object EnergyBoosterEngine {
             )
         }
 
-        // 2. Power Nap (afternoon dip, sleep debt, or high sleep pressure; safe >= 6h before bedtime; fits gap)
-        val napFitsGap = availableGap == null || availableGap >= 20
+        // 2. Power Nap (afternoon dip, sleep debt, or high sleep pressure; safe >= 6h before bedtime; fits gap; not mid-focus)
+        val napFitsGap = !isFocusActive && (availableGap == null || availableGap >= 20)
+        val napSkippedInCheckIn = CheckInLogType.NAP in skippedCheckIns
         if (
             !isPastBedtime &&
             !hasNappedToday &&
+            !napSkippedInCheckIn &&
             !isNearBedtime &&
-            minutesUntilBedtime >= 360 &&
             napFitsGap &&
+            minutesUntilBedtime >= 360 &&
             !isSkippedRecently(EnergyBoosterType.POWER_NAP) &&
-            (usable <= 64 || sleepPressure >= 0.48 || snapshot.phase == EnergyPhase.DIP || hasSleepDebt)
+            (usable <= 64 || sleepPressure >= 0.48 || snapshot.phase == EnergyPhase.DIP || hasSleepDebt || isApproachingDip)
         ) {
             val isPrimeNapWindow = zdt.hour in 12..16
             val sleepDebtBonus = if (hasSleepDebt) 14.0 else 0.0
+            val dipAheadBonus = if (isApproachingDip) 10.0 else 0.0
+            val risingPeakPenalty = if (isRisingIntoPeak) -14.0 else 0.0
             val score = (if (isPrimeNapWindow) 78.0 else 58.0) +
                 (if (usable < 50) 14.0 else 4.0) +
                 (if (sleepPressure >= 0.55) 10.0 else 0.0) +
-                sleepDebtBonus
+                sleepDebtBonus + dipAheadBonus + risingPeakPenalty
             val whyTag = when {
                 hasSleepDebt -> "Offsets sleep debt"
-                availableGap != null && shortNextTitle != null -> "Fits ${availableGap}m gap before '$shortNextTitle'"
+                upcomingDipInMinutes != null -> "Pre-empts dip in ${upcomingDipInMinutes}m"
+                availableGap != null && nextCommitmentLabel != null -> "Fits ${availableGap}m gap before '$nextCommitmentLabel'"
                 snapshot.phase == EnergyPhase.DIP -> "Afternoon dip reset"
                 else -> "Clears sleep pressure"
             }
@@ -851,6 +1048,8 @@ object EnergyBoosterEngine {
                     boostBadgeLabel = "+14% energy",
                     reason = if (hasSleepDebt) {
                         "Repays short sleep and clears adenosine without deep-sleep grogginess"
+                    } else if (upcomingDipInMinutes != null) {
+                        "Energy dips in ~${upcomingDipInMinutes}m — a 20m nap clears pressure ahead of the trough"
                     } else {
                         "Clears adenosine sleep pressure without sleep inertia"
                     },
@@ -864,7 +1063,11 @@ object EnergyBoosterEngine {
 
         // 3. Rest / NSDR Break (high burnout, sustained focus, caffeine crash, sleep debt, or low energy)
         if (minutesSinceRest >= COOLDOWN_REST_BREAK_MINUTES && !isSkippedRecently(EnergyBoosterType.REST_BREAK)) {
-            val desiredRestMins = if (burnoutRiskState.riskLevel == BurnoutRiskLevel.HIGH) 15 else 10
+            val desiredRestMins = when {
+                isFocusActive -> 5
+                burnoutRiskState.riskLevel == BurnoutRiskLevel.HIGH -> 15
+                else -> 10
+            }
             val adaptedRestMins = if (availableGap != null && availableGap in 5 until desiredRestMins) {
                 availableGap.coerceIn(5, 10)
             } else {
@@ -881,7 +1084,9 @@ object EnergyBoosterEngine {
                 effectiveFocusMinutes >= 60 -> 10.0
                 else -> 0.0
             }
+            val activeFocusPenalty = if (isFocusActive && burnoutRiskState.riskLevel != BurnoutRiskLevel.HIGH) -16.0 else 0.0
             val crashBonus = if (isCaffeineCrash) 12.0 else 0.0
+            val dipAheadBonus = if (isApproachingDip) 8.0 else 0.0
             val sleepDebtBonus = if (hasSleepDebt && !isPastBedtime) 10.0 else 0.0
             val primeBonus = if (isPreHighEnergyWindow && restFitsGap && !isPastBedtime) 9.0 else 0.0
             val gapPenalty = if (!restFitsGap) -24.0 else 0.0
@@ -894,8 +1099,10 @@ object EnergyBoosterEngine {
             val estGain = if (adaptedRestMins >= 15) 11 else if (adaptedRestMins >= 10) 9 else 6
             val whyTag = when {
                 isPastBedtime -> "Gentle calm-down"
+                isFocusActive -> "Micro-reset after current block"
                 burnoutRiskState.isElevated -> "High cognitive strain"
                 isCaffeineCrash -> "Clears caffeine crash"
+                upcomingDipInMinutes != null -> "Buffers dip in ${upcomingDipInMinutes}m"
                 hasFocusFatigue -> "${effectiveFocusMinutes}m focus streak"
                 isPreHighEnergyWindow && shortNextTitle != null -> "Primes '$shortNextTitle' in ${minsUntilNextTask}m"
                 hasSleepDebt -> "NSDR sleep recovery"
@@ -911,11 +1118,14 @@ object EnergyBoosterEngine {
                     predictedBoostPoints = estGain,
                     boostBadgeLabel = "+${estGain}% energy",
                     reason = when {
+                        isFocusActive -> "Brief eyes-off-screen decompression once you hit a natural stopping point"
                         isCaffeineCrash -> "Calms jittery crash fatigue and restores steady baseline focus"
                         burnoutRiskState.isElevated || hasFocusFatigue -> "Discharges sustained focus strain and restores mental stamina"
+                        upcomingDipInMinutes != null -> "Pre-empts the upcoming energy dip in ~${upcomingDipInMinutes}m"
                         else -> "Short eyes-closed reset to rebound executive clarity"
                     },
-                    priorityScore = 54.0 + burnoutBonus + energyBonus + focusBonus + crashBonus + sleepDebtBonus + primeBonus + gapPenalty + pastBedtimeCap,
+                    priorityScore = 54.0 + burnoutBonus + energyBonus + focusBonus + crashBonus + dipAheadBonus +
+                        sleepDebtBonus + primeBonus + gapPenalty + pastBedtimeCap + activeFocusPenalty,
                     supportsTimer = true,
                     whyNowTag = whyTag,
                     fitsCurrentGap = restFitsGap
@@ -923,8 +1133,8 @@ object EnergyBoosterEngine {
             )
         }
 
-        // 4. Sunlight Walk (daylight hours, great for morning light anchor, caffeine crash, afternoon dip, or focus streak)
-        val walkFitsGap = availableGap == null || availableGap >= 12
+        // 4. Sunlight Walk (daylight hours, great for post-meal digestion, morning light anchor, caffeine crash, dip ahead, or focus streak)
+        val walkFitsGap = !isFocusActive && (availableGap == null || availableGap >= 12)
         if (
             isDaylightHours &&
             !isNearBedtime &&
@@ -933,13 +1143,17 @@ object EnergyBoosterEngine {
             !isSkippedRecently(EnergyBoosterType.SUNLIGHT_WALK)
         ) {
             val dipBonus = if (snapshot.phase == EnergyPhase.DIP || usable < 65) 18.0 else 6.0
+            val dipAheadBonus = if (isApproachingDip) 11.0 else 0.0
+            val postMealBonus = if (isPostMealWalkSweetSpot) 15.0 else 0.0
             val wakeBonus = if (isPostWakeAdenosineWindow) 14.0 else 0.0
             val crashBonus = if (isCaffeineCrash) 10.0 else 0.0
             val focusBonus = if (hasFocusFatigue) 10.0 else 0.0
             val primeBonus = if (isPreHighEnergyWindow) 12.0 else 0.0
             val whyTag = when {
+                isPostMealWalkSweetSpot -> "Post-meal digestion walk"
                 isPostWakeAdenosineWindow -> "Morning light anchor"
                 isCaffeineCrash -> "Clears caffeine crash"
+                upcomingDipInMinutes != null -> "Beats dip in ${upcomingDipInMinutes}m"
                 isPreHighEnergyWindow && shortNextTitle != null -> "Primes '$shortNextTitle' in ${minsUntilNextTask}m"
                 hasFocusFatigue -> "Breaks ${effectiveFocusMinutes}m screen streak"
                 snapshot.phase == EnergyPhase.DIP -> "Beats afternoon dip"
@@ -954,12 +1168,13 @@ object EnergyBoosterEngine {
                     durationMinutes = 12,
                     predictedBoostPoints = 9,
                     boostBadgeLabel = "+9% energy",
-                    reason = if (isPostWakeAdenosineWindow) {
-                        "Morning outdoor light anchors your circadian clock and clears waking grogginess"
-                    } else {
-                        "Outdoor light + gentle steps reset alertness naturally"
+                    reason = when {
+                        isPostMealWalkSweetSpot -> "Light movement after your meal smooths blood sugar and cuts post-meal sluggishness"
+                        isPostWakeAdenosineWindow -> "Morning outdoor light anchors your circadian clock and clears waking grogginess"
+                        upcomingDipInMinutes != null -> "Outdoor light + steps ahead of your ${upcomingDipInMinutes}m dip keep focus steady"
+                        else -> "Outdoor light + gentle steps reset alertness naturally"
                     },
-                    priorityScore = 62.0 + dipBonus + wakeBonus + crashBonus + focusBonus + primeBonus,
+                    priorityScore = 62.0 + dipBonus + dipAheadBonus + postMealBonus + wakeBonus + crashBonus + focusBonus + primeBonus,
                     supportsTimer = false,
                     whyNowTag = whyTag,
                     fitsCurrentGap = true
@@ -967,19 +1182,24 @@ object EnergyBoosterEngine {
             )
         }
 
-        // 5. Balanced Snack / Meal Refuel (when fasting >= 2.5h, not near/past bedtime, fits gap)
+        // 5. Balanced Snack / Meal Refuel (suppressed right after a logged meal, fits gap, not mid-focus)
         val isMealWindow = zdt.hour in listOf(7, 8, 9, 12, 13, 14, 18, 19) && minutesSinceFuel >= 210
         val fuelDuration = if (isMealWindow) 15 else 10
-        val fuelFitsGap = availableGap == null || availableGap >= fuelDuration
+        val fuelFitsGap = !isFocusActive && (availableGap == null || availableGap >= fuelDuration)
+        val snackSkippedInCheckIn = CheckInLogType.SNACKS in skippedCheckIns && !isMealWindow
         if (
             !isPastBedtime &&
             !isNearBedtime &&
+            !isRecentPostMealWindow &&
+            !snackSkippedInCheckIn &&
             fuelFitsGap &&
             minutesSinceFuel >= 150 &&
             !isSkippedRecently(EnergyBoosterType.BALANCED_SNACK)
         ) {
             val primeBonus = if (isPreHighEnergyWindow) 6.0 else 0.0
+            val dipAheadBonus = if (isApproachingDip) 7.0 else 0.0
             val whyTag = when {
+                upcomingDipInMinutes != null -> "Steadies dip in ${upcomingDipInMinutes}m"
                 isPreHighEnergyWindow && shortNextTitle != null -> "Fuels '$shortNextTitle'"
                 minutesSinceFuel >= 240 -> "${minutesSinceFuel / 60}h since last fuel"
                 else -> "Steadies blood sugar"
@@ -995,7 +1215,7 @@ object EnergyBoosterEngine {
                         predictedBoostPoints = 8,
                         boostBadgeLabel = "+8% steady",
                         reason = "Balanced fuel prevents blood-sugar crashes and brain fog",
-                        priorityScore = 68.0 + (if (usable < 60) 10.0 else 0.0) + primeBonus,
+                        priorityScore = 68.0 + (if (usable < 60) 10.0 else 0.0) + primeBonus + dipAheadBonus,
                         supportsTimer = false,
                         whyNowTag = whyTag,
                         fitsCurrentGap = true
@@ -1012,7 +1232,7 @@ object EnergyBoosterEngine {
                         predictedBoostPoints = 8,
                         boostBadgeLabel = "+8% energy",
                         reason = "Light protein + complex carbs steady afternoon focus",
-                        priorityScore = 64.0 + (if (usable < 60) 12.0 else 0.0) + primeBonus,
+                        priorityScore = 64.0 + (if (usable < 60) 12.0 else 0.0) + primeBonus + dipAheadBonus,
                         supportsTimer = false,
                         whyNowTag = whyTag,
                         fitsCurrentGap = true
@@ -1021,10 +1241,11 @@ object EnergyBoosterEngine {
             }
         }
 
-        // 6. Hydration (quickest micro-booster; fits almost any gap >= 3m)
+        // 6. Hydration (quickest micro-booster; ideal mid-focus, when behind daily water pace, or tight gap)
         val hydrationFitsGap = availableGap == null || availableGap >= 3
+        val minHydrationInterval = if (isFocusActive || isBehindHydrationPace) 45 else 75
         if (
-            minutesSinceHydration >= 75 &&
+            minutesSinceHydration >= minHydrationInterval &&
             (!isPastBedtime || minutesSinceHydration >= 150) &&
             !isSkippedRecently(EnergyBoosterType.HYDRATION)
         ) {
@@ -1033,17 +1254,35 @@ object EnergyBoosterEngine {
                 minutesSinceHydration >= 120 -> 14.0
                 else -> 6.0
             }
+            val hydrationPaceBonus = when {
+                isPastBedtime || isNearBedtime -> 0.0
+                hydrationDeficitGlasses >= 3 -> 16.0
+                isBehindHydrationPace -> 11.0
+                else -> 0.0
+            }
+            val activeFocusBonus = if (isFocusActive) 18.0 else 0.0
+            val postMealHydrationBonus = if (isRecentPostMealWindow && !isNearBedtime && !isPastBedtime) 6.0 else 0.0
             val crashBonus = if (isCaffeineCrash) 14.0 else 0.0
             val wakeBonus = if (isPostWakeAdenosineWindow) 10.0 else 0.0
-            val sleepDebtBonus = if (hasSleepDebt && !isPastBedtime) 6.0 else 0.0
+            val sleepDebtBonus = if (hasSleepDebt && !isPastBedtime && !isNearBedtime) 6.0 else 0.0
             val primeBonus = if (isPreHighEnergyWindow && !isPastBedtime) 10.0 else 0.0
             val tightGapBonus = if (availableGap != null && availableGap in 3..14 && !isPastBedtime) 12.0 else 0.0
-            val pastBedtimePenalty = if (isPastBedtime) -28.0 else 0.0
+            val risingPeakBonus = if (isRisingIntoPeak) 8.0 else 0.0
+            val pastBedtimePenalty = when {
+                isPastBedtime -> -28.0
+                isNearBedtime -> -18.0
+                else -> 0.0
+            }
             val whyTag = when {
-                isPastBedtime -> "Light sip before sleep"
+                isPastBedtime || isNearBedtime -> "Light sip before sleep"
+                isFocusActive -> "Zero-disruption focus sip"
                 isCaffeineCrash -> "Flushes caffeine crash"
+                isBehindHydrationPace -> "$todayHydrationCount/$hydrationTarget glasses today"
                 isPreHighEnergyWindow && shortNextTitle != null -> "Quick prime before '$shortNextTitle'"
+                availableGap != null && availableGap < 15 && nextCommitmentLabel != null ->
+                    "Fits ${availableGap}m before '$nextCommitmentLabel'"
                 availableGap != null && availableGap < 15 -> "Fits your ${availableGap}m gap"
+                isRisingIntoPeak -> "Ride your rising peak"
                 isPostWakeAdenosineWindow -> "Morning rehydration"
                 minutesSinceHydration >= 180 -> "${minutesSinceHydration / 60}h hydration gap"
                 else -> "Fastest 5m lift"
@@ -1057,12 +1296,16 @@ object EnergyBoosterEngine {
                     durationMinutes = 5,
                     predictedBoostPoints = 6,
                     boostBadgeLabel = "+6% energy",
-                    reason = if (isCaffeineCrash) {
-                        "Rehydrates after caffeine diuresis and lifts foggy crash fatigue"
-                    } else {
-                        "Even mild dehydration drops focus speed & alertness"
+                    reason = when {
+                        isFocusActive -> "Stay in flow — a quick glass of water restores alertness without breaking focus"
+                        isCaffeineCrash -> "Rehydrates after caffeine diuresis and lifts foggy crash fatigue"
+                        isBehindHydrationPace -> "At $todayHydrationCount of $hydrationTarget glasses — rehydrating restores cognitive speed fast"
+                        isRisingIntoPeak -> "Energy is climbing naturally — stay hydrated to extend your peak window"
+                        else -> "Even mild dehydration drops focus speed & alertness"
                     },
-                    priorityScore = 58.0 + gapBonus + (if (usable < 65) 6.0 else 0.0) + crashBonus + wakeBonus + sleepDebtBonus + primeBonus + tightGapBonus + pastBedtimePenalty,
+                    priorityScore = 58.0 + gapBonus + hydrationPaceBonus + activeFocusBonus + postMealHydrationBonus +
+                        (if (usable < 65) 6.0 else 0.0) + crashBonus + wakeBonus + sleepDebtBonus +
+                        primeBonus + tightGapBonus + risingPeakBonus + pastBedtimePenalty,
                     supportsTimer = false,
                     whyNowTag = whyTag,
                     fitsCurrentGap = hydrationFitsGap
@@ -1070,11 +1313,13 @@ object EnergyBoosterEngine {
             )
         }
 
-        // 7. Short Movement Burst / Workout (not near/past bedtime, fits gap, not burned out)
-        val workoutFitsGap = availableGap == null || availableGap >= 15
+        // 7. Short Movement Burst / Workout (not near/past bedtime, fits gap, not mid-focus, not right after a meal)
+        val workoutFitsGap = !isFocusActive && (availableGap == null || availableGap >= 15)
+        val workoutSkippedInCheckIn = CheckInLogType.WORKOUT in skippedCheckIns
         if (
             !isPastBedtime &&
             !isNearBedtime &&
+            !workoutSkippedInCheckIn &&
             minutesUntilBedtime >= 180 &&
             workoutFitsGap &&
             minutesSinceWorkout >= 240 &&
@@ -1082,7 +1327,11 @@ object EnergyBoosterEngine {
             !isSkippedRecently(EnergyBoosterType.SHORT_WORKOUT)
         ) {
             val primeBonus = if (isPreHighEnergyWindow) 8.0 else 0.0
+            val postMealPenalty = if (minutesSinceLastMeal != null && minutesSinceLastMeal in 0..75) -16.0 else 0.0
+            val dipAheadBonus = if (isApproachingDip && postMealPenalty == 0.0) 8.0 else 0.0
             val whyTag = when {
+                postMealPenalty < 0.0 -> "Light stretch after meal"
+                upcomingDipInMinutes != null -> "Outruns dip in ${upcomingDipInMinutes}m"
                 isPreHighEnergyWindow && shortNextTitle != null -> "Energizes '$shortNextTitle'"
                 else -> "Dopamine & BDNF boost"
             }
@@ -1096,7 +1345,7 @@ object EnergyBoosterEngine {
                     predictedBoostPoints = 11,
                     boostBadgeLabel = "+11% after",
                     reason = "Triggers dopamine & BDNF surge for your next focus block",
-                    priorityScore = 56.0 + (if (usable in 40..72) 12.0 else 0.0) + primeBonus,
+                    priorityScore = 56.0 + (if (usable in 40..72) 12.0 else 0.0) + primeBonus + dipAheadBonus + postMealPenalty,
                     supportsTimer = false,
                     whyNowTag = whyTag,
                     fitsCurrentGap = true
@@ -1104,11 +1353,13 @@ object EnergyBoosterEngine {
             )
         }
 
-        // 8. Smart Caffeine (STRICTLY before safe sleep cutoff, after 75m wake adenosine window, not in crash)
+        // 8. Smart Caffeine (STRICTLY before safe sleep cutoff, after 75m wake adenosine window, not in crash, not skipped today)
+        val caffeineSkippedInCheckIn = CheckInLogType.CAFFEINE in skippedCheckIns
         if (
             isBeforeSafeCaffeineCutoff &&
             !isPostWakeAdenosineWindow &&
             !isCaffeineCrash &&
+            !caffeineSkippedInCheckIn &&
             totalTodayCaffeineMg < 250.0 &&
             minutesSinceCaffeine >= COOLDOWN_CAFFEINE_MINUTES &&
             usable <= 68 &&
@@ -1121,13 +1372,18 @@ object EnergyBoosterEngine {
                 safeCaffeineCutoffMin % 60
             )
             val sleepDebtCaution = if (hasSleepDebt) -8.0 else 0.0
+            val risingPeakPenalty = if (isRisingIntoPeak) -14.0 else 0.0
+            val dipAheadBonus = if (isApproachingDip) 9.0 else 0.0
             val primeBonus = if (isPreHighEnergyWindow) 8.0 else 0.0
             val whyTag = when {
+                upcomingDipInMinutes != null -> "Counters dip in ${upcomingDipInMinutes}m"
                 isPreHighEnergyWindow && shortNextTitle != null -> "Primes '$shortNextTitle' before $cutoffFormatted"
                 else -> "Safe before $cutoffFormatted cutoff"
             }
             val reasonText = if (hasSleepDebt) {
                 "Safe before $cutoffFormatted cutoff — keep dose light while catching up on sleep"
+            } else if (upcomingDipInMinutes != null) {
+                "Safe before $cutoffFormatted cutoff — blocks adenosine ahead of your ${upcomingDipInMinutes}m dip"
             } else {
                 "Safe before $cutoffFormatted cutoff — blocks adenosine cleanly"
             }
@@ -1141,7 +1397,7 @@ object EnergyBoosterEngine {
                     predictedBoostPoints = 12,
                     boostBadgeLabel = "+12% peak",
                     reason = reasonText,
-                    priorityScore = 60.0 + (if (usable < 55) 14.0 else 4.0) + primeBonus + sleepDebtCaution,
+                    priorityScore = 60.0 + (if (usable < 55) 14.0 else 4.0) + primeBonus + dipAheadBonus + sleepDebtCaution + risingPeakPenalty,
                     supportsTimer = false,
                     whyNowTag = whyTag,
                     fitsCurrentGap = availableGap == null || availableGap >= 3

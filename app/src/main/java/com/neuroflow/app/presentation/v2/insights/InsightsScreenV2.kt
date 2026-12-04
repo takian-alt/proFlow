@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.work.WorkManager
+import com.neuroflow.app.domain.assistant.BriefPillarCard
+import com.neuroflow.app.domain.assistant.BriefTone
 import com.neuroflow.app.domain.assistant.CheckInDailyStatus
 import com.neuroflow.app.domain.assistant.CheckInLogType
 import com.neuroflow.app.domain.assistant.DailyLogbookEntry
@@ -308,6 +310,12 @@ fun InsightsScreenV2(
 
     // Bottom sheet for editing/logging any of the 8 daily check-ins directly from Vault
     editingLogType?.let { logType ->
+        val selectedEntry = assistantState.todayLogbook.firstOrNull { it.type == logType }
+        val existingLoggedMillis = if (selectedEntry?.status == CheckInDailyStatus.LOGGED) {
+            selectedEntry.loggedAtMillis
+        } else {
+            null
+        }
         ModalBottomSheet(
             onDismissRequest = { editingLogType = null },
             containerColor = NeuroFlowPaletteV2.SurfaceCard,
@@ -324,6 +332,7 @@ fun InsightsScreenV2(
                     initialStep = 1,
                     defaultBedHour = assistantState.preferences.sleepHour,
                     defaultWakeHour = assistantState.preferences.wakeUpHour,
+                    existingLoggedMillis = existingLoggedMillis,
                     onLogAtTime = { ts, detail, dur ->
                         smartAssistantViewModel.logCheckInAtTime(logType, ts, detail, dur)
                         editingLogType = null
@@ -340,6 +349,14 @@ fun InsightsScreenV2(
                         smartAssistantViewModel.skipCheckInToday(logType)
                         editingLogType = null
                     },
+                    onRemoveLog = if (selectedEntry?.status == CheckInDailyStatus.LOGGED ||
+                        selectedEntry?.status == CheckInDailyStatus.SKIPPED
+                    ) {
+                        {
+                            smartAssistantViewModel.removeCheckInLog(logType, selectedEntry.loggedAtMillis)
+                            editingLogType = null
+                        }
+                    } else null,
                     onDismiss = { editingLogType = null }
                 )
             }
@@ -362,7 +379,8 @@ private fun VaultDailyBriefCard(
     isCalibrating: Boolean,
     onRefreshCoach: () -> Unit
 ) {
-    val usablePct = state.energyUi?.availableEnergy ?: 75
+    val brief = state.assistantBrief
+    val usablePct = state.energyUi?.availableEnergy ?: brief.energyPercent
     val energyColor = when {
         usablePct >= 65 -> NeuroFlowThemeV2Colors.SageGreen
         usablePct >= 40 -> NeuroFlowThemeV2Colors.WarmAmber
@@ -380,8 +398,9 @@ private fun VaultDailyBriefCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Header + Live Energy Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -389,7 +408,8 @@ private fun VaultDailyBriefCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
@@ -397,12 +417,26 @@ private fun VaultDailyBriefCard(
                         tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = "Smart Assistant Brief",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = NeuroFlowThemeV2Colors.TextPrimary
-                    )
+                    Column {
+                        Text(
+                            text = "Smart Assistant Brief",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                        if (brief.statusPill.isNotBlank()) {
+                            val subline = listOf(brief.statusPill, brief.trajectoryLabel)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            Text(
+                                text = subline,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = NeuroFlowThemeV2Colors.TextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 Surface(
@@ -413,29 +447,65 @@ private fun VaultDailyBriefCard(
                     Text(
                         text = "Energy $usablePct%",
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = energyColor
                     )
                 }
             }
 
-            state.plainEnglishTakeaways.forEach { bullet ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top
+            // Executive 1-line summary
+            Text(
+                text = brief.statusHeadline,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = NeuroFlowThemeV2Colors.TextPrimary,
+                lineHeight = 20.sp
+            )
+
+            // 3 Structured Pillars: Energy & Recovery, Focus & Deadlines, Goals & Fuel
+            if (brief.pillars.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    brief.pillars.forEach { pillar ->
+                        VaultBriefPillarRow(pillar = pillar)
+                    }
+                }
+            } else {
+                state.plainEnglishTakeaways.forEach { bullet ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "•",
+                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = bullet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
+                            lineHeight = 19.sp
+                        )
+                    }
+                }
+            }
+
+            // Optional adaptive coach note
+            brief.coachDirective?.let { directive ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.10f),
+                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "•",
-                        color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = bullet,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Coach note: $directive",
+                        style = MaterialTheme.typography.labelSmall,
                         color = NeuroFlowThemeV2Colors.TextSecondary,
-                        lineHeight = 19.sp
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -471,6 +541,93 @@ private fun VaultDailyBriefCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VaultBriefPillarRow(pillar: BriefPillarCard) {
+    val accentColor = when (pillar.tone) {
+        BriefTone.OPTIMAL -> NeuroFlowThemeV2Colors.SageGreen
+        BriefTone.INFO -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+        BriefTone.CAUTION -> NeuroFlowThemeV2Colors.WarmAmber
+        BriefTone.URGENT -> NeuroFlowThemeV2Colors.PulseCoral
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("vault_brief_pillar_${pillar.id}"),
+        shape = RoundedCornerShape(14.dp),
+        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.32f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .fillMaxHeight()
+                    .background(accentColor)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = pillar.eyebrow,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.6.sp,
+                    color = accentColor
+                )
+                Text(
+                    text = pillar.headline,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                    lineHeight = 18.sp
+                )
+                Text(
+                    text = pillar.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    lineHeight = 17.sp
+                )
+                if (pillar.metrics.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        pillar.metrics.forEach { metric ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = accentColor.copy(alpha = 0.12f),
+                                border = BorderStroke(0.5.dp, accentColor.copy(alpha = 0.28f))
+                            ) {
+                                Text(
+                                    text = metric,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -562,7 +719,7 @@ private fun VaultTodayLogbookCard(
                                 "Skipped" to NeuroFlowThemeV2Colors.TextTertiary
                             }
                             CheckInDailyStatus.PENDING -> {
-                                "+ Log (${SmartAssistantCodecs.formatMinuteOfDay(entry.defaultMinuteOfDay)})" to NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                "+ Log · ~${SmartAssistantCodecs.formatMinuteOfDay(entry.defaultMinuteOfDay)}" to NeuroFlowThemeV2Colors.ElectricIndigoGlow
                             }
                         }
 

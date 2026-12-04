@@ -192,11 +192,15 @@ class SmartAssistantViewModel @Inject constructor(
                     activeTasks = activeTasks,
                     nowMillis = nowMillis,
                     dayStartMillis = dayStartMillis,
-                    dayEndMillis = dayEndMillis
+                    dayEndMillis = dayEndMillis,
+                    protectedTimeSlots = prefs.protectedTimeSlots,
+                    isFocusSessionActive = isFocusRunning,
+                    zoneId = zoneId
                 )
                 .copy(
                     isCaffeineCrashWindow = snapshot.phase == EnergyPhase.CRASH,
-                    continuousFocusMinutes = maxOf(recentFocusMinutes, burnoutRiskState.unbrokenLoadMinutes)
+                    continuousFocusMinutes = maxOf(recentFocusMinutes, burnoutRiskState.unbrokenLoadMinutes),
+                    todayHydrationCount = if (prefs.todayHydrationEpochDay == epochDay) prefs.todayHydrationCount else 0
                 )
             val recs = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recommendBoosters(
                 prefs = prefs,
@@ -349,7 +353,8 @@ class SmartAssistantViewModel @Inject constructor(
                         type = PhysiologicalEventType.SNACK,
                         timestampMillis = clampedTs,
                         durationMinutes = duration,
-                        intensity = intensity
+                        intensity = intensity,
+                        sourceCheckInType = type.name
                     )
                 }
                 CheckInLogType.BREAKFAST, CheckInLogType.LUNCH, CheckInLogType.DINNER -> {
@@ -363,7 +368,8 @@ class SmartAssistantViewModel @Inject constructor(
                         type = PhysiologicalEventType.MEAL,
                         timestampMillis = clampedTs,
                         durationMinutes = duration,
-                        intensity = intensity
+                        intensity = intensity,
+                        sourceCheckInType = type.name
                     )
                 }
                 CheckInLogType.WORKOUT -> {
@@ -377,7 +383,8 @@ class SmartAssistantViewModel @Inject constructor(
                         type = PhysiologicalEventType.WORKOUT,
                         timestampMillis = clampedTs,
                         durationMinutes = duration,
-                        intensity = intensity
+                        intensity = intensity,
+                        sourceCheckInType = type.name
                     )
                 }
                 CheckInLogType.NAP -> {
@@ -386,7 +393,8 @@ class SmartAssistantViewModel @Inject constructor(
                         type = PhysiologicalEventType.NAP,
                         timestampMillis = clampedTs,
                         durationMinutes = duration,
-                        intensity = 1.0
+                        intensity = 1.0,
+                        sourceCheckInType = type.name
                     )
                 }
                 CheckInLogType.CAFFEINE -> {
@@ -426,6 +434,21 @@ class SmartAssistantViewModel @Inject constructor(
             _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
             val formattedTime = SmartAssistantCodecs.formatTimestampShort(clampedTs, zoneId)
             _toastMessage.value = "${type.emoji} ${type.displayName} logged for $formattedTime"
+        }
+    }
+
+    fun removeCheckInLog(type: CheckInLogType, fallbackLoggedAtMillis: Long? = null) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val zoneId = ZoneId.systemDefault()
+            val epochDay = SmartAssistantCodecs.currentEpochDay(now, zoneId)
+            preferencesDataStore.removeDailyCheckInRecord(
+                epochDay = epochDay,
+                type = type,
+                fallbackLoggedTimestampMillis = fallbackLoggedAtMillis
+            )
+            _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
+            _toastMessage.value = "Removed ${type.displayName.lowercase()} log 🗑️"
         }
     }
 
@@ -699,7 +722,7 @@ class SmartAssistantViewModel @Inject constructor(
                 com.neuroflow.app.domain.assistant.EnergyBoosterType.SHORT_WORKOUT -> {
                     preferencesDataStore.recordPhysiologicalEvent(
                         type = PhysiologicalEventType.WORKOUT,
-                        timestampMillis = now - rec.durationMinutes * 60_000L,
+                        timestampMillis = now,
                         durationMinutes = rec.durationMinutes,
                         intensity = 0.85
                     )

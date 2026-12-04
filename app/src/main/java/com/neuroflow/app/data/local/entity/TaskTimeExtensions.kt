@@ -178,6 +178,31 @@ fun splitToLocalDateAndTime(millis: Long): Pair<Long, Long> {
 }
 
 /**
+ * Combines a local start-of-day timestamp with an explicit local hour and minute.
+ * Stores +1ms when hour==0 && minute==0 so explicit 12:00 AM deadlines remain
+ * distinguishable from legacy date-only midnight (offset == 0L) records.
+ */
+fun combineLocalDateAndTime(dayStartMillis: Long, hour: Int, minute: Int): Long {
+    val safeDayStart = startOfLocalDay(dayStartMillis)
+    val safeHour = hour.coerceIn(0, 23)
+    val safeMinute = minute.coerceIn(0, 59)
+    val offset = safeHour * 3_600_000L + safeMinute * 60_000L
+    return safeDayStart + if (offset == 0L) 1L else offset
+}
+
+/**
+ * Splits a GoalEntity.targetDate (combined local epoch millis) into TaskEntity
+ * (deadlineDate = local start-of-day, deadlineTime = intraday offset millis).
+ * Legacy date-only goals stored at exact 00:00:00.000 return (dayStart, null).
+ */
+fun splitGoalDeadlineToTaskFields(goalTargetMillis: Long?): Pair<Long?, Long?> {
+    if (goalTargetMillis == null) return null to null
+    val (dayStart, timeOffset) = splitToLocalDateAndTime(goalTargetMillis)
+    val normalizedTime = if (timeOffset > 0L) timeOffset else null
+    return dayStart to normalizedTime
+}
+
+/**
  * Converts Material 3 DatePicker UTC epoch millis (00:00:00 UTC on picked day)
  * to local start-of-day millis in the system timezone (BUG-037).
  */

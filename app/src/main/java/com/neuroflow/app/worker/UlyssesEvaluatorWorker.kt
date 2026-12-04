@@ -72,12 +72,18 @@ class UlyssesEvaluatorWorker @AssistedInject constructor(
                     intent,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
                 )
-                val notification = androidx.core.app.NotificationCompat.Builder(applicationContext, CHANNEL_TASKS)
+                val channelId = NotificationSoundManager.resolveLiveChannelId(
+                    applicationContext,
+                    NotificationCategory.DEADLINES
+                )
+                val notification = androidx.core.app.NotificationCompat.Builder(applicationContext, channelId)
                     .setSmallIcon(android.R.drawable.ic_popup_reminder)
                     .setContentTitle(title)
                     .setContentText(message)
                     .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(message))
                     .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(androidx.core.app.NotificationCompat.CATEGORY_REMINDER)
+                    .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(pendingIntent)
                     .setAutoCancel(true)
                     .build()

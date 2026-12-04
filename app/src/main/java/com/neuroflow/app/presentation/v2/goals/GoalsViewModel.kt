@@ -6,6 +6,8 @@ import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.resolveDeadlineEpochMillis
+import com.neuroflow.app.data.local.entity.splitGoalDeadlineToTaskFields
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.data.repository.GoalRepository
 import com.neuroflow.app.data.repository.TaskRepository
@@ -231,7 +233,8 @@ class GoalsViewModel @Inject constructor(
                 goalId = goalId,
                 previousTagsCsv = existing.tags,
                 newTagsCsv = normalizedTags,
-                newDeadlineDate = targetDate,
+                previousDeadlineMillis = existing.targetDate,
+                newDeadlineMillis = targetDate,
                 newPriority = priority,
                 syncTags = syncTagsToExistingTasks
             )
@@ -565,7 +568,7 @@ class GoalsViewModel @Inject constructor(
                     durationMinutes = task.estimatedDurationMinutes.coerceIn(15, 480),
                     energyLevel = task.energyLevel,
                     targetDateMillis = null,
-                    deadlineMillis = task.deadlineDate,
+                    deadlineMillis = task.resolveDeadlineEpochMillis(now) ?: task.goalId?.let { goalsById[it]?.targetDate },
                     existingTasks = cachedTasks,
                     energyTimeline = emptyList(),
                     prefs = prefs,
@@ -643,7 +646,7 @@ class GoalsViewModel @Inject constructor(
                         durationMinutes = task.estimatedDurationMinutes.coerceIn(25, 480),
                         energyLevel = task.energyLevel,
                         targetDateMillis = null,
-                        deadlineMillis = task.deadlineDate ?: goal?.targetDate,
+                        deadlineMillis = task.resolveDeadlineEpochMillis(now) ?: goal?.targetDate,
                         existingTasks = workingTasks,
                         energyTimeline = emptyList(),
                         prefs = prefs,
@@ -681,7 +684,8 @@ class GoalsViewModel @Inject constructor(
         goalId: String,
         previousTagsCsv: String,
         newTagsCsv: String,
-        newDeadlineDate: Long?,
+        previousDeadlineMillis: Long?,
+        newDeadlineMillis: Long?,
         newPriority: Priority,
         syncTags: Boolean
     ) {
@@ -695,6 +699,9 @@ class GoalsViewModel @Inject constructor(
             .filter { it.isNotBlank() }
             .toSet()
 
+        val (oldGoalDate, oldGoalTime) = splitGoalDeadlineToTaskFields(previousDeadlineMillis)
+        val (newGoalDate, newGoalTime) = splitGoalDeadlineToTaskFields(newDeadlineMillis)
+
         val now = System.currentTimeMillis()
         goalTasks.forEach { task ->
             val updatedTags = if (syncTags) {
@@ -705,13 +712,23 @@ class GoalsViewModel @Inject constructor(
             } else {
                 task.tags
             }
-            if (task.deadlineDate != newDeadlineDate ||
+            val inheritsGoalDeadline =
+                (task.deadlineDate == null && task.deadlineTime == null) ||
+                (task.deadlineDate == oldGoalDate && task.deadlineTime == oldGoalTime) ||
+                (previousDeadlineMillis != null && task.deadlineDate == previousDeadlineMillis && task.deadlineTime == null)
+
+            val nextDeadlineDate = if (inheritsGoalDeadline) newGoalDate else task.deadlineDate
+            val nextDeadlineTime = if (inheritsGoalDeadline) newGoalTime else task.deadlineTime
+
+            if (task.deadlineDate != nextDeadlineDate ||
+                task.deadlineTime != nextDeadlineTime ||
                 task.priority != newPriority ||
                 updatedTags != task.tags
             ) {
                 taskRepository.update(
                     task.copy(
-                        deadlineDate = newDeadlineDate,
+                        deadlineDate = nextDeadlineDate,
+                        deadlineTime = nextDeadlineTime,
                         priority = newPriority,
                         tags = updatedTags,
                         schedulingCategory = if (updatedTags != task.tags) null else task.schedulingCategory,
@@ -749,11 +766,15 @@ class GoalsViewModel @Inject constructor(
         val goal = goalRepository.getById(newParentId)
         if (goal != null) {
             val mergedTags = SchedulableTaskMapper.mergeTagsCsv(task.tags, goal.tags)
+            val (goalDate, goalTime) = splitGoalDeadlineToTaskFields(goal.targetDate)
+            val shouldInheritDeadline = task.deadlineDate == null && task.deadlineTime == null
             taskRepository.update(
                 task.copy(
                     goalId = goal.id,
                     parentTaskId = null,
                     tags = mergedTags,
+                    deadlineDate = if (shouldInheritDeadline) goalDate else task.deadlineDate,
+                    deadlineTime = if (shouldInheritDeadline) goalTime else task.deadlineTime,
                     updatedAt = System.currentTimeMillis()
                 )
             )
@@ -761,10 +782,19 @@ class GoalsViewModel @Inject constructor(
         }
         val parentTask = taskRepository.getById(newParentId)
         if (parentTask != null) {
+            val parentGoal = parentTask.goalId?.let { goalRepository.getById(it) }
+            val (fallbackDate, fallbackTime) = if (parentTask.deadlineDate != null) {
+                parentTask.deadlineDate to parentTask.deadlineTime
+            } else {
+                splitGoalDeadlineToTaskFields(parentGoal?.targetDate)
+            }
+            val shouldInheritDeadline = task.deadlineDate == null && task.deadlineTime == null
             taskRepository.update(
                 task.copy(
                     parentTaskId = parentTask.id,
                     goalId = parentTask.goalId,
+                    deadlineDate = if (shouldInheritDeadline) fallbackDate else task.deadlineDate,
+                    deadlineTime = if (shouldInheritDeadline) fallbackTime else task.deadlineTime,
                     updatedAt = System.currentTimeMillis()
                 )
             )
@@ -783,6 +813,7 @@ class GoalsViewModel @Inject constructor(
             val inheritedTags = SchedulableTaskMapper.mergeTagsCsv(tags, goal.tags)
             val (energy, taskType) = inferEnergyAndTypeFromTags(inheritedTags)
             val nextOrder = (existingAllTasks.filter { it.goalId == goal.id }.maxOfOrNull { it.goalSortOrder } ?: -1) + 1
+            val (inheritedDate, inheritedTime) = splitGoalDeadlineToTaskFields(goal.targetDate)
             TaskEntity(
                 title = title,
                 goalId = goal.id,
@@ -790,7 +821,8 @@ class GoalsViewModel @Inject constructor(
                 goalSortOrder = nextOrder,
                 priority = priority ?: goal.priority,
                 tags = inheritedTags,
-                deadlineDate = goal.targetDate,
+                deadlineDate = inheritedDate,
+                deadlineTime = inheritedTime,
                 scheduledDate = null,
                 scheduledTime = null,
                 energyLevel = energy,
@@ -809,6 +841,18 @@ class GoalsViewModel @Inject constructor(
             val nextOrder = if (goalId != null) {
                 (existingAllTasks.filter { it.goalId == goalId }.maxOfOrNull { it.goalSortOrder } ?: -1) + 1
             } else 0
+            val (inheritedDate, inheritedTime) = when {
+                parentTask?.deadlineDate != null -> {
+                    if (parentTask.deadlineTime != null) {
+                        parentTask.deadlineDate to parentTask.deadlineTime
+                    } else if (parentGoal?.targetDate != null && parentTask.deadlineDate == parentGoal.targetDate) {
+                        splitGoalDeadlineToTaskFields(parentGoal.targetDate)
+                    } else {
+                        parentTask.deadlineDate to null
+                    }
+                }
+                else -> splitGoalDeadlineToTaskFields(parentGoal?.targetDate)
+            }
             TaskEntity(
                 title = title,
                 parentTaskId = parentId,
@@ -816,7 +860,8 @@ class GoalsViewModel @Inject constructor(
                 goalSortOrder = nextOrder,
                 priority = priority ?: parentTask?.priority ?: parentGoal?.priority ?: Priority.MEDIUM,
                 tags = inheritedTags,
-                deadlineDate = parentGoal?.targetDate ?: parentTask?.deadlineDate,
+                deadlineDate = inheritedDate,
+                deadlineTime = inheritedTime,
                 scheduledDate = null,
                 scheduledTime = null,
                 energyLevel = energy,
