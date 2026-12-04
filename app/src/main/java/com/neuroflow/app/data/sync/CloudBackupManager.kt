@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
@@ -19,11 +20,13 @@ import com.neuroflow.app.data.local.dao.WoopDao
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionDao
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -56,7 +59,8 @@ class CloudBackupManager @Inject constructor(
     private val taskMicroStepDao: TaskMicroStepDao? = null,
     private val quickNoteDao: QuickNoteDao? = null,
     private val focusSessionDao: FocusSessionDao? = null,
-    private val database: com.neuroflow.app.data.local.NeuroFlowDatabase? = null
+    private val database: com.neuroflow.app.data.local.NeuroFlowDatabase? = null,
+    private val eventReminderDao: EventReminderDao? = null
 ) {
 
     // -------------------------------------------------------------------------
@@ -71,7 +75,7 @@ class CloudBackupManager @Inject constructor(
             ?: return BackupStatus.Error("User is not signed in — backup aborted.")
 
         return try {
-            withTimeout(25_000L) {
+            withTimeout(60_000L) {
                 val tasks = taskDao.getAllTasks()
                 val goals = goalDao.observeAll().first()
                 val timeSessions = timeSessionDao.getAll()
@@ -87,6 +91,7 @@ class CloudBackupManager @Inject constructor(
                 val taskMicroSteps = taskMicroStepDao?.getAll() ?: emptyList()
                 val quickNotes = quickNoteDao?.getAll() ?: emptyList()
                 val focusSessions = focusSessionDao?.getAll() ?: emptyList()
+                val eventReminders = eventReminderDao?.observeAllReminders()?.first() ?: emptyList()
 
                 val prefs = preferencesDataStore.preferencesFlow.first()
                 val prefsMap = prefs.toBackupMap()
@@ -105,19 +110,24 @@ class CloudBackupManager @Inject constructor(
                     protectedSlots = protectedSlots,
                     taskMicroSteps = taskMicroSteps,
                     quickNotes = quickNotes,
-                    focusSessions = focusSessions
+                    focusSessions = focusSessions,
+                    eventReminders = eventReminders
                 )
 
                 firestoreRepo.uploadBackup(uid, payload).fold(
                     onSuccess = { backupId ->
-                        firestoreRepo.pruneOldBackups(uid, keepCount = 3)
+                        withTimeoutOrNull(10_000L) {
+                            firestoreRepo.pruneOldBackups(uid, keepCount = 3)
+                        }
                         BackupStatus.Success(backupId = backupId)
                     },
                     onFailure = { e -> BackupStatus.Error(e.message ?: "Upload failed") }
                 )
             }
         } catch (e: TimeoutCancellationException) {
-            BackupStatus.Error("Backup timed out. Please verify that Cloud Firestore is created and enabled in Firebase Console.")
+            BackupStatus.Error("Backup timed out. Please verify your internet connection and Firebase setup.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             BackupStatus.Error(e.message ?: "Unknown error during backup")
         }
@@ -132,7 +142,7 @@ class CloudBackupManager @Inject constructor(
             ?: return RestoreStatus.Error("User is not signed in — restore aborted.")
 
         return try {
-            val downloadResult = withTimeout(25_000L) {
+            val downloadResult = withTimeout(60_000L) {
                 firestoreRepo.downloadLatestBackup(uid)
             }
             downloadResult.fold(
@@ -143,7 +153,9 @@ class CloudBackupManager @Inject constructor(
                 onFailure = { e -> RestoreStatus.Error(e.message ?: "Download failed") }
             )
         } catch (e: TimeoutCancellationException) {
-            RestoreStatus.Error("Restore timed out. Please verify that Cloud Firestore is created and enabled in Firebase Console.")
+            RestoreStatus.Error("Restore timed out. Please verify your internet connection and Firebase setup.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             RestoreStatus.Error(e.message ?: "Unknown error during restore")
         }
@@ -167,7 +179,7 @@ class CloudBackupManager @Inject constructor(
             ?: return RestoreStatus.Error("User is not signed in — restore aborted.")
 
         return try {
-            val downloadResult = withTimeout(25_000L) {
+            val downloadResult = withTimeout(60_000L) {
                 firestoreRepo.downloadBackup(uid, backupId)
             }
             downloadResult.fold(
@@ -178,7 +190,9 @@ class CloudBackupManager @Inject constructor(
                 onFailure = { e -> RestoreStatus.Error(e.message ?: "Download failed") }
             )
         } catch (e: TimeoutCancellationException) {
-            RestoreStatus.Error("Restore timed out. Please verify that Cloud Firestore is created and enabled in Firebase Console.")
+            RestoreStatus.Error("Restore timed out. Please verify your internet connection and Firebase setup.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             RestoreStatus.Error(e.message ?: "Unknown error during restore")
         }
@@ -263,6 +277,9 @@ class CloudBackupManager @Inject constructor(
             }
             payload.quickNotes.forEach { qNote ->
                 runCatching { quickNoteDao?.insert(qNote); itemCount++ }
+            }
+            payload.eventReminders.forEach { reminder ->
+                runCatching { eventReminderDao?.upsert(reminder); itemCount++ }
             }
 
             return itemCount
@@ -358,6 +375,34 @@ internal fun UserPreferences.toBackupMap(): Map<String, String> = buildMap {
     put("woopEnabled", woopEnabled.toString())
     put("autoTrackerEnabled", autoTrackerEnabled.toString())
     put("firstAppOpenMillis", firstAppOpenMillis.toString())
+    put("energyRecoveryAlertsEnabled", energyRecoveryAlertsEnabled.toString())
+    put("recoveryThresholdAutoPersonalized", recoveryThresholdAutoPersonalized.toString())
+    put("recoveryThresholdBasePercent", recoveryThresholdBasePercent.toString())
+    put("deadlinesSoundProfile", deadlinesSoundProfile)
+    put("focusSoundProfile", focusSoundProfile)
+    put("checkInsSoundProfile", checkInsSoundProfile)
+    put("notificationVibrationMode", notificationVibrationMode)
+    put("notificationHeadsUpEnabled", notificationHeadsUpEnabled.toString())
+    put("dynamicColorEnabled", dynamicColorEnabled.toString())
+    put("amoledDarkEnabled", amoledDarkEnabled.toString())
+    put("dndEnabled", dndEnabled.toString())
+    put("useV2Ui", useV2Ui.toString())
+    put("quizPeakEnabled", quizPeakEnabled.toString())
+    put("autoSchedulingBackgroundThrottleMinutes", autoSchedulingBackgroundThrottleMinutes.toString())
+    put("autoFallbackSleepInsertionEnabled", autoFallbackSleepInsertionEnabled.toString())
+    put("energyTelemetryEnabled", energyTelemetryEnabled.toString())
+    put("energyTelemetryRetentionDays", energyTelemetryRetentionDays.toString())
+    put("geminiAiEnabled", geminiAiEnabled.toString())
+    put("calendarSyncScope", calendarSyncScope)
+    put("checkInsMasterEnabled", checkInsMasterEnabled.toString())
+    put("checkInConfigJson", checkInConfigJson)
+    put("wellnessNudgesEnabled", wellnessNudgesEnabled.toString())
+    put("hydrationIntervalMinutes", hydrationIntervalMinutes.toString())
+    put("focusBreakThresholdMinutes", focusBreakThresholdMinutes.toString())
+    put("bodyDoublingEnabled", bodyDoublingEnabled.toString())
+    put("bodyDoublingIntervalMinutes", bodyDoublingIntervalMinutes.toString())
+    put("bodyDoublingSoundEnabled", bodyDoublingSoundEnabled.toString())
+    put("bodyDoublingHaloOnly", bodyDoublingHaloOnly.toString())
 }
 
 // =============================================================================
@@ -445,6 +490,34 @@ internal fun UserPreferences.fromBackupMap(map: Map<String, String>): UserPrefer
         autoSchedulingBreakDurationMinutes = int("autoSchedulingBreakDurationMinutes", autoSchedulingBreakDurationMinutes),
         woopEnabled = bool("woopEnabled", woopEnabled),
         autoTrackerEnabled = bool("autoTrackerEnabled", autoTrackerEnabled),
-        firstAppOpenMillis = long("firstAppOpenMillis", firstAppOpenMillis)
+        firstAppOpenMillis = long("firstAppOpenMillis", firstAppOpenMillis),
+        energyRecoveryAlertsEnabled = bool("energyRecoveryAlertsEnabled", energyRecoveryAlertsEnabled),
+        recoveryThresholdAutoPersonalized = bool("recoveryThresholdAutoPersonalized", recoveryThresholdAutoPersonalized),
+        recoveryThresholdBasePercent = int("recoveryThresholdBasePercent", recoveryThresholdBasePercent).coerceIn(20, 75),
+        deadlinesSoundProfile = str("deadlinesSoundProfile")?.takeIf { it.isNotBlank() } ?: deadlinesSoundProfile,
+        focusSoundProfile = str("focusSoundProfile")?.takeIf { it.isNotBlank() } ?: focusSoundProfile,
+        checkInsSoundProfile = str("checkInsSoundProfile")?.takeIf { it.isNotBlank() } ?: checkInsSoundProfile,
+        notificationVibrationMode = str("notificationVibrationMode")?.takeIf { it.isNotBlank() } ?: notificationVibrationMode,
+        notificationHeadsUpEnabled = bool("notificationHeadsUpEnabled", notificationHeadsUpEnabled),
+        dynamicColorEnabled = bool("dynamicColorEnabled", dynamicColorEnabled),
+        amoledDarkEnabled = bool("amoledDarkEnabled", amoledDarkEnabled),
+        dndEnabled = bool("dndEnabled", dndEnabled),
+        useV2Ui = bool("useV2Ui", useV2Ui),
+        quizPeakEnabled = bool("quizPeakEnabled", quizPeakEnabled),
+        autoSchedulingBackgroundThrottleMinutes = int("autoSchedulingBackgroundThrottleMinutes", autoSchedulingBackgroundThrottleMinutes).coerceIn(15, 240),
+        autoFallbackSleepInsertionEnabled = bool("autoFallbackSleepInsertionEnabled", autoFallbackSleepInsertionEnabled),
+        energyTelemetryEnabled = bool("energyTelemetryEnabled", energyTelemetryEnabled),
+        energyTelemetryRetentionDays = int("energyTelemetryRetentionDays", energyTelemetryRetentionDays).coerceIn(1, 90),
+        geminiAiEnabled = bool("geminiAiEnabled", geminiAiEnabled),
+        calendarSyncScope = str("calendarSyncScope")?.takeIf { it.isNotBlank() } ?: calendarSyncScope,
+        checkInsMasterEnabled = bool("checkInsMasterEnabled", checkInsMasterEnabled),
+        checkInConfigJson = str("checkInConfigJson") ?: checkInConfigJson,
+        wellnessNudgesEnabled = bool("wellnessNudgesEnabled", wellnessNudgesEnabled),
+        hydrationIntervalMinutes = int("hydrationIntervalMinutes", hydrationIntervalMinutes).coerceIn(30, 180),
+        focusBreakThresholdMinutes = int("focusBreakThresholdMinutes", focusBreakThresholdMinutes).coerceIn(25, 120),
+        bodyDoublingEnabled = bool("bodyDoublingEnabled", bodyDoublingEnabled),
+        bodyDoublingIntervalMinutes = int("bodyDoublingIntervalMinutes", bodyDoublingIntervalMinutes).coerceIn(1, 30),
+        bodyDoublingSoundEnabled = bool("bodyDoublingSoundEnabled", bodyDoublingSoundEnabled),
+        bodyDoublingHaloOnly = bool("bodyDoublingHaloOnly", bodyDoublingHaloOnly)
     )
 }

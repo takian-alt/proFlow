@@ -306,10 +306,12 @@ object OvertimeAssistantPolicy {
         isEveningShutdownTime: Boolean,
         dailyTargetReached: Boolean,
         isOvertimeActive: Boolean,
-        eveningShutdownDismissed: Boolean
+        eveningShutdownDismissed: Boolean,
+        isWindDownPhase: Boolean = false
     ): Boolean {
+        if (isOvertimeActive) return true
         if (eveningShutdownDismissed) return false
-        return isOvertimeActive || isEveningShutdownTime || dailyTargetReached
+        return isEveningShutdownTime || isWindDownPhase || dailyTargetReached
     }
 }
 

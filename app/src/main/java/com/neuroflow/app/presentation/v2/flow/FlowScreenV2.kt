@@ -544,13 +544,15 @@ fun FlowScreenV2(
                 isEveningShutdownTime = state.isEveningShutdownTime,
                 dailyTargetReached = state.dailyTargetReached,
                 isOvertimeActive = state.isOvertimeActive,
-                eveningShutdownDismissed = state.eveningShutdownDismissed
+                eveningShutdownDismissed = state.eveningShutdownDismissed,
+                isWindDownPhase = currentPhase == EnergyPhase.WIND_DOWN
             )
             val showOvertimeAssistantCard = FlowLayoutPolicy.shouldShowSecondaryOvertimeBanner(
                 isShutdownCompletedForCycle = state.isShutdownCompletedForCycle,
                 currentPhase = currentPhase,
                 hasActiveTakeoverSlot = activeTakeoverSlot != null,
-                baseOvertimePolicyAllows = baseOvertimePolicyAllows
+                baseOvertimePolicyAllows = baseOvertimePolicyAllows,
+                hasTopTask = topTask != null
             )
 
             if (showFreshStart) {
@@ -569,7 +571,9 @@ fun FlowScreenV2(
                         onDismiss = { viewModel.dismissZeroGuiltPrompt() }
                     )
                 }
-            } else if (showOvertimeAssistantCard) {
+            }
+
+            if (showOvertimeAssistantCard) {
                 Spacer(modifier = Modifier.height(10.dp))
                 val cardAccent = if (state.isOvertimeActive) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.PeakAmber
                 val subtitle = when {
@@ -1294,7 +1298,13 @@ fun FlowScreenV2(
                             onStartBoosterTimer = onStartBreakTimer,
                             onRefreshUnlockedSchedule = { viewModel.refreshUnlockedScheduleAfterBoost() },
                             onDismissEnergyBoostDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
-                            physEventCooldownMinutes = state.physEventCooldownMinutes
+                            physEventCooldownMinutes = state.physEventCooldownMinutes,
+                            showInlineBoostAndBio = false,
+                            showInlineSimulateControls = false,
+                            initialGraphExpanded = true,
+                            showCompactMetricsWithGraph = true,
+                            isOvertimeActive = state.isOvertimeActive,
+                            onToggleOvertimeClick = { viewModel.toggleOvertimeTonight() }
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))

@@ -1,0 +1,130 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidUserIndex(data, userId) {
+      return data is map
+        && (!('uid' in data) || (data.uid is string && data.uid == userId))
+        && (!('latestBackupId' in data) || (data.latestBackupId is string && data.latestBackupId.size() > 0 && data.latestBackupId.size() <= 128))
+        && (!('updatedAt' in data) || data.updatedAt is number)
+        && (!('backups' in data) || (data.backups is list && data.backups.size() <= 10));
+    }
+
+    function isValidBackupDoc(data, userId, backupId) {
+      return data is map
+        && data.backupId is string
+        && data.backupId == backupId
+        && (!('userId' in data) || (data.userId is string && data.userId == userId))
+        && data.createdAt is number
+        && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128))
+        && (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 64))
+        && (!('isComplete' in data) || data.isComplete is bool)
+        && (!('taskCount' in data) || data.taskCount is int)
+        && (!('goalCount' in data) || data.goalCount is int);
+    }
+
+    function isValidTaskDoc(data) {
+      return data is map
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() <= 1000
+        && data.keys().size() <= 80;
+    }
+
+    function isValidGoalDoc(data) {
+      return data is map
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() <= 1000
+        && data.keys().size() <= 40;
+    }
+
+    function isValidEventReminderDoc(data) {
+      return data is map
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() <= 1000
+        && data.eventDateMillis is number
+        && data.keys().size() <= 30;
+    }
+
+    function isValidEntityMap(data, maxKeys) {
+      return data is map
+        && data.keys().size() > 0
+        && data.keys().size() <= maxKeys;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserIndex(request.resource.data, userId);
+      allow delete: if isOwner(userId);
+
+      match /backups/{backupId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidBackupDoc(request.resource.data, userId, backupId);
+        allow delete: if isOwner(userId);
+
+        match /meta/{docId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) && isValidBackupDoc(request.resource.data, userId, backupId);
+          allow delete: if isOwner(userId);
+        }
+
+        match /tasks/{taskId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) && isValidTaskDoc(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /goals/{goalId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) && isValidGoalDoc(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /eventReminders/{reminderId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) && isValidEventReminderDoc(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /preferences/{docId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) && isValidEntityMap(request.resource.data, 200);
+          allow delete: if isOwner(userId);
+        }
+
+        match /{subCollection}/{docId} {
+          allow read: if isOwner(userId)
+            && subCollection in [
+              'timeSessions', 'woopData', 'ulyssesContracts', 'sleepLogs',
+              'hyperFocusSessions', 'energyPredictions', 'notes',
+              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions'
+            ];
+          allow create, update: if isOwner(userId)
+            && subCollection in [
+              'timeSessions', 'woopData', 'ulyssesContracts', 'sleepLogs',
+              'hyperFocusSessions', 'energyPredictions', 'notes',
+              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions'
+            ]
+            && isValidEntityMap(request.resource.data, 60);
+          allow delete: if isOwner(userId)
+            && subCollection in [
+              'timeSessions', 'woopData', 'ulyssesContracts', 'sleepLogs',
+              'hyperFocusSessions', 'energyPredictions', 'notes',
+              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions'
+            ];
+        }
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

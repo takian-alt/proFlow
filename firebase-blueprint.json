@@ -1,0 +1,112 @@
+{
+  "entities": {
+    "UserBackupIndex": {
+      "title": "User Backup Index",
+      "description": "Root per-user document tracking the latest complete backup ID and recent backup summaries.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "latestBackupId": { "type": "string" },
+        "updatedAt": { "type": "number" },
+        "backups": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "BackupMetadata": {
+      "title": "Backup Snapshot Metadata",
+      "description": "Metadata header for a full neuroFlow backup snapshot.",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "deviceId": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "isComplete": { "type": "boolean" },
+        "taskCount": { "type": "integer" },
+        "goalCount": { "type": "integer" },
+        "timeSessionCount": { "type": "integer" },
+        "woopCount": { "type": "integer" },
+        "ulyssesCount": { "type": "integer" },
+        "sleepLogCount": { "type": "integer" },
+        "energyPredictionCount": { "type": "integer" },
+        "hyperFocusCount": { "type": "integer" },
+        "noteCount": { "type": "integer" },
+        "protectedSlotCount": { "type": "integer" },
+        "taskMicroStepCount": { "type": "integer" },
+        "quickNoteCount": { "type": "integer" },
+        "focusSessionCount": { "type": "integer" },
+        "eventReminderCount": { "type": "integer" }
+      },
+      "required": ["backupId", "createdAt"]
+    },
+    "TaskRecord": {
+      "title": "Task",
+      "description": "Serialized TaskEntity record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" }
+      },
+      "required": ["id", "title"]
+    },
+    "GoalRecord": {
+      "title": "Goal",
+      "description": "Serialized GoalEntity record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" }
+      },
+      "required": ["id", "title"]
+    },
+    "EventReminderRecord": {
+      "title": "Event Reminder",
+      "description": "Serialized EventReminderEntity record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "eventDateMillis": { "type": "number" }
+      },
+      "required": ["id", "title", "eventDateMillis"]
+    },
+    "PreferencesRecord": {
+      "title": "User Preferences Snapshot",
+      "description": "Key-value map of backed-up UserPreferences scalars.",
+      "type": "object"
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserBackupIndex" },
+      "description": "Per-user backup index document owned by {userId}."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupMetadata" },
+      "description": "Backup snapshot metadata document."
+    },
+    "/users/{userId}/backups/{backupId}/meta/{docId}": {
+      "schema": { "$ref": "#/entities/BackupMetadata" },
+      "description": "Backup metadata info document."
+    },
+    "/users/{userId}/backups/{backupId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskRecord" },
+      "description": "Backed-up tasks."
+    },
+    "/users/{userId}/backups/{backupId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/GoalRecord" },
+      "description": "Backed-up goals."
+    },
+    "/users/{userId}/backups/{backupId}/eventReminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/EventReminderRecord" },
+      "description": "Backed-up event reminders."
+    },
+    "/users/{userId}/backups/{backupId}/preferences/{docId}": {
+      "schema": { "$ref": "#/entities/PreferencesRecord" },
+      "description": "Backed-up user preferences."
+    }
+  }
+}

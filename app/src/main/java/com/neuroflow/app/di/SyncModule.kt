@@ -3,8 +3,11 @@ package com.neuroflow.app.di
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.neuroflow.app.R
+import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
@@ -37,7 +40,11 @@ object SyncModule {
 
     @Provides
     @Singleton
-    fun provideFirebaseFirestore(): FirebaseFirestore = FirebaseFirestore.getInstance()
+    fun provideFirebaseFirestore(@ApplicationContext context: Context): FirebaseFirestore {
+        val databaseId = context.getString(R.string.firestore_database_id)
+        require(databaseId.isNotBlank()) { "R.string.firestore_database_id must not be blank" }
+        return FirebaseFirestore.getInstance(databaseId)
+    }
 
     @Provides
     @Singleton
@@ -68,7 +75,9 @@ object SyncModule {
         protectedSlotDao: ProtectedSlotDao,
         taskMicroStepDao: TaskMicroStepDao,
         quickNoteDao: QuickNoteDao,
-        focusSessionDao: FocusSessionDao
+        focusSessionDao: FocusSessionDao,
+        database: NeuroFlowDatabase,
+        eventReminderDao: EventReminderDao
     ): CloudBackupManager = CloudBackupManager(
         taskDao = taskDao,
         goalDao = goalDao,
@@ -86,6 +95,8 @@ object SyncModule {
         protectedSlotDao = protectedSlotDao,
         taskMicroStepDao = taskMicroStepDao,
         quickNoteDao = quickNoteDao,
-        focusSessionDao = focusSessionDao
+        focusSessionDao = focusSessionDao,
+        database = database,
+        eventReminderDao = eventReminderDao
     )
 }
