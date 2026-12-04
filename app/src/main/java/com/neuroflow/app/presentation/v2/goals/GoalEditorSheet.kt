@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,7 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
+import com.neuroflow.app.data.local.entity.combineLocalDateAndTime
 import com.neuroflow.app.data.local.entity.localStartOfDayToUtcDateMillis
+import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.data.local.entity.utcDateMillisToLocalStartOfDay
 import com.neuroflow.app.domain.model.Priority
@@ -38,6 +41,9 @@ import com.neuroflow.app.domain.scheduler.TaskTagSchedulingProfile
 import com.neuroflow.app.presentation.v2.composer.SMART_TAG_PRESETS
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -60,8 +66,32 @@ fun GoalEditorSheet(
     var title by remember(existingGoal?.id) { mutableStateOf(existingGoal?.title.orEmpty()) }
     var description by remember(existingGoal?.id) { mutableStateOf(existingGoal?.description.orEmpty()) }
     var priority by remember(existingGoal?.id) { mutableStateOf(existingGoal?.priority ?: Priority.MEDIUM) }
-    var targetDate by remember(existingGoal?.id) { mutableStateOf(existingGoal?.targetDate) }
-    var showDeadlinePicker by remember { mutableStateOf(false) }
+    var selectedDateStartMillis by remember(existingGoal?.id) {
+        mutableStateOf(existingGoal?.targetDate?.let { startOfLocalDay(it) })
+    }
+    var selectedTimeHourMinute by remember(existingGoal?.id) {
+        val initial = existingGoal?.targetDate?.let { millis ->
+            val offset = localTimeOfDayOffset(millis)
+            if (offset > 0L) {
+                val totalMinutes = (offset / 60_000L).toInt().coerceIn(0, 23 * 60 + 59)
+                (totalMinutes / 60) to (totalMinutes % 60)
+            } else {
+                null
+            }
+        }
+        mutableStateOf(initial)
+    }
+    val combinedTargetDateMillis: Long? = remember(selectedDateStartMillis, selectedTimeHourMinute) {
+        val dayStart = selectedDateStartMillis
+        val hm = selectedTimeHourMinute
+        if (dayStart != null && hm != null) {
+            combineLocalDateAndTime(dayStart, hm.first, hm.second)
+        } else {
+            null
+        }
+    }
+    var showDeadlineDatePicker by remember { mutableStateOf(false) }
+    var showDeadlineTimePicker by remember { mutableStateOf(false) }
     var selectedTags by remember(existingGoal?.id) {
         mutableStateOf(
             existingGoal?.tags
@@ -213,70 +243,152 @@ fun GoalEditorSheet(
                 }
             }
 
-            // Goal Deadline (optional) with DatePicker + Quick Presets
+            // Mandatory Goal Deadline (Date + Time — inherited by all steps)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Goal Deadline (optional — applies to steps)",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = NeuroFlowThemeV2Colors.TextSecondary
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                    border = BorderStroke(
-                        1.dp,
-                        if (targetDate != null) NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.55f)
-                        else NeuroFlowThemeV2Colors.SlateBorder
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable { showDeadlinePicker = true }
-                        .testTag("goal_deadline_picker_btn")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    Text(
+                        text = "Goal Deadline (Required · inherited by steps)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextSecondary
+                    )
+                    if (combinedTargetDateMillis != null) {
+                        Text(
+                            text = formatGoalDeadlineLabel(combinedTargetDateMillis),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.WarmAmber
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Date selector surface
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedDateStartMillis != null) {
+                                NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.55f)
+                            } else {
+                                NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.55f)
+                            }
+                        ),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .clickable { showDeadlineDatePicker = true }
+                            .testTag("goal_deadline_picker_btn")
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CalendarMonth,
-                                contentDescription = null,
-                                tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                contentDescription = "Pick goal deadline date",
+                                tint = if (selectedDateStartMillis != null) {
+                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                } else {
+                                    NeuroFlowThemeV2Colors.WarmAmber
+                                },
                                 modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = targetDate?.let { "Due ${formatGoalDeadlineLabel(it)}" } ?: "Pick a deadline date",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (targetDate != null) FontWeight.Bold else FontWeight.Normal,
-                                color = if (targetDate != null) NeuroFlowThemeV2Colors.TextPrimary else NeuroFlowThemeV2Colors.TextTertiary
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "DATE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextTertiary
+                                )
+                                Text(
+                                    text = selectedDateStartMillis?.let { formatGoalDateOnly(it) } ?: "Pick date",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (selectedDateStartMillis != null) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selectedDateStartMillis != null) {
+                                        NeuroFlowThemeV2Colors.TextPrimary
+                                    } else {
+                                        NeuroFlowThemeV2Colors.WarmAmber
+                                    }
+                                )
+                            }
                         }
-                        if (targetDate != null) {
-                            IconButton(
-                                onClick = { targetDate = null },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Clear deadline",
-                                    tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                    modifier = Modifier.size(16.dp)
+                    }
+
+                    // Time selector surface
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedTimeHourMinute != null) {
+                                NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.55f)
+                            } else {
+                                NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.55f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .clickable { showDeadlineTimePicker = true }
+                            .testTag("goal_deadline_time_picker_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Pick goal deadline time",
+                                tint = if (selectedTimeHourMinute != null) {
+                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                } else {
+                                    NeuroFlowThemeV2Colors.WarmAmber
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "TIME",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextTertiary
+                                )
+                                Text(
+                                    text = selectedTimeHourMinute?.let { (h, m) -> formatGoalTimeLabel(h, m) } ?: "Pick time",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = if (selectedTimeHourMinute != null) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selectedTimeHourMinute != null) {
+                                        NeuroFlowThemeV2Colors.TextPrimary
+                                    } else {
+                                        NeuroFlowThemeV2Colors.WarmAmber
+                                    }
                                 )
                             }
                         }
                     }
                 }
 
+                // Quick Date presets
                 val todayStart = remember { startOfLocalDay(System.currentTimeMillis()) }
-                val presets = listOf(
+                val datePresets = listOf(
+                    "Today" to 0L,
                     "+3d" to (3L * ONE_DAY_MILLIS),
                     "+1w" to (7L * ONE_DAY_MILLIS),
                     "+2w" to (14L * ONE_DAY_MILLIS),
@@ -288,21 +400,57 @@ fun GoalEditorSheet(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    presets.forEach { (label, offset) ->
+                    datePresets.forEach { (label, offset) ->
                         val presetMillis = todayStart + offset
-                        val isSelected = targetDate != null && kotlin.math.abs(startOfLocalDay(targetDate!!) - presetMillis) < ONE_DAY_MILLIS
+                        val isSelected = selectedDateStartMillis != null &&
+                            kotlin.math.abs(selectedDateStartMillis!! - presetMillis) < ONE_DAY_MILLIS
                         FilterChip(
                             selected = isSelected,
-                            onClick = { targetDate = presetMillis },
+                            onClick = { selectedDateStartMillis = presetMillis },
                             label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                             modifier = Modifier.heightIn(min = 40.dp)
                         )
                     }
-                    FilterChip(
-                        selected = targetDate == null,
-                        onClick = { targetDate = null },
-                        label = { Text("Clear", fontSize = 12.sp) },
-                        modifier = Modifier.heightIn(min = 40.dp)
+                }
+
+                // Quick Time presets
+                val timePresets = listOf(
+                    "9:00 AM" to (9 to 0),
+                    "12:00 PM" to (12 to 0),
+                    "5:00 PM" to (17 to 0),
+                    "9:00 PM" to (21 to 0)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    timePresets.forEach { (label, hm) ->
+                        val isSelected = selectedTimeHourMinute == hm
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { selectedTimeHourMinute = hm },
+                            label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        )
+                    }
+                }
+
+                if (combinedTargetDateMillis == null) {
+                    val missingText = when {
+                        selectedDateStartMillis == null && selectedTimeHourMinute == null ->
+                            "Select both a deadline date and time so steps inherit exact urgency."
+                        selectedDateStartMillis == null ->
+                            "Pick a deadline date to complete this goal's schedule."
+                        else ->
+                            "Pick a deadline time to complete this goal's schedule."
+                    }
+                    Text(
+                        text = missingText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeuroFlowThemeV2Colors.WarmAmber,
+                        modifier = Modifier.testTag("goal_deadline_validation_hint")
                     )
                 }
             }
@@ -525,11 +673,12 @@ fun GoalEditorSheet(
 
                 Button(
                     onClick = {
-                        if (title.isNotBlank()) {
+                        val validDeadline = combinedTargetDateMillis
+                        if (title.isNotBlank() && validDeadline != null) {
                             onSave(
                                 title.trim(),
                                 description.trim(),
-                                targetDate,
+                                validDeadline,
                                 priority,
                                 tagsCsv,
                                 isEditing && syncTagsToExistingSteps,
@@ -537,7 +686,7 @@ fun GoalEditorSheet(
                             )
                         }
                     },
-                    enabled = title.isNotBlank(),
+                    enabled = title.isNotBlank() && combinedTargetDateMillis != null,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
                         contentColor = Color.White
@@ -558,40 +707,98 @@ fun GoalEditorSheet(
         }
     }
 
-    if (showDeadlinePicker) {
-        val initialUtc = targetDate?.let { localStartOfDayToUtcDateMillis(it) }
+    if (showDeadlineDatePicker) {
+        val initialUtc = selectedDateStartMillis?.let { localStartOfDayToUtcDateMillis(it) }
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtc)
         DatePickerDialog(
-            onDismissRequest = { showDeadlinePicker = false },
+            onDismissRequest = { showDeadlineDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
                     pickerState.selectedDateMillis?.let { utcMillis ->
-                        targetDate = utcDateMillisToLocalStartOfDay(utcMillis)
+                        selectedDateStartMillis = utcDateMillisToLocalStartOfDay(utcMillis)
                     }
-                    showDeadlinePicker = false
+                    showDeadlineDatePicker = false
                 }) {
                     Text("Confirm")
                 }
             },
             dismissButton = {
-                Row {
-                    if (targetDate != null) {
-                        TextButton(onClick = {
-                            targetDate = null
-                            showDeadlinePicker = false
-                        }) {
-                            Text("Clear", color = NeuroFlowThemeV2Colors.RoseCoral)
-                        }
-                    }
-                    TextButton(onClick = { showDeadlinePicker = false }) {
-                        Text("Cancel")
-                    }
+                TextButton(onClick = { showDeadlineDatePicker = false }) {
+                    Text("Cancel")
                 }
             }
         ) {
             DatePicker(state = pickerState)
         }
     }
+
+    if (showDeadlineTimePicker) {
+        val initialHour = selectedTimeHourMinute?.first ?: 17
+        val initialMinute = selectedTimeHourMinute?.second ?: 0
+        val timePickerState = rememberTimePickerState(
+            initialHour = initialHour,
+            initialMinute = initialMinute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showDeadlineTimePicker = false },
+            containerColor = NeuroFlowPaletteV2.SurfaceCard,
+            title = {
+                Text(
+                    text = "Goal Deadline Time",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NeuroFlowThemeV2Colors.TextPrimary
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = timePickerState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedTimeHourMinute = timePickerState.hour to timePickerState.minute
+                        showDeadlineTimePicker = false
+                    },
+                    modifier = Modifier.testTag("goal_deadline_time_confirm_btn")
+                ) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeadlineTimePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private fun formatGoalDateOnly(dayStartMillis: Long): String {
+    val today = startOfLocalDay(System.currentTimeMillis())
+    val day = startOfLocalDay(dayStartMillis)
+    return when {
+        day == today -> "Today"
+        day == today + ONE_DAY_MILLIS -> "Tomorrow"
+        else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(dayStartMillis))
+    }
+}
+
+private fun formatGoalTimeLabel(hour: Int, minute: Int): String {
+    val h = hour.coerceIn(0, 23)
+    val m = minute.coerceIn(0, 59)
+    val amPm = if (h < 12) "AM" else "PM"
+    val h12 = when {
+        h == 0 -> 12
+        h > 12 -> h - 12
+        else -> h
+    }
+    return String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
 }
 
 internal fun buildGoalAutoScheduleHint(priority: Priority, tagsCsv: String): String {

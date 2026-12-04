@@ -116,6 +116,11 @@ data class UserPreferences(
     val lastRecoveryAlertSentAtMillis: Long = 0L,
     val dailyPlanNotificationHour: Int = 7,
     val streakCheckNotificationHour: Int = 21,
+    val deadlinesSoundProfile: String = "URGENT_BEACON",
+    val focusSoundProfile: String = "FOCUS_GONG",
+    val checkInsSoundProfile: String = "BRIGHT_HORIZON",
+    val notificationVibrationMode: String = "STRONG",
+    val notificationHeadsUpEnabled: Boolean = true,
     val userGuidePromptShown: Boolean = false,
     // Left page quick note
     val leftPageQuickNote: String = "",
@@ -309,6 +314,11 @@ class UserPreferencesDataStore @Inject constructor(
         val LAST_RECOVERY_ALERT_SENT_AT_MILLIS = longPreferencesKey("last_recovery_alert_sent_at_millis")
         val DAILY_PLAN_NOTIFICATION_HOUR = intPreferencesKey("daily_plan_notification_hour")
         val STREAK_CHECK_NOTIFICATION_HOUR = intPreferencesKey("streak_check_notification_hour")
+        val DEADLINES_SOUND_PROFILE = stringPreferencesKey("deadlines_sound_profile")
+        val FOCUS_SOUND_PROFILE = stringPreferencesKey("focus_sound_profile")
+        val CHECK_INS_SOUND_PROFILE = stringPreferencesKey("check_ins_sound_profile")
+        val NOTIFICATION_VIBRATION_MODE = stringPreferencesKey("notification_vibration_mode")
+        val NOTIFICATION_HEADS_UP_ENABLED = booleanPreferencesKey("notification_heads_up_enabled")
         val USER_GUIDE_PROMPT_SHOWN = booleanPreferencesKey("user_guide_prompt_shown")
         val LEFT_PAGE_QUICK_NOTE = stringPreferencesKey("left_page_quick_note")
         val MANUAL_CHRONOTYPE = stringPreferencesKey("manual_chronotype")
@@ -471,6 +481,11 @@ class UserPreferencesDataStore @Inject constructor(
             lastRecoveryAlertSentAtMillis = prefs[Keys.LAST_RECOVERY_ALERT_SENT_AT_MILLIS] ?: 0L,
             dailyPlanNotificationHour = prefs[Keys.DAILY_PLAN_NOTIFICATION_HOUR] ?: 7,
             streakCheckNotificationHour = prefs[Keys.STREAK_CHECK_NOTIFICATION_HOUR] ?: 21,
+            deadlinesSoundProfile = prefs[Keys.DEADLINES_SOUND_PROFILE] ?: "URGENT_BEACON",
+            focusSoundProfile = prefs[Keys.FOCUS_SOUND_PROFILE] ?: "FOCUS_GONG",
+            checkInsSoundProfile = prefs[Keys.CHECK_INS_SOUND_PROFILE] ?: "BRIGHT_HORIZON",
+            notificationVibrationMode = prefs[Keys.NOTIFICATION_VIBRATION_MODE] ?: "STRONG",
+            notificationHeadsUpEnabled = prefs[Keys.NOTIFICATION_HEADS_UP_ENABLED] ?: true,
             userGuidePromptShown = prefs[Keys.USER_GUIDE_PROMPT_SHOWN] ?: false,
             leftPageQuickNote = prefs[Keys.LEFT_PAGE_QUICK_NOTE] ?: "",
             manualChronotype = prefs[Keys.MANUAL_CHRONOTYPE],
@@ -719,6 +734,11 @@ class UserPreferencesDataStore @Inject constructor(
                 lastRecoveryAlertSentAtMillis = prefs[Keys.LAST_RECOVERY_ALERT_SENT_AT_MILLIS] ?: 0L,
                 dailyPlanNotificationHour = prefs[Keys.DAILY_PLAN_NOTIFICATION_HOUR] ?: 7,
                 streakCheckNotificationHour = prefs[Keys.STREAK_CHECK_NOTIFICATION_HOUR] ?: 21,
+                deadlinesSoundProfile = prefs[Keys.DEADLINES_SOUND_PROFILE] ?: "URGENT_BEACON",
+                focusSoundProfile = prefs[Keys.FOCUS_SOUND_PROFILE] ?: "FOCUS_GONG",
+                checkInsSoundProfile = prefs[Keys.CHECK_INS_SOUND_PROFILE] ?: "BRIGHT_HORIZON",
+                notificationVibrationMode = prefs[Keys.NOTIFICATION_VIBRATION_MODE] ?: "STRONG",
+                notificationHeadsUpEnabled = prefs[Keys.NOTIFICATION_HEADS_UP_ENABLED] ?: true,
                 userGuidePromptShown = prefs[Keys.USER_GUIDE_PROMPT_SHOWN] ?: false,
                 leftPageQuickNote = prefs[Keys.LEFT_PAGE_QUICK_NOTE] ?: "",
                 manualChronotype = prefs[Keys.MANUAL_CHRONOTYPE],
@@ -887,6 +907,11 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.LAST_RECOVERY_ALERT_SENT_AT_MILLIS] = updated.lastRecoveryAlertSentAtMillis
             prefs[Keys.DAILY_PLAN_NOTIFICATION_HOUR] = updated.dailyPlanNotificationHour.coerceIn(0, 23)
             prefs[Keys.STREAK_CHECK_NOTIFICATION_HOUR] = updated.streakCheckNotificationHour.coerceIn(0, 23)
+            prefs[Keys.DEADLINES_SOUND_PROFILE] = updated.deadlinesSoundProfile
+            prefs[Keys.FOCUS_SOUND_PROFILE] = updated.focusSoundProfile
+            prefs[Keys.CHECK_INS_SOUND_PROFILE] = updated.checkInsSoundProfile
+            prefs[Keys.NOTIFICATION_VIBRATION_MODE] = updated.notificationVibrationMode
+            prefs[Keys.NOTIFICATION_HEADS_UP_ENABLED] = updated.notificationHeadsUpEnabled
             prefs[Keys.USER_GUIDE_PROMPT_SHOWN] = updated.userGuidePromptShown
             prefs[Keys.LEFT_PAGE_QUICK_NOTE] = updated.leftPageQuickNote
             if (updated.manualChronotype != null) {
@@ -1294,6 +1319,39 @@ class UserPreferencesDataStore @Inject constructor(
         return removed
     }
 
+    suspend fun updateStimulantDoseTimestamp(
+        oldTimestampMillis: Long,
+        type: String? = null,
+        newTimestampMillis: Long
+    ): Boolean {
+        var updated = false
+        updatePreferences { prefs ->
+            val list = try {
+                val arr = JSONArray(prefs.stimulantLogsJson.ifBlank { "[]" })
+                val items = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) items.add(arr.getJSONObject(i))
+                items
+            } catch (_: Exception) {
+                mutableListOf<JSONObject>()
+            }
+            val index = list.indexOfFirst { obj ->
+                val ts = obj.optLong("timestampMillis")
+                val t = obj.optString("type")
+                ts == oldTimestampMillis && (type == null || t == type)
+            }
+            if (index >= 0) {
+                list[index].put("timestampMillis", newTimestampMillis)
+                updated = true
+                val jsonArr = JSONArray()
+                list.sortedByDescending { it.optLong("timestampMillis") }.forEach { jsonArr.put(it) }
+                prefs.copy(stimulantLogsJson = jsonArr.toString())
+            } else {
+                prefs
+            }
+        }
+        return updated
+    }
+
     suspend fun clearStimulantLogs() {
         updatePreferences { prefs ->
             prefs.copy(stimulantLogsJson = "[]")
@@ -1313,7 +1371,8 @@ class UserPreferencesDataStore @Inject constructor(
             PhysiologicalEventType.REST_BREAK -> 10
             PhysiologicalEventType.WIND_DOWN -> 20
         },
-        intensity: Double = 1.0
+        intensity: Double = 1.0,
+        sourceCheckInType: String? = null
     ) {
         updatePreferences { prefs ->
             val list = try {
@@ -1324,34 +1383,173 @@ class UserPreferencesDataStore @Inject constructor(
             } catch (_: Exception) {
                 mutableListOf<JSONObject>()
             }
+            // If updating the same check-in slot for the same day, replace prior entry instead of duplicating.
+            val updatedEpochDay = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(timestampMillis)
+            if (!sourceCheckInType.isNullOrBlank()) {
+                list.removeAll { obj ->
+                    val existingSource = obj.optString("sourceCheckInType", "")
+                    val existingTs = obj.optLong("timestampMillis", 0L)
+                    existingSource.equals(sourceCheckInType, ignoreCase = true) &&
+                        existingTs > 0L &&
+                        com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(existingTs) == updatedEpochDay
+                }
+            }
             val newItem = JSONObject().apply {
                 put("type", type.name)
                 put("timestampMillis", timestampMillis)
                 put("durationMinutes", durationMinutes)
                 put("intensity", intensity)
+                if (!sourceCheckInType.isNullOrBlank()) {
+                    put("sourceCheckInType", sourceCheckInType)
+                }
             }
             list.add(0, newItem)
-            val trimmedList = list.take(40)
+            val trimmedList = list
+                .sortedByDescending { it.optLong("timestampMillis", 0L) }
+                .take(40)
             val jsonArr = JSONArray()
             trimmedList.forEach { jsonArr.put(it) }
-            val updatedEpochDay = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(timestampMillis)
             if (type == PhysiologicalEventType.HYDRATION) {
                 val nextCount = if (prefs.todayHydrationEpochDay == updatedEpochDay) prefs.todayHydrationCount + 1 else 1
                 prefs.copy(
                     quickPhysiologicalLogsJson = jsonArr.toString(),
                     todayHydrationCount = nextCount,
                     todayHydrationEpochDay = updatedEpochDay,
-                    lastHydrationLoggedAtMillis = timestampMillis,
+                    lastHydrationLoggedAtMillis = maxOf(prefs.lastHydrationLoggedAtMillis, timestampMillis),
                     lastWellnessNudgeDismissedAtMillis = timestampMillis,
                     lastEnergyBoosterNudgeAtMillis = timestampMillis
                 )
             } else {
                 prefs.copy(
                     quickPhysiologicalLogsJson = jsonArr.toString(),
-                    lastEnergyBoosterNudgeAtMillis = timestampMillis
+                    lastEnergyBoosterNudgeAtMillis = maxOf(prefs.lastEnergyBoosterNudgeAtMillis, timestampMillis)
                 )
             }
         }
+    }
+
+    suspend fun updatePhysiologicalEventTimestamp(
+        type: PhysiologicalEventType,
+        oldTimestampMillis: Long,
+        newTimestampMillis: Long
+    ): Boolean {
+        var updated = false
+        updatePreferences { prefs ->
+            val list = try {
+                val arr = JSONArray(prefs.quickPhysiologicalLogsJson.ifBlank { "[]" })
+                val items = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) items.add(arr.getJSONObject(i))
+                items
+            } catch (_: Exception) {
+                mutableListOf<JSONObject>()
+            }
+            val index = list.indexOfFirst { obj ->
+                obj.optString("type").equals(type.name, ignoreCase = true) &&
+                    obj.optLong("timestampMillis", 0L) == oldTimestampMillis
+            }
+            if (index >= 0) {
+                val targetObj = list[index]
+                val linkedCheckInName = targetObj.optString("sourceCheckInType", "")
+                targetObj.put("timestampMillis", newTimestampMillis)
+                updated = true
+                val jsonArr = JSONArray()
+                list.sortedByDescending { it.optLong("timestampMillis", 0L) }.forEach { jsonArr.put(it) }
+
+                // Keep daily check-in logbook in sync if this event came from a check-in slot
+                val epochDay = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(newTimestampMillis)
+                val checkInMap = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
+                    .parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+                    .toMutableMap()
+                val matchingKey = checkInMap.entries.firstOrNull { (k, rec) ->
+                    (linkedCheckInName.isNotBlank() && k.name.equals(linkedCheckInName, ignoreCase = true)) ||
+                        rec.loggedAtMillis == oldTimestampMillis
+                }?.key
+                val updatedCheckInJson = if (matchingKey != null) {
+                    val rec = checkInMap[matchingKey]!!
+                    checkInMap[matchingKey] = rec.copy(loggedAtMillis = newTimestampMillis)
+                    com.neuroflow.app.domain.assistant.SmartAssistantCodecs.encodeDailyCheckInState(epochDay, checkInMap)
+                } else {
+                    prefs.dailyCheckInStateJson
+                }
+
+                prefs.copy(
+                    quickPhysiologicalLogsJson = jsonArr.toString(),
+                    dailyCheckInStateJson = updatedCheckInJson
+                )
+            } else {
+                prefs
+            }
+        }
+        return updated
+    }
+
+    suspend fun removePhysiologicalEvent(
+        type: PhysiologicalEventType,
+        timestampMillis: Long
+    ): Boolean {
+        var removed = false
+        updatePreferences { prefs ->
+            val list = try {
+                val arr = JSONArray(prefs.quickPhysiologicalLogsJson.ifBlank { "[]" })
+                val items = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) items.add(arr.getJSONObject(i))
+                items
+            } catch (_: Exception) {
+                mutableListOf<JSONObject>()
+            }
+            val index = list.indexOfFirst { obj ->
+                obj.optString("type").equals(type.name, ignoreCase = true) &&
+                    obj.optLong("timestampMillis", 0L) == timestampMillis
+            }
+            if (index >= 0) {
+                val removedObj = list.removeAt(index)
+                val linkedCheckInName = removedObj.optString("sourceCheckInType", "")
+                removed = true
+                val jsonArr = JSONArray()
+                list.forEach { jsonArr.put(it) }
+
+                val epochDay = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(timestampMillis)
+                val checkInMap = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
+                    .parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+                    .toMutableMap()
+                val matchingKey = checkInMap.entries.firstOrNull { (k, rec) ->
+                    (linkedCheckInName.isNotBlank() && k.name.equals(linkedCheckInName, ignoreCase = true)) ||
+                        rec.loggedAtMillis == timestampMillis
+                }?.key
+                val updatedCheckInJson = if (matchingKey != null) {
+                    checkInMap.remove(matchingKey)
+                    com.neuroflow.app.domain.assistant.SmartAssistantCodecs.encodeDailyCheckInState(epochDay, checkInMap)
+                } else {
+                    prefs.dailyCheckInStateJson
+                }
+
+                if (type == PhysiologicalEventType.HYDRATION) {
+                    val remainingHydration = list.filter {
+                        it.optString("type").equals(PhysiologicalEventType.HYDRATION.name, ignoreCase = true)
+                    }
+                    val lastHydration = remainingHydration.maxOfOrNull { it.optLong("timestampMillis", 0L) } ?: 0L
+                    val nextCount = if (prefs.todayHydrationEpochDay == epochDay) {
+                        (prefs.todayHydrationCount - 1).coerceAtLeast(0)
+                    } else {
+                        prefs.todayHydrationCount
+                    }
+                    prefs.copy(
+                        quickPhysiologicalLogsJson = jsonArr.toString(),
+                        dailyCheckInStateJson = updatedCheckInJson,
+                        todayHydrationCount = nextCount,
+                        lastHydrationLoggedAtMillis = lastHydration
+                    )
+                } else {
+                    prefs.copy(
+                        quickPhysiologicalLogsJson = jsonArr.toString(),
+                        dailyCheckInStateJson = updatedCheckInJson
+                    )
+                }
+            } else {
+                prefs
+            }
+        }
+        return removed
     }
 
     suspend fun undoLastPhysiologicalEvent(): Boolean {
@@ -1425,6 +1623,78 @@ class UserPreferencesDataStore @Inject constructor(
                     .encodeDailyCheckInState(epochDay, current),
                 lastCheckInPromptAtMillis = promptHandledAtMillis,
                 lastWellnessNudgeDismissedAtMillis = maxOf(prefs.lastWellnessNudgeDismissedAtMillis, promptHandledAtMillis)
+            )
+        }
+    }
+
+    suspend fun removeDailyCheckInRecord(
+        epochDay: Long,
+        type: com.neuroflow.app.domain.assistant.CheckInLogType,
+        fallbackLoggedTimestampMillis: Long? = null
+    ) {
+        updatePreferences { prefs ->
+            val current = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
+                .parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+                .toMutableMap()
+            val removedRec = current.remove(type)
+            val targetTs = removedRec?.loggedAtMillis ?: fallbackLoggedTimestampMillis
+
+            val updatedPhysJson = if (type != com.neuroflow.app.domain.assistant.CheckInLogType.CAFFEINE &&
+                type != com.neuroflow.app.domain.assistant.CheckInLogType.SLEEP_RECAP
+            ) {
+                val list = try {
+                    val arr = JSONArray(prefs.quickPhysiologicalLogsJson.ifBlank { "[]" })
+                    val items = mutableListOf<JSONObject>()
+                    for (i in 0 until arr.length()) items.add(arr.getJSONObject(i))
+                    items
+                } catch (_: Exception) {
+                    mutableListOf<JSONObject>()
+                }
+                val expectedPhysType = when (type) {
+                    com.neuroflow.app.domain.assistant.CheckInLogType.SNACKS -> PhysiologicalEventType.SNACK.name
+                    com.neuroflow.app.domain.assistant.CheckInLogType.WORKOUT -> PhysiologicalEventType.WORKOUT.name
+                    com.neuroflow.app.domain.assistant.CheckInLogType.NAP -> PhysiologicalEventType.NAP.name
+                    else -> PhysiologicalEventType.MEAL.name
+                }
+                list.removeAll { obj ->
+                    val src = obj.optString("sourceCheckInType", "")
+                    val ts = obj.optLong("timestampMillis", 0L)
+                    val sameDay = ts > 0L && com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(ts) == epochDay
+                    val matchesSource = src.equals(type.name, ignoreCase = true) && sameDay
+                    val matchesExactTs = targetTs != null && ts == targetTs &&
+                        obj.optString("type").equals(expectedPhysType, ignoreCase = true)
+                    matchesSource || matchesExactTs
+                }
+                val arr = JSONArray()
+                list.forEach { arr.put(it) }
+                arr.toString()
+            } else {
+                prefs.quickPhysiologicalLogsJson
+            }
+
+            val updatedStimJson = if (type == com.neuroflow.app.domain.assistant.CheckInLogType.CAFFEINE && targetTs != null) {
+                val list = try {
+                    val arr = JSONArray(prefs.stimulantLogsJson.ifBlank { "[]" })
+                    val items = mutableListOf<JSONObject>()
+                    for (i in 0 until arr.length()) items.add(arr.getJSONObject(i))
+                    items
+                } catch (_: Exception) {
+                    mutableListOf<JSONObject>()
+                }
+                val idx = list.indexOfFirst { it.optLong("timestampMillis", 0L) == targetTs }
+                if (idx >= 0) list.removeAt(idx)
+                val arr = JSONArray()
+                list.forEach { arr.put(it) }
+                arr.toString()
+            } else {
+                prefs.stimulantLogsJson
+            }
+
+            prefs.copy(
+                dailyCheckInStateJson = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
+                    .encodeDailyCheckInState(epochDay, current),
+                quickPhysiologicalLogsJson = updatedPhysJson,
+                stimulantLogsJson = updatedStimJson
             )
         }
     }
@@ -1593,7 +1863,8 @@ data class PhysiologicalEventLog(
     val type: PhysiologicalEventType,
     val timestampMillis: Long,
     val durationMinutes: Int = 0,
-    val intensity: Double = 1.0
+    val intensity: Double = 1.0,
+    val sourceCheckInType: String? = null
 )
 
 fun parsePhysiologicalLogs(json: String?): List<PhysiologicalEventLog> {
@@ -1612,8 +1883,17 @@ fun parsePhysiologicalLogs(json: String?): List<PhysiologicalEventLog> {
             val ts = obj.optLong("timestampMillis", 0L)
             val dur = obj.optInt("durationMinutes", 0)
             val intensity = obj.optDouble("intensity", 1.0)
+            val src = obj.optString("sourceCheckInType", "").takeIf { it.isNotBlank() }
             if (ts > 0L) {
-                list.add(PhysiologicalEventLog(type = type, timestampMillis = ts, durationMinutes = dur, intensity = intensity))
+                list.add(
+                    PhysiologicalEventLog(
+                        type = type,
+                        timestampMillis = ts,
+                        durationMinutes = dur,
+                        intensity = intensity,
+                        sourceCheckInType = src
+                    )
+                )
             }
         }
         list

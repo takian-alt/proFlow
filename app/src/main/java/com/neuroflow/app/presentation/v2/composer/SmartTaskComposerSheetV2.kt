@@ -50,6 +50,7 @@ import com.neuroflow.app.data.local.entity.localStartOfDayToUtcDateMillis
 import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
 import com.neuroflow.app.data.local.entity.parsedAlertSpecs
 import com.neuroflow.app.data.local.entity.serializeAlertSpecs
+import com.neuroflow.app.data.local.entity.splitGoalDeadlineToTaskFields
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.data.local.entity.utcDateMillisToLocalStartOfDay
 import com.neuroflow.app.domain.assistant.TaskSlotRecommender
@@ -1007,7 +1008,11 @@ fun SmartTaskComposerSheetV2(
                                         activeCustomTags = activeCustomTags + goalTags
                                     }
                                     if (goal.targetDate != null && effectiveDeadlineDate == null && !deadlineDateCleared) {
-                                        userDeadlineDateOverride = goal.targetDate
+                                        val (goalDate, goalTime) = splitGoalDeadlineToTaskFields(goal.targetDate)
+                                        userDeadlineDateOverride = goalDate
+                                        if (goalTime != null && effectiveDeadlineTime == null && !deadlineTimeCleared) {
+                                            userDeadlineTimeOverride = goalTime
+                                        }
                                     }
                                 }
                             },

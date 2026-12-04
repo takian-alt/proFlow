@@ -81,7 +81,7 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                 zoneId = zoneId
             )
             if (suggestion.shouldNotify) {
-                val dispatched = dispatchRecoveryNotification(applicationContext, suggestion)
+                val dispatched = dispatchRecoveryNotification(applicationContext, suggestion, prefs)
                 if (dispatched) {
                     preferencesDataStore.recordRecoveryAlertSent(nowMillis)
                 }
@@ -273,7 +273,8 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
 
         internal fun dispatchRecoveryNotification(
             context: Context,
-            suggestion: EnergyRecoveryThresholdAdvisor.BreakSuggestion
+            suggestion: EnergyRecoveryThresholdAdvisor.BreakSuggestion,
+            prefs: UserPreferences? = null
         ): Boolean {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return false
@@ -283,6 +284,12 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                     Manifest.permission.POST_NOTIFICATIONS
                 ) == PackageManager.PERMISSION_GRANTED
             if (!canNotify) return false
+
+            val channelId = NotificationSoundManager.resolveLiveChannelId(
+                context = context,
+                category = NotificationCategory.CHECK_INS,
+                prefs = prefs
+            )
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_SCHEDULE"
@@ -306,12 +313,12 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val notification = NotificationCompat.Builder(context, CHANNEL_RECOVERY)
+            val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(suggestion.notificationTitle)
                 .setContentText(suggestion.notificationMessage)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(suggestion.notificationMessage))
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(openPendingIntent)
                 .addAction(
                     android.R.drawable.ic_menu_recent_history,
@@ -319,9 +326,16 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                     snoozePendingIntent
                 )
                 .setAutoCancel(true)
-                .build()
+            if (prefs != null) {
+                NotificationSoundManager.applyAlertStyle(
+                    builder,
+                    context,
+                    prefs,
+                    NotificationCategory.CHECK_INS
+                )
+            }
 
-            manager.notify(NOTIFICATION_ID_RECOVERY, notification)
+            manager.notify(NOTIFICATION_ID_RECOVERY, builder.build())
             return true
         }
 

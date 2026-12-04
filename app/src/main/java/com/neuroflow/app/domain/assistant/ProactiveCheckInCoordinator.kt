@@ -285,8 +285,19 @@ object ProactiveCheckInCoordinator {
             .filter { it.source != "AUTO_DEFAULT" && it.endAt >= dayStartMillis - 4 * 3600_000L }
             .maxByOrNull { it.endAt }
 
+        val effectiveStartByType = configs.associate { cfg ->
+            cfg.type to resolveEffectiveWindow(cfg, prefs).first
+        }
+        val untaggedMealAssignments = assignUntaggedMealsToSingleSlot(
+            configs = configs,
+            records = records,
+            effectiveStartByType = effectiveStartByType,
+            physLogsToday = physLogsToday,
+            zoneId = zoneId
+        )
+
         return configs.map { cfg ->
-            val (effectiveStart, _) = resolveEffectiveWindow(cfg, prefs)
+            val effectiveStart = effectiveStartByType[cfg.type] ?: cfg.type.defaultMinuteOfDay
             val rec = records[cfg.type]
             if (rec != null && rec.status != CheckInDailyStatus.PENDING) {
                 DailyLogbookEntry(
@@ -300,11 +311,10 @@ object ProactiveCheckInCoordinator {
             } else {
                 val inferredTs = findMatchingTelemetryTimestamp(
                     type = cfg.type,
-                    effectiveStartMinute = effectiveStart,
                     physLogsToday = physLogsToday,
                     stimLogsToday = stimLogsToday,
                     latestSleep = latestSleep,
-                    zoneId = zoneId
+                    untaggedMealAssignments = untaggedMealAssignments
                 )
                 if (inferredTs != null) {
                     val inferredDetail = if (cfg.type == CheckInLogType.SLEEP_RECAP && latestSleep != null) {
@@ -331,6 +341,53 @@ object ProactiveCheckInCoordinator {
                 }
             }
         }
+    }
+
+    /**
+     * Maps untagged MEAL telemetry events (from Quick Bio Log) one-to-one to the single closest
+     * open meal slot (BREAKFAST, LUNCH, DINNER) within ±90 minutes. Explicitly tagged check-in
+     * meals are never cross-assigned to another meal slot or to SNACKS.
+     */
+    private fun assignUntaggedMealsToSingleSlot(
+        configs: List<CheckInConfigEntry>,
+        records: Map<CheckInLogType, CheckInDailyRecord>,
+        effectiveStartByType: Map<CheckInLogType, Int>,
+        physLogsToday: List<PhysiologicalEventLog>,
+        zoneId: ZoneId
+    ): Map<CheckInLogType, Long> {
+        val mealSlotTypes = listOf(CheckInLogType.BREAKFAST, CheckInLogType.LUNCH, CheckInLogType.DINNER)
+        val openSlots = mealSlotTypes.filter { type ->
+            val rec = records[type]
+            val hasExplicitRecord = rec != null && rec.status != CheckInDailyStatus.PENDING
+            val hasTaggedLog = physLogsToday.any { it.sourceCheckInType.equals(type.name, ignoreCase = true) }
+            !hasExplicitRecord && !hasTaggedLog && configs.any { it.type == type }
+        }.toMutableSet()
+
+        if (openSlots.isEmpty()) return emptyMap()
+
+        val untaggedMeals = physLogsToday
+            .filter { it.type == PhysiologicalEventType.MEAL && it.sourceCheckInType.isNullOrBlank() }
+            .sortedBy { it.timestampMillis }
+
+        val assigned = mutableMapOf<CheckInLogType, Long>()
+        for (meal in untaggedMeals) {
+            if (openSlots.isEmpty()) break
+            val z = Instant.ofEpochMilli(meal.timestampMillis).atZone(zoneId)
+            val mealMin = z.hour * 60 + z.minute
+            val bestSlot = openSlots
+                .mapNotNull { slotType ->
+                    val startMin = effectiveStartByType[slotType] ?: return@mapNotNull null
+                    val dist = abs(mealMin - startMin)
+                    if (dist <= 90) slotType to dist else null
+                }
+                .minByOrNull { it.second }
+                ?.first
+            if (bestSlot != null) {
+                assigned[bestSlot] = meal.timestampMillis
+                openSlots.remove(bestSlot)
+            }
+        }
+        return assigned
     }
 
     private fun buildProposal(
@@ -423,23 +480,20 @@ object ProactiveCheckInCoordinator {
             CheckInLogType.CAFFEINE -> stimLogsToday.isNotEmpty()
             CheckInLogType.WORKOUT -> physLogsToday.any { it.type == PhysiologicalEventType.WORKOUT }
             CheckInLogType.NAP -> physLogsToday.any { it.type == PhysiologicalEventType.NAP }
-            CheckInLogType.SNACKS -> {
-                physLogsToday.any { log ->
-                    log.type == PhysiologicalEventType.SNACK || (
-                        log.type == PhysiologicalEventType.MEAL && run {
-                            val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
-                            val m = z.hour * 60 + z.minute
-                            abs(m - effectiveStartMinute) <= 135
-                        }
-                    )
-                }
+            CheckInLogType.SNACKS -> physLogsToday.any {
+                it.type == PhysiologicalEventType.SNACK ||
+                    it.sourceCheckInType.equals(CheckInLogType.SNACKS.name, ignoreCase = true)
             }
             CheckInLogType.BREAKFAST, CheckInLogType.LUNCH, CheckInLogType.DINNER -> {
                 physLogsToday.any { log ->
                     if (log.type != PhysiologicalEventType.MEAL) return@any false
-                    val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
-                    val m = z.hour * 60 + z.minute
-                    abs(m - effectiveStartMinute) <= 135
+                    if (!log.sourceCheckInType.isNullOrBlank()) {
+                        log.sourceCheckInType.equals(type.name, ignoreCase = true)
+                    } else {
+                        val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
+                        val m = z.hour * 60 + z.minute
+                        abs(m - effectiveStartMinute) <= 90
+                    }
                 }
             }
         }
@@ -447,36 +501,34 @@ object ProactiveCheckInCoordinator {
 
     private fun findMatchingTelemetryTimestamp(
         type: CheckInLogType,
-        effectiveStartMinute: Int,
         physLogsToday: List<PhysiologicalEventLog>,
         stimLogsToday: List<StimulantDoseBout>,
         latestSleep: SleepLogEntity?,
-        zoneId: ZoneId
+        untaggedMealAssignments: Map<CheckInLogType, Long>
     ): Long? {
         return when (type) {
             CheckInLogType.SLEEP_RECAP -> latestSleep?.endAt
             CheckInLogType.CAFFEINE -> stimLogsToday.maxByOrNull { it.timestampMillis }?.timestampMillis
-            CheckInLogType.WORKOUT -> physLogsToday.filter { it.type == PhysiologicalEventType.WORKOUT }
+            CheckInLogType.WORKOUT -> physLogsToday
+                .filter { it.type == PhysiologicalEventType.WORKOUT }
                 .maxByOrNull { it.timestampMillis }?.timestampMillis
-            CheckInLogType.NAP -> physLogsToday.filter { it.type == PhysiologicalEventType.NAP }
+            CheckInLogType.NAP -> physLogsToday
+                .filter { it.type == PhysiologicalEventType.NAP }
                 .maxByOrNull { it.timestampMillis }?.timestampMillis
-            CheckInLogType.SNACKS -> {
-                physLogsToday.filter { it.type == PhysiologicalEventType.SNACK }
-                    .maxByOrNull { it.timestampMillis }?.timestampMillis
-                    ?: physLogsToday.filter { it.type == PhysiologicalEventType.MEAL }
-                        .firstOrNull { log ->
-                            val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
-                            val m = z.hour * 60 + z.minute
-                            abs(m - effectiveStartMinute) <= 135
-                        }?.timestampMillis
-            }
+            CheckInLogType.SNACKS -> physLogsToday
+                .filter {
+                    it.type == PhysiologicalEventType.SNACK ||
+                        it.sourceCheckInType.equals(CheckInLogType.SNACKS.name, ignoreCase = true)
+                }
+                .maxByOrNull { it.timestampMillis }?.timestampMillis
             CheckInLogType.BREAKFAST, CheckInLogType.LUNCH, CheckInLogType.DINNER -> {
-                physLogsToday.filter { it.type == PhysiologicalEventType.MEAL }
-                    .firstOrNull { log ->
-                        val z = Instant.ofEpochMilli(log.timestampMillis).atZone(zoneId)
-                        val m = z.hour * 60 + z.minute
-                        abs(m - effectiveStartMinute) <= 135
-                    }?.timestampMillis
+                physLogsToday
+                    .filter {
+                        it.type == PhysiologicalEventType.MEAL &&
+                            it.sourceCheckInType.equals(type.name, ignoreCase = true)
+                    }
+                    .maxByOrNull { it.timestampMillis }?.timestampMillis
+                    ?: untaggedMealAssignments[type]
             }
         }
     }

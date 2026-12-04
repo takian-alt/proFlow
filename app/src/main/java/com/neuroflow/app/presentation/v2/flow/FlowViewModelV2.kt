@@ -183,7 +183,8 @@ data class FlowUiStateV2(
     val previewedBoosterTimeline: List<CircadianSnapshot>? = null,
     val previewedBoosterSummary: String? = null,
     val energyBoostDeltaBanner: com.neuroflow.app.domain.assistant.EnergyBoostDeltaBanner? = null,
-    val physEventCooldownMinutes: Map<PhysiologicalEventType, Int> = emptyMap()
+    val physEventCooldownMinutes: Map<PhysiologicalEventType, Int> = emptyMap(),
+    val todayPhysiologicalLogs: List<com.neuroflow.app.data.local.PhysiologicalEventLog> = emptyList()
 )
 
 @HiltViewModel
@@ -312,6 +313,9 @@ class FlowViewModelV2 @Inject constructor(
                     old.restBreakLogsJson == new.restBreakLogsJson &&
                     old.lastHydrationLoggedAtMillis == new.lastHydrationLoggedAtMillis &&
                     old.todayHydrationCount == new.todayHydrationCount &&
+                    old.todayHydrationEpochDay == new.todayHydrationEpochDay &&
+                    old.boosterAffinityJson == new.boosterAffinityJson &&
+                    old.dailyCheckInStateJson == new.dailyCheckInStateJson &&
                     old.eveningShutdownCycleKey == new.eveningShutdownCycleKey
             },
             (sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) }
@@ -340,7 +344,8 @@ class FlowViewModelV2 @Inject constructor(
             _groupingMode,
             _previewedBooster,
             _energyBoostDeltaBanner,
-            (goalRepository?.observeAll() ?: flowOf(emptyList<GoalEntity>())).onEmpty { emit(emptyList<GoalEntity>()) }
+            (goalRepository?.observeAll() ?: flowOf(emptyList<GoalEntity>())).onEmpty { emit(emptyList<GoalEntity>()) },
+            com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession
         ) { args ->
             args.toList()
         }
@@ -360,6 +365,8 @@ class FlowViewModelV2 @Inject constructor(
         val energyBoostDeltaBanner = thirdList[10] as com.neuroflow.app.domain.assistant.EnergyBoostDeltaBanner?
         @Suppress("UNCHECKED_CAST")
         val allGoals = thirdList[11] as List<GoalEntity>
+        val activeFocusSession = thirdList[12] as com.neuroflow.app.presentation.v2.focus.service.FocusService.Companion.ActiveFocusSession?
+        val isFocusSessionRunning = activeFocusSession != null && !activeFocusSession.isPaused
         val goalsById = allGoals.associateBy { it.id }
         val activeGoals = allGoals.filter { it.isActive }
         val activeTasks = rawActiveTasks.filter { it.isSchedulableUserTask() }
@@ -878,8 +885,19 @@ class FlowViewModelV2 @Inject constructor(
             activeTasks = activeTasks,
             nowMillis = now,
             dayStartMillis = dayStart,
-            dayEndMillis = dayEnd
+            dayEndMillis = dayEnd,
+            protectedTimeSlots = prefs.protectedTimeSlots,
+            isFocusSessionActive = isFocusSessionRunning,
+            zoneId = systemZone
         )
+        val (curveDelta60m, upcomingDipInMinutes) = com.neuroflow.app.domain.assistant.EnergyBoosterEngine
+            .computeCurveTrajectory(dayTimeline, now)
+        val epochDayToday = zonedDateTime.toLocalDate().toEpochDay()
+        val todayHydrationCount = if (prefs.todayHydrationEpochDay == epochDayToday) {
+            prefs.todayHydrationCount
+        } else {
+            physLogs.count { it.type == PhysiologicalEventType.HYDRATION && it.timestampMillis >= dayStart }
+        }
         val boosterCurveEvaluator: ((com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation) -> Int?)? =
             if (dayTimeline.size >= 2) {
                 { candidate ->
@@ -927,7 +945,10 @@ class FlowViewModelV2 @Inject constructor(
             activePlasmaCaffeineMg = stimEffect.activeEquivalentMg,
             isCaffeineCrashWindow = isCrashWindow,
             continuousFocusMinutes = burnoutRiskState.unbrokenLoadMinutes,
-            curveLiftEvaluator = boosterCurveEvaluator
+            curveLiftEvaluator = boosterCurveEvaluator,
+            todayHydrationCount = todayHydrationCount,
+            energyDeltaNext60m = curveDelta60m,
+            upcomingDipInMinutes = upcomingDipInMinutes
         )
 
         val nowZdtForBooster = java.time.Instant.ofEpochMilli(now).atZone(systemZone)
@@ -941,16 +962,35 @@ class FlowViewModelV2 @Inject constructor(
             sleepHour = prefs.sleepHour,
             loggedWakeMinuteOfDayToday = loggedWakeMinToday
         )
+        val recentMealAt = physLogs
+            .filter { it.type == PhysiologicalEventType.MEAL && it.timestampMillis <= now + 60_000L }
+            .maxOfOrNull { it.timestampMillis }
+        val minsSinceRecentMeal = recentMealAt?.let { ((now - it) / 60_000L).toInt().coerceAtLeast(0) }
         val boosterContextSignals = buildList {
+            if (isFocusSessionRunning) {
+                add("In Focus")
+            }
             if (bedtimeTiming.isPastBedtime) {
                 add("Past bedtime")
             } else if (bedtimeTiming.isNearBedtime) {
                 add("Bedtime in ${bedtimeTiming.minutesUntilBedtime}m")
             }
-            val minsNext = boosterContext.minutesUntilNextTask
-            if (minsNext != null && minsNext <= 60) {
+            if (upcomingDipInMinutes != null && !bedtimeTiming.isNearBedtime) {
+                add("Dip in ${upcomingDipInMinutes}m")
+            } else if (curveDelta60m != null && curveDelta60m >= 6 && !bedtimeTiming.isNearBedtime) {
+                add("Rising +${curveDelta60m}%")
+            }
+            if (minsSinceRecentMeal != null && minsSinceRecentMeal in 0..90) {
+                add("Post-meal (${minsSinceRecentMeal}m)")
+            }
+            val minsNextSlot = boosterContext.nextProtectedSlotMinutesAway
+            val minsNextTask = boosterContext.minutesUntilNextTask
+            if (minsNextSlot != null && minsNextSlot <= 60 && (minsNextTask == null || minsNextSlot <= minsNextTask)) {
+                val slotName = boosterContext.nextProtectedSlotLabel?.ifBlank { "Protected" } ?: "Protected"
+                add("$slotName in ${minsNextSlot}m")
+            } else if (minsNextTask != null && minsNextTask <= 60) {
                 val label = if (boosterContext.nextTaskIsHighEnergy) "Deep work" else "Next block"
-                add("$label in ${minsNext}m")
+                add("$label in ${minsNextTask}m")
             }
             val sleepDeficitMins = (450 - sleepDurationMinutes).coerceAtLeast(0)
             if (sleepDeficitMins >= 60) {
@@ -963,7 +1003,7 @@ class FlowViewModelV2 @Inject constructor(
             if (burnoutRiskState.unbrokenLoadMinutes >= 60) {
                 add("${burnoutRiskState.unbrokenLoadMinutes}m focus streak")
             }
-        }.take(3)
+        }.take(4)
 
         val energyBoosterRecommendations = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recommendBoosters(
             prefs = prefs,
@@ -1084,7 +1124,10 @@ class FlowViewModelV2 @Inject constructor(
             previewedBoosterTimeline = previewedBoosterTimeline,
             previewedBoosterSummary = previewedBoosterSummary,
             energyBoostDeltaBanner = energyBoostDeltaBanner,
-            physEventCooldownMinutes = physEventCooldownMinutes
+            physEventCooldownMinutes = physEventCooldownMinutes,
+            todayPhysiologicalLogs = physLogs
+                .filter { it.timestampMillis >= dayStart }
+                .sortedByDescending { it.timestampMillis }
         )
     }.stateIn(
         viewModelScope,
@@ -1211,7 +1254,7 @@ class FlowViewModelV2 @Inject constructor(
                 com.neuroflow.app.domain.assistant.EnergyBoosterType.SHORT_WORKOUT -> {
                     preferencesDataStore.recordPhysiologicalEvent(
                         type = PhysiologicalEventType.WORKOUT,
-                        timestampMillis = now - rec.durationMinutes * 60_000L,
+                        timestampMillis = now,
                         durationMinutes = rec.durationMinutes,
                         intensity = 0.85
                     )
@@ -1562,16 +1605,18 @@ class FlowViewModelV2 @Inject constructor(
         }
     }
 
-    fun logStimulant(type: StimulantType) {
+    fun logStimulant(type: StimulantType, timestampMillis: Long = nowProvider()) {
         viewModelScope.launch {
-            preferencesDataStore.recordStimulantDose(type)
+            val safeTs = timestampMillis.coerceAtMost(nowProvider())
+            preferencesDataStore.recordStimulantDose(type = type, timestampMillis = safeTs)
             val label = when (type) {
                 StimulantType.CAFFEINE -> "Caffeine ☕"
                 StimulantType.GREEN_TEA_L_THEANINE -> "Green Tea 🍵"
                 StimulantType.PRESCRIPTION_STIMULANT_IR -> "Meds IR 💊"
                 StimulantType.PRESCRIPTION_STIMULANT_XR -> "Meds XR 💊"
             }
-            _lastActionMessage.value = "Stimulant logged: $label — Energy curve updated"
+            val timeStr = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.formatTimestampShort(safeTs)
+            _lastActionMessage.value = "$label logged for $timeStr — Energy curve updated"
         }
     }
 
@@ -1603,52 +1648,106 @@ class FlowViewModelV2 @Inject constructor(
         }
     }
 
-    fun logPhysiologicalEvent(type: PhysiologicalEventType) {
+    fun updateStimulantDoseTimestamp(
+        oldTimestampMillis: Long,
+        type: StimulantType,
+        newTimestampMillis: Long
+    ) {
+        viewModelScope.launch {
+            val safeTs = newTimestampMillis.coerceAtMost(nowProvider())
+            val updated = preferencesDataStore.updateStimulantDoseTimestamp(
+                oldTimestampMillis = oldTimestampMillis,
+                type = type.name,
+                newTimestampMillis = safeTs
+            )
+            if (updated) {
+                val timeStr = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.formatTimestampShort(safeTs)
+                _lastActionMessage.value = "Updated dose time to $timeStr ✓"
+            }
+        }
+    }
+
+    fun logPhysiologicalEvent(type: PhysiologicalEventType, timestampMillis: Long = nowProvider()) {
         val tapNow = nowProvider()
+        val isCustomPastTime = kotlin.math.abs(tapNow - timestampMillis) >= 2 * 60_000L
         val key = "phys_${type.name}"
         val lastTap = recentBoosterTapMillis[key] ?: 0L
-        if (tapNow - lastTap < 3_000L) return
+        if (!isCustomPastTime && tapNow - lastTap < 3_000L) return
         recentBoosterTapMillis[key] = tapNow
         viewModelScope.launch {
             val now = tapNow
+            val safeTs = timestampMillis.coerceAtMost(now)
             val prefs = preferencesDataStore.preferencesFlow.first()
-            val remaining = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.remainingCooldownMinutesForEvent(
-                type = type,
-                prefs = prefs,
-                naps = uiState.value.daytimeNaps,
-                nowMillis = now
-            )
-            if (remaining > 0) {
-                val wait = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.formatCooldownCompact(remaining)
-                _lastActionMessage.value = "⏳ Already logged recently — available again in $wait"
-                return@launch
+            if (!isCustomPastTime) {
+                val remaining = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.remainingCooldownMinutesForEvent(
+                    type = type,
+                    prefs = prefs,
+                    naps = uiState.value.daytimeNaps,
+                    nowMillis = now
+                )
+                if (remaining > 0) {
+                    val wait = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.formatCooldownCompact(remaining)
+                    _lastActionMessage.value = "⏳ Already logged recently — available again in $wait"
+                    return@launch
+                }
             }
             when (type) {
                 PhysiologicalEventType.HYDRATION -> {
-                    preferencesDataStore.recordHydrationDrink(nowMillis = now)
+                    preferencesDataStore.recordHydrationDrink(nowMillis = safeTs)
                 }
                 PhysiologicalEventType.REST_BREAK -> {
                     preferencesDataStore.recordRestBreak(
                         durationMinutes = 10,
                         source = com.neuroflow.app.domain.assistant.RestBreakSource.MANUAL_CONFIRM,
-                        completedAtMillis = now
+                        completedAtMillis = safeTs
                     )
                 }
                 else -> {
-                    preferencesDataStore.recordPhysiologicalEvent(type, timestampMillis = now)
+                    preferencesDataStore.recordPhysiologicalEvent(type, timestampMillis = safeTs)
                 }
             }
             val label = when (type) {
-                PhysiologicalEventType.MEAL -> "Meal Dip 🍽️ (-12.0 pt nadir)"
-                PhysiologicalEventType.WORKOUT -> "Workout 🏃 (+10 pt endorphin window)"
-                PhysiologicalEventType.NAP -> "20m Power Nap 💤 (sleep pressure cleared)"
-                PhysiologicalEventType.SNACK -> "Balanced Snack 🥜 (+8% steady energy)"
-                PhysiologicalEventType.HYDRATION -> "Hydration 💧 (+6% alertness)"
-                PhysiologicalEventType.SUNLIGHT_WALK -> "Sunlight Walk ☀️ (+9% boost)"
-                PhysiologicalEventType.REST_BREAK -> "10m Rest Break 🌿 (+9% recovery)"
-                PhysiologicalEventType.WIND_DOWN -> "Sleep Wind-Down 🌙 (protecting deep sleep)"
+                PhysiologicalEventType.MEAL -> "Meal 🍽️"
+                PhysiologicalEventType.WORKOUT -> "Workout 🏃"
+                PhysiologicalEventType.NAP -> "20m Power Nap 💤"
+                PhysiologicalEventType.SNACK -> "Balanced Snack 🥜"
+                PhysiologicalEventType.HYDRATION -> "Hydration 💧"
+                PhysiologicalEventType.SUNLIGHT_WALK -> "Sunlight Walk ☀️"
+                PhysiologicalEventType.REST_BREAK -> "10m Rest Break 🌿"
+                PhysiologicalEventType.WIND_DOWN -> "Sleep Wind-Down 🌙"
             }
-            _lastActionMessage.value = "Bio-event logged: $label — Curve updated"
+            val timeStr = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.formatTimestampShort(safeTs)
+            _lastActionMessage.value = "$label logged for $timeStr — Curve updated"
+        }
+    }
+
+    fun updatePhysiologicalEventTimestamp(
+        type: PhysiologicalEventType,
+        oldTimestampMillis: Long,
+        newTimestampMillis: Long
+    ) {
+        viewModelScope.launch {
+            val safeTs = newTimestampMillis.coerceAtMost(nowProvider())
+            val updated = preferencesDataStore.updatePhysiologicalEventTimestamp(
+                type = type,
+                oldTimestampMillis = oldTimestampMillis,
+                newTimestampMillis = safeTs
+            )
+            if (updated) {
+                recentBoosterTapMillis.clear()
+                val timeStr = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.formatTimestampShort(safeTs)
+                _lastActionMessage.value = "Updated time to $timeStr ✓"
+            }
+        }
+    }
+
+    fun removePhysiologicalEvent(type: PhysiologicalEventType, timestampMillis: Long) {
+        viewModelScope.launch {
+            val removed = preferencesDataStore.removePhysiologicalEvent(type, timestampMillis)
+            if (removed) {
+                recentBoosterTapMillis.clear()
+                _lastActionMessage.value = "Removed bio log 🗑️"
+            }
         }
     }
 

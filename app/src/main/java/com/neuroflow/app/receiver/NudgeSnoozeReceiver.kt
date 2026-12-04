@@ -16,6 +16,8 @@ import com.neuroflow.app.MainActivity
 import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
 import com.neuroflow.app.R
 import com.neuroflow.app.worker.AutonomyNudgeWorker
+import com.neuroflow.app.worker.NotificationCategory
+import com.neuroflow.app.worker.NotificationSoundManager
 import java.util.concurrent.TimeUnit
 
 /**
@@ -61,7 +63,11 @@ class NudgeSnoozeReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val confirmation = NotificationCompat.Builder(context, "autonomy_nudge")
+            val channelId = NotificationSoundManager.resolveLiveChannelId(
+                context,
+                NotificationCategory.FOCUS
+            )
+            val confirmation = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(context.getString(R.string.autonomy_snooze_confirmation_title))
                 .setContentText(context.getString(R.string.autonomy_snooze_confirmation_body))

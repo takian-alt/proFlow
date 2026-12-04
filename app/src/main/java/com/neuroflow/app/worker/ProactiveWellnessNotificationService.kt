@@ -19,6 +19,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.neuroflow.app.MainActivity
+import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.domain.assistant.ProactiveWellnessNotificationPayload
 import com.neuroflow.app.domain.assistant.WellnessNotificationActionType
 import com.neuroflow.app.receiver.WellnessNudgeActionReceiver
@@ -59,8 +60,9 @@ class ProactiveWellnessNotificationService @Inject constructor(
 
     fun dispatchNotification(
         payload: ProactiveWellnessNotificationPayload,
-        context: Context = appContext
-    ): Boolean = dispatch(context, payload)
+        context: Context = appContext,
+        prefs: UserPreferences? = null
+    ): Boolean = dispatch(context, payload, prefs)
 
     fun cancelActiveNotification(context: Context = appContext) {
         cancelNotification(context)
@@ -90,12 +92,12 @@ class ProactiveWellnessNotificationService @Inject constructor(
             }
         }
 
-        fun createChannel(context: Context) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    ?: return
-                manager.createNotificationChannel(buildChannel())
-            }
+        fun createChannel(context: Context, prefs: UserPreferences? = null) {
+            NotificationSoundManager.resolveLiveChannelId(
+                context = context,
+                category = NotificationCategory.CHECK_INS,
+                prefs = prefs
+            )
         }
 
         fun hasNotificationPermission(context: Context): Boolean {
@@ -177,10 +179,15 @@ class ProactiveWellnessNotificationService @Inject constructor(
 
         fun dispatch(
             context: Context,
-            payload: ProactiveWellnessNotificationPayload
+            payload: ProactiveWellnessNotificationPayload,
+            prefs: UserPreferences? = null
         ): Boolean {
             if (!hasNotificationPermission(context)) return false
-            createChannel(context)
+            val channelId = NotificationSoundManager.resolveLiveChannelId(
+                context = context,
+                category = NotificationCategory.CHECK_INS,
+                prefs = prefs
+            )
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return false
 
@@ -206,17 +213,25 @@ class ProactiveWellnessNotificationService @Inject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val builder = NotificationCompat.Builder(context, CHANNEL_WELLNESS_NUDGES)
+            val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(payload.title)
                 .setContentText(payload.shortBody)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(payload.expandedBody))
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(openPendingIntent)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
+            if (prefs != null) {
+                NotificationSoundManager.applyAlertStyle(
+                    builder,
+                    context,
+                    prefs,
+                    NotificationCategory.CHECK_INS
+                )
+            }
 
             when (payload.primaryActionType) {
                 WellnessNotificationActionType.LOG_HYDRATION -> {

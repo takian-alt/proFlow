@@ -131,7 +131,12 @@ class AutonomyNudgeWorker @AssistedInject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val notification = NotificationCompat.Builder(appContext, "autonomy_nudge")
+            val channelId = NotificationSoundManager.ensureChannelForCategory(
+                appContext,
+                prefs,
+                NotificationCategory.FOCUS
+            )
+            val builder = NotificationCompat.Builder(appContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(appContext.getString(R.string.autonomy_nudge_title))
                 .setContentText(appContext.getString(R.string.autonomy_nudge_summary))
@@ -146,7 +151,12 @@ class AutonomyNudgeWorker @AssistedInject constructor(
                 .setContentIntent(contentPendingIntent)
                 .addAction(0, appContext.getString(R.string.autonomy_nudge_action_not_ready), notReadyPendingIntent)
                 .addAction(0, appContext.getString(R.string.autonomy_nudge_action_woop), woopReflectPendingIntent)
-                .build()
+            val notification = NotificationSoundManager.applyAlertStyle(
+                builder,
+                appContext,
+                prefs,
+                NotificationCategory.FOCUS
+            ).build()
 
             NotificationManagerCompat.from(appContext).apply {
                 if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||

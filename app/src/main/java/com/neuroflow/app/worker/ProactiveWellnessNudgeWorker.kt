@@ -155,7 +155,8 @@ class ProactiveWellnessNudgeWorker @AssistedInject constructor(
             if (decision.shouldNotify && decision.payload != null) {
                 val dispatched = wellnessNotificationService.dispatchNotification(
                     payload = decision.payload,
-                    context = applicationContext
+                    context = applicationContext,
+                    prefs = prefs
                 )
                 if (dispatched && !forcePreview) {
                     preferencesDataStore.recordWellnessNotificationSent(nowMillis)

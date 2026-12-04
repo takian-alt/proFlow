@@ -13,6 +13,7 @@ import com.neuroflow.app.feature.hyperfocus.data.HyperFocusDataStore
 import com.neuroflow.app.feature.hyperfocus.domain.HyperFocusManager
 import com.neuroflow.app.worker.ScheduleAutoTasksWorker
 import com.neuroflow.app.worker.DistractionSyncWorker
+import com.neuroflow.app.worker.NotificationSoundManager
 import com.neuroflow.app.worker.createNotificationChannels
 import com.neuroflow.app.worker.scheduleNotificationWorkers
 import com.neuroflow.app.worker.scheduleSleepPressureRefreshWorker
@@ -148,6 +149,21 @@ class NeuroFlowApplication : Application(), Configuration.Provider {
                 }
                 .collect { prefs ->
                     scheduleNotificationWorkers(this@NeuroFlowApplication, prefs)
+                }
+        }
+
+        // Sync custom loud chime channels, vibration patterns & heads-up settings whenever updated.
+        applicationScope.launch {
+            userPreferencesDataStore.preferencesFlow
+                .distinctUntilChanged { old, new ->
+                    old.deadlinesSoundProfile == new.deadlinesSoundProfile &&
+                    old.focusSoundProfile == new.focusSoundProfile &&
+                    old.checkInsSoundProfile == new.checkInsSoundProfile &&
+                    old.notificationVibrationMode == new.notificationVibrationMode &&
+                    old.notificationHeadsUpEnabled == new.notificationHeadsUpEnabled
+                }
+                .collect { prefs ->
+                    NotificationSoundManager.syncChannels(this@NeuroFlowApplication, prefs)
                 }
         }
 
