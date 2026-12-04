@@ -18,14 +18,19 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.Tune
@@ -44,19 +49,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.neuroflow.app.data.local.entity.GoalEntity
+import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
 import com.neuroflow.app.data.local.entity.TaskEntity
-import com.neuroflow.app.domain.assistant.GoalBreakdownMilestone
+import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.TaskStatus
+import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.presentation.v2.composer.SheetMode
 import com.neuroflow.app.presentation.v2.composer.SmartTaskComposerSheetV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private data class OutlineRowItem(
     val task: TaskEntity,
     val depth: Int,
-    val previousSiblingId: String?
+    val previousSiblingId: String?,
+    val canMoveUp: Boolean,
+    val canMoveDown: Boolean
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,12 +84,34 @@ fun GoalsHubScreenV2(
     var showGoalEditorForCreate by remember { mutableStateOf(false) }
     var editingGoalEntity by remember { mutableStateOf<GoalEntity?>(null) }
     var editingTaskEntity by remember { mutableStateOf<TaskEntity?>(null) }
+    var dependencyTargetTask by remember { mutableStateOf<Pair<TaskEntity, TaskEntity?>?>(null) }
+    var goalDependencyPickerTarget by remember { mutableStateOf<GoalEntity?>(null) }
+
+    val allGoals = remember(state.goalSummaries, state.accomplishedGoalSummaries) {
+        (state.goalSummaries + state.accomplishedGoalSummaries).map { it.goal }
+    }
 
     LaunchedEffect(state.actionMessage) {
         val msg = state.actionMessage
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
             viewModel.clearActionMessage()
+        }
+    }
+
+    LaunchedEffect(state.undoDeleteTaskTitle) {
+        val deletedTitle = state.undoDeleteTaskTitle
+        if (!deletedTitle.isNullOrBlank()) {
+            val result = snackbarHostState.showSnackbar(
+                message = "Deleted '$deletedTitle'",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoDeleteTask()
+            } else {
+                viewModel.clearUndoDelete()
+            }
         }
     }
 
@@ -95,31 +129,43 @@ fun GoalsHubScreenV2(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            val activeSummary = state.goalSummaries.firstOrNull { it.goal.id == state.selectedGoalId }
+            val activeSummary = (state.goalSummaries + state.accomplishedGoalSummaries)
+                .firstOrNull { it.goal.id == state.selectedGoalId }
             if (activeSummary == null) {
                 GoalsOverviewContent(
                     summaries = state.goalSummaries,
+                    accomplishedSummaries = state.accomplishedGoalSummaries,
                     selectedTagFilter = state.selectedTagFilter,
                     onSelectTagFilter = { viewModel.setGoalTagFilter(it) },
                     onQuickCreateGoal = { title -> viewModel.quickCreateGoalAndOpen(title) },
                     onOpenCreateGoalEditor = { showGoalEditorForCreate = true },
                     onEditGoal = { goal -> editingGoalEntity = goal },
                     onOpenGoal = { goalId -> viewModel.selectGoal(goalId) },
+                    onReopenGoal = { goalId -> viewModel.reopenGoal(goalId) },
                     onPushNextToToday = { taskId -> viewModel.pushTaskToToday(taskId) },
                     onStartFocus = onStartFocus
                 )
             } else {
                 SingleGoalWorkspaceContent(
                     summary = activeSummary,
+                    allGoals = allGoals,
                     state = state,
                     onBackToOverview = { viewModel.clearSelectedGoal() },
                     onEditGoal = { editingGoalEntity = activeSummary.goal },
+                    onOpenGoalDependencies = { goalDependencyPickerTarget = activeSummary.goal },
+                    onAccomplishGoal = { viewModel.accomplishGoal(activeSummary.goal.id) },
+                    onReopenGoal = { viewModel.reopenGoal(activeSummary.goal.id) },
                     onQuickAddStep = { title, parentId, priority ->
                         viewModel.quickAddOutlineStep(activeSummary.goal.id, title, parentId, priority)
                     },
                     onToggleTaskCompletion = { viewModel.onToggleTaskCompletion(it) },
                     onCycleTaskPriority = { viewModel.cycleTaskPriority(it) },
                     onEditTask = { editingTaskEntity = it },
+                    onMoveTaskUp = { viewModel.moveTaskUp(it) },
+                    onMoveTaskDown = { viewModel.moveTaskDown(it) },
+                    onOpenTaskDependencies = { task, prevSibling ->
+                        dependencyTargetTask = task to prevSibling
+                    },
                     onIndentTask = { taskId, newParent -> viewModel.indentOutlineTask(taskId, newParent) },
                     onOutdentTask = { taskId -> viewModel.outdentOutlineTask(taskId) },
                     onDeleteTask = { viewModel.deleteTask(it) },
@@ -132,23 +178,25 @@ fun GoalsHubScreenV2(
         }
     }
 
-    // Create / Edit Goal Modal Bottom Sheet (Priority, Tags, Target Horizon, Auto-Schedule preview)
+    // Create / Edit Goal Modal Bottom Sheet
     if (showGoalEditorForCreate || editingGoalEntity != null) {
         val targetGoal = editingGoalEntity
         GoalEditorSheet(
             existingGoal = targetGoal,
+            allGoals = allGoals,
             onDismiss = {
                 showGoalEditorForCreate = false
                 editingGoalEntity = null
             },
-            onSave = { title, description, targetDate, priority, tagsCsv, syncTagsToSteps ->
+            onSave = { title, description, targetDate, priority, tagsCsv, syncTagsToSteps, dependsOnGoalIds ->
                 if (targetGoal == null) {
                     viewModel.createGoal(
                         title = title,
                         description = description,
                         targetDate = targetDate,
                         priority = priority,
-                        tags = tagsCsv
+                        tags = tagsCsv,
+                        dependsOnGoalIds = dependsOnGoalIds
                     )
                 } else {
                     viewModel.updateGoal(
@@ -158,7 +206,8 @@ fun GoalsHubScreenV2(
                         targetDate = targetDate,
                         priority = priority,
                         tags = tagsCsv,
-                        syncTagsToExistingTasks = syncTagsToSteps
+                        syncTagsToExistingTasks = syncTagsToSteps,
+                        dependsOnGoalIds = dependsOnGoalIds
                     )
                 }
                 showGoalEditorForCreate = false
@@ -173,21 +222,57 @@ fun GoalsHubScreenV2(
         )
     }
 
-    // Full Task Step Editor Sheet (Priority, Tags, Energy, Duration, Deadline, Recommended Slot)
+    // Goal-level prerequisite picker sheet
+    goalDependencyPickerTarget?.let { targetGoal ->
+        GoalDependencyPickerSheet(
+            goal = targetGoal,
+            allGoals = allGoals,
+            onSave = { selectedIds ->
+                viewModel.updateGoalDependencies(targetGoal.id, selectedIds)
+                goalDependencyPickerTarget = null
+            },
+            onDismiss = { goalDependencyPickerTarget = null }
+        )
+    }
+
+    // Task-level dependency picker sheet inside Goal workspace
+    dependencyTargetTask?.let { (task, previousSibling) ->
+        val sameGoalTasks = state.allRawTasks.filter { it.goalId == task.goalId }
+        val otherTasks = state.allRawTasks.filter { it.goalId != task.goalId }
+        GoalTaskDependencyPickerSheet(
+            task = task,
+            previousSiblingTask = previousSibling,
+            sameGoalTasks = sameGoalTasks,
+            otherActiveTasks = otherTasks,
+            allTasks = state.allRawTasks,
+            onSave = { selectedIds ->
+                viewModel.updateTaskDependencies(task.id, selectedIds)
+                dependencyTargetTask = null
+            },
+            onDismiss = { dependencyTargetTask = null }
+        )
+    }
+
+    // Full Task Step Editor Sheet (Priority, Tags, Energy, Duration, Deadline, Links, Boosters, Delete)
     editingTaskEntity?.let { taskToEdit ->
         SmartTaskComposerSheetV2(
             mode = SheetMode.Edit(taskToEdit),
             activeTasks = state.allRawTasks,
+            availableGoals = state.goalSummaries.map { it.goal },
             preferences = composerPrefs,
             onDismiss = { editingTaskEntity = null },
             onSave = { updatedTask ->
                 viewModel.updateTask(updatedTask)
                 editingTaskEntity = null
+            },
+            onDelete = { toDelete ->
+                viewModel.deleteTask(toDelete.id)
+                editingTaskEntity = null
             }
         )
     }
 
-    // Smart Breakdown Preview Modal Sheet
+    // Smart Breakdown Preview Modal Sheet (from GoalWorkspaceSheets.kt)
     val breakdown = state.breakdownPreview
     val activeGoalId = state.selectedGoalId
     if (breakdown != null && activeGoalId != null) {
@@ -202,12 +287,14 @@ fun GoalsHubScreenV2(
 @Composable
 private fun GoalsOverviewContent(
     summaries: List<GoalSummaryUi>,
+    accomplishedSummaries: List<GoalSummaryUi>,
     selectedTagFilter: String?,
     onSelectTagFilter: (String?) -> Unit,
     onQuickCreateGoal: (String) -> Unit,
     onOpenCreateGoalEditor: () -> Unit,
     onEditGoal: (GoalEntity) -> Unit,
     onOpenGoal: (String) -> Unit,
+    onReopenGoal: (String) -> Unit,
     onPushNextToToday: (String) -> Unit,
     onStartFocus: (String) -> Unit
 ) {
@@ -245,14 +332,14 @@ private fun GoalsOverviewContent(
                     color = NeuroFlowThemeV2Colors.TextPrimary
                 )
                 Text(
-                    text = "Tag and prioritize goals, re-rank steps anytime, and auto-schedule them into energy-matched slots.",
+                    text = "Set deadlines, reorder steps anytime, link dependencies, and auto-schedule unblocked work.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NeuroFlowThemeV2Colors.TextSecondary
                 )
             }
         }
 
-        // Paper-fast "+ New Goal" capture bar + Full Editor trigger (Priority & Tags)
+        // Paper-fast "+ New Goal" capture bar + Full Editor trigger
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -309,7 +396,7 @@ private fun GoalsOverviewContent(
                             .size(48.dp)
                             .testTag("goals_open_editor_btn")
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = "Create goal with priority and tags")
+                        Icon(Icons.Default.Tune, contentDescription = "Create goal with deadline, priority and tags")
                     }
                     FilledIconButton(
                         onClick = {
@@ -414,7 +501,7 @@ private fun GoalsOverviewContent(
                             text = if (selectedTagFilter != null) {
                                 "Tap All above to see all goals, or edit a goal to assign #$selectedTagFilter."
                             } else {
-                                "Type a goal above or tap the options icon to set Priority & Smart Tags for Auto-Schedule."
+                                "Type a goal above or tap the options icon to set Deadline, Priority & Smart Tags."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = NeuroFlowThemeV2Colors.TextSecondary
@@ -434,6 +521,16 @@ private fun GoalsOverviewContent(
                     onStartNextFocus = {
                         summary.nextActionableTask?.let { onStartFocus(it.id) }
                     }
+                )
+            }
+        }
+
+        if (accomplishedSummaries.isNotEmpty()) {
+            item(key = "accomplished_goals_archive") {
+                AccomplishedGoalsArchiveCard(
+                    accomplished = accomplishedSummaries,
+                    onOpenGoal = onOpenGoal,
+                    onReopenGoal = onReopenGoal
                 )
             }
         }
@@ -500,10 +597,10 @@ private fun GoalOverviewCard(
                         color = NeuroFlowThemeV2Colors.SlateSurfaceAlt
                     ) {
                         Text(
-                            text = "${summary.completedTasks}/${summary.totalTasks}",
+                            text = "${summary.completedTasks}/${summary.totalTasks} · ${summary.progressPercent}%",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.TextSecondary,
+                            color = if (summary.canAccomplish) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowThemeV2Colors.TextSecondary,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                         )
                     }
@@ -515,7 +612,7 @@ private fun GoalOverviewCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit goal priority and tags",
+                            contentDescription = "Edit goal priority, deadline and tags",
                             tint = NeuroFlowThemeV2Colors.TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -523,13 +620,46 @@ private fun GoalOverviewCard(
                 }
             }
 
-            if (goalTags.isNotEmpty()) {
+            if (summary.goal.targetDate != null || goalTags.isNotEmpty() || summary.blockedByGoalTitles.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    summary.goal.targetDate?.let { dueMillis ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Due ${formatGoalDeadlineLabel(dueMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.WarmAmber,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (summary.blockedByGoalTitles.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Waiting on: ${summary.blockedByGoalTitles.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NeuroFlowThemeV2Colors.RoseCoral,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     goalTags.forEach { tag ->
                         GoalTagPill(tag = tag)
                     }
@@ -547,7 +677,14 @@ private fun GoalOverviewCard(
             )
 
             val nextTask = summary.nextActionableTask
-            if (nextTask != null) {
+            if (summary.blockedByGoalTitles.isNotEmpty()) {
+                Text(
+                    text = "Paused until prerequisite goal '${summary.blockedByGoalTitles.first()}' is accomplished",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeuroFlowThemeV2Colors.RoseCoral,
+                    fontWeight = FontWeight.SemiBold
+                )
+            } else if (nextTask != null) {
                 val nextTaskTags = remember(nextTask.tags) { parseTagsList(nextTask.tags).take(2) }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -636,9 +773,15 @@ private fun GoalOverviewCard(
                 }
             } else {
                 Text(
-                    text = if (summary.totalTasks == 0) "Tap to break this goal into steps →" else "All steps completed!",
+                    text = if (summary.totalTasks == 0) {
+                        "0% · Tap to break this goal into steps →"
+                    } else if (summary.canAccomplish) {
+                        "100% done! Tap to accomplish this goal →"
+                    } else {
+                        "No unblocked steps ready yet"
+                    },
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (summary.totalTasks == 0) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowPaletteV2.OptimalEmerald,
+                    color = if (summary.canAccomplish) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowThemeV2Colors.ElectricIndigoGlow,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -650,13 +793,20 @@ private fun GoalOverviewCard(
 @Composable
 private fun SingleGoalWorkspaceContent(
     summary: GoalSummaryUi,
+    allGoals: List<GoalEntity>,
     state: GoalsUiState,
     onBackToOverview: () -> Unit,
     onEditGoal: () -> Unit,
+    onOpenGoalDependencies: () -> Unit,
+    onAccomplishGoal: () -> Unit,
+    onReopenGoal: () -> Unit,
     onQuickAddStep: (String, String?, Priority) -> Unit,
     onToggleTaskCompletion: (String) -> Unit,
     onCycleTaskPriority: (String) -> Unit,
     onEditTask: (TaskEntity) -> Unit,
+    onMoveTaskUp: (String) -> Unit,
+    onMoveTaskDown: (String) -> Unit,
+    onOpenTaskDependencies: (TaskEntity, TaskEntity?) -> Unit,
     onIndentTask: (String, String) -> Unit,
     onOutdentTask: (String) -> Unit,
     onDeleteTask: (String) -> Unit,
@@ -711,9 +861,9 @@ private fun SingleGoalWorkspaceContent(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${summary.completedTasks} of ${summary.totalTasks} steps done",
+                            text = "${summary.completedTasks} of ${summary.totalTasks} steps · ${summary.progressPercent}%",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = NeuroFlowThemeV2Colors.TextSecondary
+                            color = if (summary.canAccomplish) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowThemeV2Colors.TextSecondary
                         )
                     }
                     IconButton(
@@ -724,7 +874,7 @@ private fun SingleGoalWorkspaceContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit goal priority and tags",
+                            contentDescription = "Edit goal priority, deadline and tags",
                             tint = NeuroFlowThemeV2Colors.TextSecondary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -747,25 +897,105 @@ private fun SingleGoalWorkspaceContent(
                     }
                 }
 
-                // Tappable Goal Priority & Tags strip
+                // Tappable Goal Priority, Deadline, Prerequisite Goals & Tags strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .clickable { onEditGoal() }
                         .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PriorityBadgePill(priority = summary.goal.priority)
+                    Box(modifier = Modifier.clickable { onEditGoal() }) {
+                        PriorityBadgePill(priority = summary.goal.priority)
+                    }
+                    summary.goal.targetDate?.let { dueMillis ->
+                        Surface(
+                            onClick = onEditGoal,
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = NeuroFlowThemeV2Colors.WarmAmber,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Due ${formatGoalDeadlineLabel(dueMillis)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.WarmAmber,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenGoalDependencies,
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (summary.blockedByGoalTitles.isNotEmpty()) {
+                            NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.16f)
+                        } else {
+                            NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                        },
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (summary.blockedByGoalTitles.isNotEmpty()) {
+                                NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.5f)
+                            } else {
+                                NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)
+                            }
+                        ),
+                        modifier = Modifier.testTag("goal_prereq_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Link,
+                                contentDescription = null,
+                                tint = if (summary.blockedByGoalTitles.isNotEmpty()) {
+                                    NeuroFlowThemeV2Colors.RoseCoral
+                                } else {
+                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                },
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (summary.blockedByGoalTitles.isNotEmpty()) {
+                                    "Blocked (${summary.blockedByGoalTitles.size})"
+                                } else {
+                                    "Prereq Goals"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (summary.blockedByGoalTitles.isNotEmpty()) {
+                                    NeuroFlowThemeV2Colors.RoseCoral
+                                } else {
+                                    NeuroFlowThemeV2Colors.TextSecondary
+                                },
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                     if (goalTags.isEmpty()) {
                         Surface(
+                            onClick = onEditGoal,
                             shape = RoundedCornerShape(8.dp),
                             color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
                             border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f))
                         ) {
                             Text(
-                                text = "+ Add tags for Auto-Schedule",
+                                text = "+ Add tags",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
                                 fontSize = 11.sp,
@@ -774,40 +1004,85 @@ private fun SingleGoalWorkspaceContent(
                         }
                     } else {
                         goalTags.forEach { tag ->
-                            GoalTagPill(tag = tag)
+                            Box(modifier = Modifier.clickable { onEditGoal() }) {
+                                GoalTagPill(tag = tag)
+                            }
                         }
+                    }
+                }
+
+                // Accomplish Goal CTA when 100% complete, or Reopen CTA when accomplished
+                if (summary.canAccomplish) {
+                    Button(
+                        onClick = onAccomplishGoal,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeuroFlowPaletteV2.OptimalEmerald,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("goal_accomplish_btn")
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Accomplish Goal (100%)", fontWeight = FontWeight.Bold)
+                    }
+                } else if (!summary.goal.isActive) {
+                    OutlinedButton(
+                        onClick = onReopenGoal,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("goal_reopen_btn")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Reopen Accomplished Goal", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
         GoalOutlineModeContent(
-                goal = summary.goal,
-                allGoalTasks = state.allRawTasks.filter { it.goalId == summary.goal.id },
-                onQuickAddStep = onQuickAddStep,
-                onToggleTaskCompletion = onToggleTaskCompletion,
-                onCycleTaskPriority = onCycleTaskPriority,
-                onEditTask = onEditTask,
-                onIndentTask = onIndentTask,
-                onOutdentTask = onOutdentTask,
-                onDeleteTask = onDeleteTask,
-                onPushToToday = onPushToToday,
-                onAutoScheduleGoal = onAutoScheduleGoal,
-                onRequestSmartBreakdown = onRequestSmartBreakdown,
-                onStartFocus = onStartFocus,
-                modifier = Modifier.weight(1f)
-            )
+            summary = summary,
+            allGoalTasks = state.allRawTasks.filter { it.goalId == summary.goal.id },
+            allTasks = state.allRawTasks,
+            allGoals = allGoals,
+            onQuickAddStep = onQuickAddStep,
+            onToggleTaskCompletion = onToggleTaskCompletion,
+            onCycleTaskPriority = onCycleTaskPriority,
+            onEditTask = onEditTask,
+            onMoveTaskUp = onMoveTaskUp,
+            onMoveTaskDown = onMoveTaskDown,
+            onOpenTaskDependencies = onOpenTaskDependencies,
+            onIndentTask = onIndentTask,
+            onOutdentTask = onOutdentTask,
+            onDeleteTask = onDeleteTask,
+            onPushToToday = onPushToToday,
+            onAutoScheduleGoal = onAutoScheduleGoal,
+            onRequestSmartBreakdown = onRequestSmartBreakdown,
+            onStartFocus = onStartFocus,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
 @Composable
 private fun GoalOutlineModeContent(
-    goal: GoalEntity,
+    summary: GoalSummaryUi,
     allGoalTasks: List<TaskEntity>,
+    allTasks: List<TaskEntity>,
+    allGoals: List<GoalEntity>,
     onQuickAddStep: (String, String?, Priority) -> Unit,
     onToggleTaskCompletion: (String) -> Unit,
     onCycleTaskPriority: (String) -> Unit,
     onEditTask: (TaskEntity) -> Unit,
+    onMoveTaskUp: (String) -> Unit,
+    onMoveTaskDown: (String) -> Unit,
+    onOpenTaskDependencies: (TaskEntity, TaskEntity?) -> Unit,
     onIndentTask: (String, String) -> Unit,
     onOutdentTask: (String) -> Unit,
     onDeleteTask: (String) -> Unit,
@@ -817,6 +1092,7 @@ private fun GoalOutlineModeContent(
     onStartFocus: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val goal = summary.goal
     var draftStepText by remember { mutableStateOf("") }
     var targetParentTaskId by remember(goal.id) { mutableStateOf<String?>(null) }
     var draftPriority by remember(goal.id, goal.priority) { mutableStateOf(goal.priority) }
@@ -825,11 +1101,20 @@ private fun GoalOutlineModeContent(
         buildOutlineHierarchy(allGoalTasks)
     }
 
-    val unscheduledActiveCount = remember(allGoalTasks) {
+    val goalsById = remember(allGoals) { allGoals.associateBy { it.id } }
+    val activeTasksById = remember(allTasks) {
+        allTasks.filter { it.status == TaskStatus.ACTIVE }.associateBy { it.id }
+    }
+    val allTasksById = remember(allGoalTasks) { allGoalTasks.associateBy { it.id } }
+
+    val unscheduledActiveCount = remember(allGoalTasks, allTasks, goalsById) {
         val active = allGoalTasks.filter { it.status != TaskStatus.COMPLETED }
         val parentIds = active.mapNotNull { it.parentTaskId }.toSet()
         val leaves = active.filter { it.id !in parentIds }.ifEmpty { active }
-        leaves.count { it.scheduledDate == null }
+        leaves.count {
+            it.scheduledDate == null &&
+                !DependencyGraphResolver.isTaskBlocked(it, activeTasksById.values.toList(), goalsById)
+        }
     }
 
     val goalTags = remember(goal.tags) { parseTagsList(goal.tags) }
@@ -850,7 +1135,37 @@ private fun GoalOutlineModeContent(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Auto-Schedule Goal Banner (explains circadian routing + 1-tap schedule)
+            if (summary.blockedByGoalTitles.isNotEmpty()) {
+                item(key = "goal_blocked_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = NeuroFlowThemeV2Colors.RoseCoral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Hidden from Flow & scheduled after prerequisite goal(s): ${summary.blockedByGoalTitles.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeuroFlowThemeV2Colors.RoseCoral,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Auto-Schedule Goal Banner
             if (outlineRows.isNotEmpty()) {
                 item(key = "goal_auto_schedule_banner") {
                     Surface(
@@ -871,10 +1186,12 @@ private fun GoalOutlineModeContent(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = if (unscheduledActiveCount > 0) {
-                                        "$unscheduledActiveCount unscheduled step${if (unscheduledActiveCount == 1) "" else "s"} ready"
+                                    text = if (summary.blockedByGoalTitles.isNotEmpty()) {
+                                        "Waiting on prerequisite goal"
+                                    } else if (unscheduledActiveCount > 0) {
+                                        "$unscheduledActiveCount unblocked step${if (unscheduledActiveCount == 1) "" else "s"} ready"
                                     } else {
-                                        "All active steps scheduled"
+                                        "All ready steps scheduled"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
@@ -889,7 +1206,7 @@ private fun GoalOutlineModeContent(
                             }
                             FilledTonalButton(
                                 onClick = onAutoScheduleGoal,
-                                enabled = unscheduledActiveCount > 0,
+                                enabled = unscheduledActiveCount > 0 && summary.blockedByGoalTitles.isEmpty(),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
@@ -929,7 +1246,7 @@ private fun GoalOutlineModeContent(
                                 color = NeuroFlowThemeV2Colors.TextPrimary
                             )
                             Text(
-                                text = "Brain-dump steps below with a priority — tap any step later to edit tags, duration, energy, or schedule.",
+                                text = "Brain-dump steps below with a priority — tap any step to edit tags, dependencies, or schedule.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NeuroFlowThemeV2Colors.TextSecondary
                             )
@@ -955,10 +1272,20 @@ private fun GoalOutlineModeContent(
                     val indentDp = (row.depth.coerceIn(0, 3) * 18).dp
                     val taskTags = remember(row.task.tags) { parseTagsList(row.task.tags).take(2) }
                     val prioColor = priorityAccentColor(row.task.priority)
+                    val blockers = remember(row.task, activeTasksById, goalsById) {
+                        DependencyGraphResolver.blockingLabels(row.task, activeTasksById, goalsById)
+                    }
+                    val prevSiblingTask = row.previousSiblingId?.let { allTasksById[it] }
 
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (row.depth == 0) NeuroFlowThemeV2Colors.SlateSurface else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                        color = if (isDone) {
+                            NeuroFlowThemeV2Colors.SlateSurfaceAlt.copy(alpha = 0.55f)
+                        } else if (row.depth == 0) {
+                            NeuroFlowThemeV2Colors.SlateSurface
+                        } else {
+                            NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                        },
                         border = BorderStroke(
                             width = 0.75.dp,
                             color = if (targetParentTaskId == row.task.id) {
@@ -977,7 +1304,7 @@ private fun GoalOutlineModeContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         ) {
-                            // Top Row: Completion Toggle + Tappable Title (opens Full Editor) + 1-Tap Priority Pill
+                            // Top Row: Completion Toggle + Tappable Title + 1-Tap Priority Pill
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1036,7 +1363,31 @@ private fun GoalOutlineModeContent(
                                 }
                             }
 
-                            // Bottom Strip: Tags / Duration / Scheduled status + Compact Actions
+                            // Blocker badge when blocked by prerequisite task/goal
+                            if (!isDone && blockers.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.padding(start = 14.dp, end = 8.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = NeuroFlowThemeV2Colors.RoseCoral,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Blocked by ${blockers.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeuroFlowThemeV2Colors.RoseCoral,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+
+                            // Bottom Strip: Metadata + Actions (Rank Up/Down, Link, Focus, Indent, Today, Delete on active & completed)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1052,7 +1403,15 @@ private fun GoalOutlineModeContent(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (row.task.scheduledDate != null) {
+                                    if (isDone) {
+                                        Text(
+                                            text = "Done",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NeuroFlowPaletteV2.OptimalEmerald,
+                                            fontSize = 10.sp
+                                        )
+                                    } else if (row.task.scheduledDate != null) {
                                         Text(
                                             text = "Scheduled",
                                             style = MaterialTheme.typography.labelSmall,
@@ -1077,104 +1436,149 @@ private fun GoalOutlineModeContent(
                                             fontSize = 10.sp
                                         )
                                     }
-                                    if (row.task.scheduledDate == null && taskTags.isEmpty()) {
-                                        Text(
-                                            text = "Tap to edit",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = NeuroFlowThemeV2Colors.TextTertiary,
-                                            fontSize = 10.sp
-                                        )
-                                    }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     if (!isDone) {
+                                        if (row.canMoveUp) {
+                                            IconButton(
+                                                onClick = { onMoveTaskUp(row.task.id) },
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .testTag("outline_move_up_${row.task.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ArrowUpward,
+                                                    contentDescription = "Move step up",
+                                                    tint = NeuroFlowThemeV2Colors.TextSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        if (row.canMoveDown) {
+                                            IconButton(
+                                                onClick = { onMoveTaskDown(row.task.id) },
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .testTag("outline_move_down_${row.task.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ArrowDownward,
+                                                    contentDescription = "Move step down",
+                                                    tint = NeuroFlowThemeV2Colors.TextSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+
+                                        IconButton(
+                                            onClick = { onOpenTaskDependencies(row.task, prevSiblingTask) },
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .testTag("outline_link_task_${row.task.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Link,
+                                                contentDescription = "Link task prerequisites",
+                                                tint = if (row.task.dependsOnTaskIds.isNotBlank()) {
+                                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                                } else {
+                                                    NeuroFlowThemeV2Colors.TextTertiary
+                                                },
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+
                                         IconButton(
                                             onClick = { onStartFocus(row.task.id) },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.PlayArrow,
                                                 contentDescription = "Start focus on ${row.task.title}",
                                                 tint = NeuroFlowPaletteV2.OptimalEmerald,
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
-                                    }
 
-                                    // Add child under this step
-                                    IconButton(
-                                        onClick = {
-                                            targetParentTaskId = if (targetParentTaskId == row.task.id) null else row.task.id
-                                        },
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Add,
-                                            contentDescription = "Add sub-step under ${row.task.title}",
-                                            tint = if (targetParentTaskId == row.task.id) {
-                                                NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                                            } else {
-                                                NeuroFlowThemeV2Colors.TextTertiary
+                                        // Add child under this step
+                                        IconButton(
+                                            onClick = {
+                                                targetParentTaskId = if (targetParentTaskId == row.task.id) null else row.task.id
                                             },
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-
-                                    // Indent / Outdent
-                                    if (row.depth > 0) {
-                                        IconButton(
-                                            onClick = { onOutdentTask(row.task.id) },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.FormatIndentDecrease,
-                                                contentDescription = "Outdent step",
-                                                tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                                modifier = Modifier.size(18.dp)
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Add sub-step under ${row.task.title}",
+                                                tint = if (targetParentTaskId == row.task.id) {
+                                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                                } else {
+                                                    NeuroFlowThemeV2Colors.TextTertiary
+                                                },
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
-                                    } else if (row.previousSiblingId != null) {
-                                        IconButton(
-                                            onClick = { onIndentTask(row.task.id, row.previousSiblingId) },
-                                            modifier = Modifier.size(40.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.FormatIndentIncrease,
-                                                contentDescription = "Indent under previous step",
-                                                tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
 
-                                    // One-tap "→ Today" or Delete
-                                    if (!isDone) {
+                                        // Indent / Outdent
+                                        if (row.depth > 0) {
+                                            IconButton(
+                                                onClick = { onOutdentTask(row.task.id) },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.FormatIndentDecrease,
+                                                    contentDescription = "Outdent step",
+                                                    tint = NeuroFlowThemeV2Colors.TextTertiary,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                        } else if (row.previousSiblingId != null) {
+                                            IconButton(
+                                                onClick = { onIndentTask(row.task.id, row.previousSiblingId) },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.FormatIndentIncrease,
+                                                    contentDescription = "Indent under previous step",
+                                                    tint = NeuroFlowThemeV2Colors.TextTertiary,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                        }
+
+                                        // One-tap "→ Today"
                                         IconButton(
                                             onClick = { onPushToToday(row.task.id) },
                                             modifier = Modifier
-                                                .size(40.dp)
+                                                .size(36.dp)
                                                 .testTag("outline_push_today_${row.task.id}")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Today,
                                                 contentDescription = "Schedule step for Today",
                                                 tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
-                                    } else {
-                                        IconButton(
-                                            onClick = { onDeleteTask(row.task.id) },
-                                            modifier = Modifier.size(40.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = "Delete step",
-                                                tint = NeuroFlowThemeV2Colors.TextTertiary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                                    }
+
+                                    // Delete available on BOTH active AND completed goal tasks
+                                    IconButton(
+                                        onClick = { onDeleteTask(row.task.id) },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("outline_delete_task_${row.task.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete step",
+                                            tint = NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1184,7 +1588,7 @@ private fun GoalOutlineModeContent(
             }
         }
 
-        // Sticky Paper-Fast Rapid-Entry Bar with inline Priority Picker & Goal Tag Inheritance Hint
+        // Sticky Paper-Fast Rapid-Entry Bar
         Surface(
             color = NeuroFlowThemeV2Colors.SlateSurface,
             border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)),
@@ -1399,13 +1803,28 @@ private fun buildOutlineHierarchy(tasks: List<TaskEntity>): List<OutlineRowItem>
         val siblings = childrenByParent[parentId].orEmpty()
             .sortedWith(
                 compareBy<TaskEntity> { it.status == TaskStatus.COMPLETED }
+                    .thenBy { it.goalSortOrder }
                     .thenBy { outlinePriorityRank(it.priority) }
                     .thenBy { it.createdAt }
             )
+        val activeSiblingCount = siblings.count { it.status != TaskStatus.COMPLETED }
+        var activeIdx = 0
         var prevId: String? = null
         siblings.forEach { task ->
             if (visited.add(task.id)) {
-                result.add(OutlineRowItem(task = task, depth = depth, previousSiblingId = prevId))
+                val isActive = task.status != TaskStatus.COMPLETED
+                val canUp = isActive && activeIdx > 0
+                val canDown = isActive && activeIdx < activeSiblingCount - 1
+                if (isActive) activeIdx++
+                result.add(
+                    OutlineRowItem(
+                        task = task,
+                        depth = depth,
+                        previousSiblingId = prevId,
+                        canMoveUp = canUp,
+                        canMoveDown = canDown
+                    )
+                )
                 traverse(task.id, depth + 1)
                 prevId = task.id
             }
@@ -1416,134 +1835,12 @@ private fun buildOutlineHierarchy(tasks: List<TaskEntity>): List<OutlineRowItem>
     return result
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SmartBreakdownPreviewSheet(
-    milestones: List<GoalBreakdownMilestone>,
-    onApply: (List<GoalBreakdownMilestone>) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var selectedIndices by remember(milestones) {
-        mutableStateOf(milestones.indices.toSet())
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = NeuroFlowPaletteV2.SurfaceCard,
-        contentColor = NeuroFlowPaletteV2.TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-                .testTag("smart_breakdown_preview_sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "Smart Goal Breakdown",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = NeuroFlowPaletteV2.TextPrimary
-                )
-            }
-            Text(
-                text = "Choose which milestones and action steps to add to your Outline:",
-                style = MaterialTheme.typography.bodySmall,
-                color = NeuroFlowPaletteV2.TextSecondary
-            )
-
-            milestones.forEachIndexed { index, milestone ->
-                val isChecked = index in selectedIndices
-                Surface(
-                    onClick = {
-                        selectedIndices = if (isChecked) selectedIndices - index else selectedIndices + index
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = NeuroFlowPaletteV2.SurfaceElevated,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isChecked) NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.6f)
-                        else NeuroFlowPaletteV2.BorderSubtle
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Checkbox(
-                            checked = isChecked,
-                            onCheckedChange = { checked ->
-                                selectedIndices = if (checked) selectedIndices + index else selectedIndices - index
-                            }
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = milestone.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = NeuroFlowPaletteV2.TextPrimary
-                            )
-                            milestone.subtasks.forEach { sub ->
-                                Text(
-                                    text = "• $sub",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = NeuroFlowPaletteV2.TextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                ) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = {
-                        val chosen = milestones.filterIndexed { i, _ -> i in selectedIndices }
-                        onApply(chosen)
-                    },
-                    enabled = selectedIndices.isNotEmpty(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier
-                        .weight(1.4f)
-                        .heightIn(min = 48.dp)
-                        .testTag("apply_smart_breakdown_button")
-                ) {
-                    Text("Add Selected", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+internal fun formatGoalDeadlineLabel(millis: Long): String {
+    val today = startOfLocalDay(System.currentTimeMillis())
+    val day = startOfLocalDay(millis)
+    return when {
+        day == today -> "Today"
+        day == today + ONE_DAY_MILLIS -> "Tomorrow"
+        else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
     }
 }

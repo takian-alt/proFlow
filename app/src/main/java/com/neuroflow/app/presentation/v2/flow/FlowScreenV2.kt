@@ -74,6 +74,7 @@ fun FlowScreenV2(
     onNavigateToMEQ: () -> Unit = {},
     onNavigateToSleepLogs: () -> Unit = {},
     onNavigateToNotes: () -> Unit = {},
+    onNavigateToPlan: () -> Unit = {},
     onOpenToolsSheet: () -> Unit = {},
     onStartDoorwayFocus: ((String) -> Unit)? = null,
     initialOpenComposer: Boolean = false,
@@ -96,6 +97,7 @@ fun FlowScreenV2(
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var editingReminder by remember { mutableStateOf<EventReminderEntity?>(null) }
     var selectedReminder by remember { mutableStateOf<EventReminderEntity?>(null) }
+    var inspectingScoreTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showShutdownSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
     var showFrogConfetti by remember { mutableStateOf(false) }
@@ -495,7 +497,9 @@ fun FlowScreenV2(
                             } else {
                                 viewModel.logRestBreak(mins)
                             }
-                        }
+                        },
+                        topTaskPriorityScore = topTask?.let { state.priorityScoresByTaskId[it.id] },
+                        onInspectTopTaskScore = topTask?.let { t -> { inspectingScoreTask = t } }
                     )
                 }
             } else {
@@ -928,8 +932,40 @@ fun FlowScreenV2(
                 priorityScoresByTaskId = state.priorityScoresByTaskId,
                 currentEnergyLevel = currentEnergyLevel,
                 showHeader = false,
-                hasSpotlightTask = spotlightTaskId != null
+                hasSpotlightTask = spotlightTaskId != null,
+                onInspectScore = { task -> inspectingScoreTask = task }
             )
+
+            if (state.totalReadyTaskCount > 7) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    onClick = onNavigateToPlan,
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurface,
+                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("flow_top7_footer")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Showing Top 7 of ${state.totalReadyTaskCount} ready tasks · See all in Plan →",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(104.dp))
         }
@@ -952,6 +988,7 @@ fun FlowScreenV2(
             initialEntryKind = composerInitialKind,
             completedTasks = state.completedTasks,
             activeTasks = state.activeTasks,
+            availableGoals = state.activeGoals,
             energyTimeline = state.energyTimeline,
             preferences = state.preferences,
             burnoutRiskState = state.burnoutRiskState
@@ -967,8 +1004,13 @@ fun FlowScreenV2(
                 editingTask = null
                 viewModel.updateTask(updated)
             },
+            onDelete = { target ->
+                editingTask = null
+                viewModel.deleteTask(target)
+            },
             completedTasks = state.completedTasks,
             activeTasks = state.activeTasks,
+            availableGoals = state.activeGoals,
             energyTimeline = state.energyTimeline,
             preferences = state.preferences,
             burnoutRiskState = state.burnoutRiskState
@@ -989,9 +1031,28 @@ fun FlowScreenV2(
             editingReminder = reminder,
             completedTasks = state.completedTasks,
             activeTasks = state.activeTasks,
+            availableGoals = state.activeGoals,
             energyTimeline = state.energyTimeline,
             preferences = state.preferences,
             burnoutRiskState = state.burnoutRiskState
+        )
+    }
+
+    inspectingScoreTask?.let { task ->
+        val breakdown = state.scoreBreakdownsByTaskId[task.id]
+            ?: com.neuroflow.app.domain.service.TaskScoreBreakdown(
+                taskId = task.id,
+                totalScore = (state.priorityScoresByTaskId[task.id] ?: 50).toDouble(),
+                urgencyScore = 50.0,
+                impactScore = task.impactScore.toDouble().coerceIn(0.0, 100.0),
+                energyFitScore = 50.0,
+                momentumScore = 0.0,
+                bufferedDurationMinutes = TaskBlockPlan.plannedMinutes(task)
+            )
+        TaskScoreBreakdownSheet(
+            task = task,
+            breakdown = breakdown,
+            onDismiss = { inspectingScoreTask = null }
         )
     }
 
@@ -1016,14 +1077,15 @@ fun FlowScreenV2(
     }
 
     selectedReminder?.let { reminder ->
-        val reminderSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val reminderSheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
         ModalBottomSheet(
             onDismissRequest = { selectedReminder = null },
             sheetState = reminderSheetState,
             containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-            dragHandle = {
-                BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f))
-            }
+            dragHandle = null
         ) {
             ReminderDetailPopupContent(
                 reminder = reminder,
@@ -1094,7 +1156,10 @@ fun FlowScreenV2(
     }
 
     if (activeQuickSheet != FlowQuickSheet.NONE) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
         val sheetEnergyScore = state.energyUi?.rawEnergy ?: 50f
         val sheetBattery = state.energyUi?.availableEnergy ?: 72
         val sheetEnergyLevel = when {
@@ -1106,9 +1171,7 @@ fun FlowScreenV2(
             onDismissRequest = { activeQuickSheet = FlowQuickSheet.NONE },
             sheetState = sheetState,
             containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-            dragHandle = {
-                BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f))
-            }
+            dragHandle = null
         ) {
             when (activeQuickSheet) {
                 FlowQuickSheet.ENERGY -> {

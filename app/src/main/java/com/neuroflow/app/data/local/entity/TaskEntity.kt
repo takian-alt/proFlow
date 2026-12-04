@@ -118,8 +118,15 @@ data class TaskEntity(
     val schedulingRejectedSlotHour: Int? = null,
 
     // Timestamp when the scheduler or user stabilized this placement
-    val lastStabilizedAt: Long? = null
+    val lastStabilizedAt: Long? = null,
+
+    // Persistent manual rank within a Goal workspace
+    val goalSortOrder: Int = 0
 ) {
+    fun isSyntheticFocusTask(): Boolean = id == TASK_UNTRACKED_FOCUS
+
+    fun isSchedulableUserTask(): Boolean = !isSyntheticFocusTask()
+
     companion object {
         const val TASK_UNTRACKED_FOCUS = "untracked_focus_session"
 

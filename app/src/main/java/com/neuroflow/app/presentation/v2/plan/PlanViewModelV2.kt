@@ -51,6 +51,7 @@ import com.neuroflow.app.domain.scheduler.SchedulingDateSanityValidator
 import com.neuroflow.app.domain.scheduler.determineCategory
 import com.neuroflow.app.domain.scheduler.ConflictResolver
 import com.neuroflow.app.domain.scheduler.DeferralRationale
+import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.scheduler.ScheduleConflict
 import com.neuroflow.app.domain.scheduler.SchedulePreparationOrchestrator
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
@@ -120,6 +121,7 @@ data class PlanUiStateV2(
     val selectedDateMillis: Long = startOfTodayMillis(),
     val viewMode: PlanViewModeV2 = PlanViewModeV2.TIMELINE,
     val tasksForDay: List<TaskEntity> = emptyList(),
+    val overdueTasks: List<TaskEntity> = emptyList(),
     val unscheduledTasks: List<TaskEntity> = emptyList(),
     val tasksByQuadrant: Map<Quadrant, List<TaskEntity>> = emptyMap(),
     val activeGoals: List<com.neuroflow.app.data.local.entity.GoalEntity> = emptyList(),
@@ -220,28 +222,32 @@ class PlanViewModelV2 @Inject constructor(
 
     val sevenDayLoadDistribution: StateFlow<Map<LocalDate, Float>> = combine(
         taskRepository.observeActiveTasks().onEmpty { emit(emptyList()) },
+        (goalRepository?.observeAll() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
         preferencesDataStore.preferencesFlow.onEmpty { emit(UserPreferences()) },
         (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) }
-    ) { allTasks, prefs, _ ->
+    ) { allTasks, allGoals, prefs, _ ->
         val zoneId = ZoneId.systemDefault()
         val today = LocalDate.now(zoneId)
         val capacity = prefs.dailyDeepWorkTargetMinutes.takeIf { it > 0 } ?: 240
+        val schedulableTasks = allTasks.filter { it.isSchedulableUserTask() }
+        val goalsById = allGoals.associateBy { it.id }
         (0 until 7).associate { offset ->
             val d = today.plusDays(offset.toLong())
             val dStart = d.atStartOfDay(zoneId).toInstant().toEpochMilli()
             val dEnd = d.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli() - 1
-            val dayTasks = allTasks.filter { task ->
+            val dayTasks = schedulableTasks.filter { task ->
                 if (task.quadrant == Quadrant.ELIMINATE) return@filter false
+                if (DependencyGraphResolver.isTaskBlocked(task, schedulableTasks, goalsById)) return@filter false
                 val sDate = task.effectiveScheduledDateMillis()
                 if (sDate != null) {
-                    if (offset == 0) sDate <= dEnd else sDate in dStart..dEnd
+                    sDate in dStart..dEnd
                 } else {
                     val rawScheduledTime = task.scheduledTime
                     if (rawScheduledTime != null && rawScheduledTime >= ONE_DAY_MILLIS) {
-                        if (offset == 0) rawScheduledTime <= dEnd else rawScheduledTime in dStart..dEnd
+                        rawScheduledTime in dStart..dEnd
                     } else {
                         val dDate = task.resolveDeadlineEpochMillis(dStart)
-                        dDate != null && (if (offset == 0) dDate <= dEnd else dDate in dStart..dEnd)
+                        dDate != null && dDate in dStart..dEnd
                     }
                 }
             }
@@ -277,7 +283,7 @@ class PlanViewModelV2 @Inject constructor(
 
     private data class PlanAuxData(
         val sleepLogs: List<com.neuroflow.app.data.local.entity.SleepLogEntity>,
-        val activeGoals: List<com.neuroflow.app.data.local.entity.GoalEntity>,
+        val allGoals: List<com.neuroflow.app.data.local.entity.GoalEntity>,
         val completedList: List<TaskEntity>,
         val allSessionsList: List<TimeSessionEntity>
     )
@@ -365,18 +371,20 @@ class PlanViewModelV2 @Inject constructor(
         },
         combine(
             (sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
-            (goalRepository?.observeActiveGoals() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+            (goalRepository?.observeAll() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
             taskRepository.observeCompletedTasks().onEmpty { emit(emptyList()) },
             (sessionRepository?.observeAll() ?: flowOf(emptyList())).onEmpty {
                 emit(runCatching { sessionRepository?.getAllSessions() }.getOrNull() ?: emptyList())
             },
             (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) }
-        ) { sleepLogs, activeGoals, completedList, allSessionsList, _ ->
-            PlanAuxData(sleepLogs, activeGoals, completedList, allSessionsList)
+        ) { sleepLogs, allGoals, completedList, allSessionsList, _ ->
+            PlanAuxData(sleepLogs, allGoals, completedList, allSessionsList)
         }
     ) { params, allTasks, prefs, aux ->
         val sleepLogs = aux.sleepLogs
-        val activeGoals = aux.activeGoals
+        val allGoals = aux.allGoals
+        val goalsById = allGoals.associateBy { it.id }
+        val activeGoals = allGoals.filter { it.isActive }
         val completedList = aux.completedList
         val allSessionsList = aux.allSessionsList
         val dateMillis = params.dateMillis
@@ -449,7 +457,7 @@ class PlanViewModelV2 @Inject constructor(
             allTasks.filter { it.id != params.pendingDeletedTask.id }
         } else {
             allTasks
-        }).filterNot { it.id == com.neuroflow.app.data.local.entity.TaskEntity.TASK_UNTRACKED_FOCUS }
+        }).filter { it.isSchedulableUserTask() }
 
         val defaultTags = listOf("All", "#deepwork", "#offline", "#admin", "#quickwin")
         val dynamicTags = (prefs.tagCatalog + baseTasks.flatMap { task ->
@@ -499,16 +507,17 @@ class PlanViewModelV2 @Inject constructor(
 
         val tasksForDay = searchFilteredAll.filter { task ->
             if (task.quadrant == Quadrant.ELIMINATE) return@filter false
+            if (DependencyGraphResolver.isTaskBlocked(task, baseTasks, goalsById)) return@filter false
             val sDate = task.effectiveScheduledDateMillis()
             if (sDate != null) {
-                if (isTargetingToday) sDate <= dayEnd else sDate in dayStart..dayEnd
+                sDate in dayStart..dayEnd
             } else {
                 val rawScheduledTime = task.scheduledTime
                 if (rawScheduledTime != null && rawScheduledTime >= ONE_DAY_MILLIS) {
-                    if (isTargetingToday) rawScheduledTime <= dayEnd else rawScheduledTime in dayStart..dayEnd
+                    rawScheduledTime in dayStart..dayEnd
                 } else {
                     val dDate = task.resolveDeadlineEpochMillis(dateMillis)
-                    dDate != null && (if (isTargetingToday) dDate <= dayEnd else dDate in dayStart..dayEnd)
+                    dDate != null && dDate in dayStart..dayEnd
                 }
             }
         }.sortedWith(
@@ -520,13 +529,35 @@ class PlanViewModelV2 @Inject constructor(
         )
 
         val tasksForDayIds = tasksForDay.map { it.id }.toSet()
+        val overdueTasks = searchFilteredAll.filter { task ->
+            if (task.quadrant == Quadrant.ELIMINATE) return@filter false
+            if (DependencyGraphResolver.isTaskBlocked(task, baseTasks, goalsById)) return@filter false
+            if (task.id in tasksForDayIds) return@filter false
+            val sDate = task.effectiveScheduledDateMillis()
+            val rawScheduledTime = task.scheduledTime
+            val dDate = task.resolveDeadlineEpochMillis(dateMillis)
+            (sDate != null && sDate < todayStart) ||
+                (sDate == null && rawScheduledTime != null && rawScheduledTime >= ONE_DAY_MILLIS && rawScheduledTime < todayStart) ||
+                (sDate == null && (rawScheduledTime == null || rawScheduledTime < ONE_DAY_MILLIS) && dDate != null && dDate < todayStart)
+        }.sortedWith(
+            compareByDescending<TaskEntity> { it.isFrog }
+                .thenBy {
+                    it.effectiveScheduledDateMillis()
+                        ?: it.scheduledTime?.takeIf { t -> t >= ONE_DAY_MILLIS }
+                        ?: it.resolveDeadlineEpochMillis(dateMillis)
+                        ?: Long.MAX_VALUE
+                }
+        )
+        val overdueIds = overdueTasks.map { it.id }.toSet()
+
         val unscheduled = searchFilteredAll.filter { task ->
             val sDate = task.effectiveScheduledDateMillis()
-            val isPastOverdue = sDate != null && sDate < todayStart
+            val rawScheduledTime = task.scheduledTime
+            val hasScheduledDayOrTimestamp = sDate != null || (rawScheduledTime != null && rawScheduledTime >= ONE_DAY_MILLIS)
             task.quadrant != Quadrant.ELIMINATE &&
                 task.id !in tasksForDayIds &&
-                (sDate == null || (!isTargetingToday && isPastOverdue)) &&
-                (task.scheduledTime == null || task.scheduledTime < ONE_DAY_MILLIS || (!isTargetingToday && isPastOverdue))
+                task.id !in overdueIds &&
+                !hasScheduledDayOrTimestamp
         }
 
         val byQuadrant = Quadrant.entries.associateWith { q ->
@@ -658,7 +689,7 @@ class PlanViewModelV2 @Inject constructor(
         val capacityMinutes = prefs.dailyDeepWorkTargetMinutes.takeIf { it > 0 }
             ?: circadianSummary?.recommendedDeepWorkMinutes ?: 240
 
-        val tasksToScore = (tasksForDay + unscheduled + searchFilteredAll).distinctBy { it.id }
+        val tasksToScore = (tasksForDay + overdueTasks + unscheduled + searchFilteredAll).distinctBy { it.id }
         val fatigueScoresByTaskId = FatigueScoreEvaluator.evaluateTasks(
             tasks = tasksToScore,
             allContextTasks = baseTasks,
@@ -678,6 +709,7 @@ class PlanViewModelV2 @Inject constructor(
             selectedDateMillis = dateMillis,
             viewMode = mode,
             tasksForDay = tasksForDay,
+            overdueTasks = overdueTasks,
             unscheduledTasks = unscheduled,
             tasksByQuadrant = byQuadrant,
             activeGoals = activeGoals,
@@ -780,9 +812,16 @@ class PlanViewModelV2 @Inject constructor(
             val blueprint = _dailyBlueprint.value ?: return@launch
             val orchestrator = dailyBlueprintOrchestrator ?: return@launch
             val included = _blueprintIncludedTaskIds.value
-            val result = orchestrator.applyBlueprint(blueprint, included)
-            _userActionMessage.emit("Scheduled ${result.committedCount} tasks")
-            _dailyBlueprint.value = null
+            try {
+                val result = orchestrator.applyBlueprint(blueprint, included)
+                _userActionMessage.emit("Scheduled ${result.committedCount} tasks")
+                _dailyBlueprint.value = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("PlanViewModelV2", "Apply blueprint failed", e)
+                _userActionMessage.emit("Unable to apply blueprint: ${e.message ?: "unexpected error"}")
+            }
         }
     }
 
@@ -809,8 +848,9 @@ class PlanViewModelV2 @Inject constructor(
             _isAutoScheduling.value = true
             try {
                 val prefs = preferencesDataStore.preferencesFlow.first()
-                val allKnownTasks = taskRepository.getAllTasks().ifEmpty { taskRepository.getActiveTasks() }
-                val allTasks = taskRepository.getActiveTasks()
+                val allKnownTasks = (taskRepository.getAllTasks().ifEmpty { taskRepository.getActiveTasks() })
+                    .filter { it.isSchedulableUserTask() }
+                val allTasks = taskRepository.getActiveTasks().filter { it.isSchedulableUserTask() }
                 val zoneId = java.time.ZoneId.systemDefault()
                 val dayDate = java.time.Instant.ofEpochMilli(dateMillis).atZone(zoneId).toLocalDate()
                 val dayStart = dayDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
@@ -954,7 +994,7 @@ class PlanViewModelV2 @Inject constructor(
                 val effectiveRemainingCapacity = (capacityMinutes - totalPrecommittedMinutes).coerceAtLeast(0)
 
                 val goalsById = runCatching {
-                    goalRepository?.getActiveGoals().orEmpty().associateBy { it.id }
+                    (goalRepository?.getAllGoals() ?: goalRepository?.getActiveGoals()).orEmpty().associateBy { it.id }
                 }.getOrDefault(emptyMap())
 
                 val outcome = scheduleOrchestrator.orchestrateDayScheduleWithOutcome(
@@ -1173,8 +1213,11 @@ class PlanViewModelV2 @Inject constructor(
                         "No eligible tasks found to schedule."
                 }
                 _userActionMessage.emit(message)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("PlanViewModelV2", "Auto-schedule failed", e)
+                _userActionMessage.emit("Auto-schedule couldn't run right now. Your tasks are safe.")
             } finally {
                 _isAutoScheduling.value = false
             }
@@ -1249,8 +1292,8 @@ class PlanViewModelV2 @Inject constructor(
                     preferencesDataStore = preferencesDataStore
                 )
                 val prefs = preferencesDataStore.preferencesFlow.first()
-                val allTasks = taskRepository.getActiveTasks()
-                val allKnownTasks = taskRepository.getAllTasks().ifEmpty { allTasks }
+                val allTasks = taskRepository.getActiveTasks().filter { it.isSchedulableUserTask() }
+                val allKnownTasks = (taskRepository.getAllTasks().ifEmpty { allTasks }).filter { it.isSchedulableUserTask() }
                 val nowMillis = System.currentTimeMillis()
                 val enjoymentCalibration = com.neuroflow.app.domain.engine.AnalyticsEngine.EnjoymentCalibration.from(allKnownTasks)
 
@@ -1341,7 +1384,7 @@ class PlanViewModelV2 @Inject constructor(
                     task.id to Pair(steps.count { it.isCompleted }, steps.size)
                 }
                 val goalsById = runCatching {
-                    goalRepository?.getActiveGoals().orEmpty().associateBy { it.id }
+                    (goalRepository?.getAllGoals() ?: goalRepository?.getActiveGoals()).orEmpty().associateBy { it.id }
                 }.getOrDefault(emptyMap())
                 val candidateTasks = mutableEntities.map { task ->
                     com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.toSchedulableTask(
@@ -1657,8 +1700,11 @@ class PlanViewModelV2 @Inject constructor(
                         "No eligible tasks found to balance across the next $safeHorizon days."
                 }
                 _userActionMessage.emit(summaryMessage)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("PlanViewModelV2", "Multi-day auto-balance failed", e)
+                _userActionMessage.emit("Week auto-balance couldn't run right now. Your tasks are safe.")
             } finally {
                 _isAutoScheduling.value = false
             }

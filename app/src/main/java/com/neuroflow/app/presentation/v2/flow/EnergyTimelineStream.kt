@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreTime
@@ -71,6 +72,7 @@ fun EnergyTimelineStream(
     currentEnergyLevel: EnergyLevel = EnergyLevel.MEDIUM,
     showHeader: Boolean = true,
     hasSpotlightTask: Boolean = false,
+    onInspectScore: ((TaskEntity) -> Unit)? = null,
     modifier: Modifier = Modifier,
     viewModel: FlowViewModelV2 = hiltViewModel()
 ) {
@@ -282,6 +284,7 @@ fun EnergyTimelineStream(
                             onEdit = { onEditTask(currentTask) },
                             onShiftToPeak = onShiftToPeak?.let { shift -> { shift(currentTask) } },
                             onLogPastTime = { taskToLogTime = currentTask },
+                            onInspectScore = onInspectScore?.let { inspect -> { inspect(currentTask) } },
                             timeline = timeline,
                             fatigueScore = fatigueScores[task.id],
                             priorityScore = scoreValue,
@@ -322,6 +325,7 @@ fun TimelineTaskCard(
     onEdit: () -> Unit = {},
     onShiftToPeak: (() -> Unit)? = null,
     onLogPastTime: () -> Unit = {},
+    onInspectScore: (() -> Unit)? = null,
     timeline: List<CircadianSnapshot> = emptyList(),
     fatigueScore: TaskFatigueScoreUi? = null,
     priorityScore: Int? = null,
@@ -518,17 +522,37 @@ fun TimelineTaskCard(
                                 priorityScore >= 55 -> NeuroFlowPaletteV2.PeakAmber
                                 else -> NeuroFlowPaletteV2.ReboundCyan
                             }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = scoreColor.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = "P $priorityScore",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = scoreColor,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
+                            if (onInspectScore != null) {
+                                Surface(
+                                    onClick = onInspectScore,
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = scoreColor.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("task_score_badge_${task.id}")
+                                ) {
+                                    Text(
+                                        text = "P $priorityScore",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = scoreColor,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = scoreColor.copy(alpha = 0.14f),
+                                    modifier = Modifier.testTag("task_score_badge_${task.id}")
+                                ) {
+                                    Text(
+                                        text = "P $priorityScore",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = scoreColor,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         } else {
                             Surface(
@@ -579,17 +603,22 @@ fun TimelineTaskCard(
     }
 
     if (showDetailSheet) {
+        val detailSheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
         ModalBottomSheet(
             onDismissRequest = { showDetailSheet = false },
+            sheetState = detailSheetState,
             containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f)) }
+            dragHandle = null
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 32.dp)
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .padding(bottom = 24.dp)
                     .testTag("task_detail_bottom_sheet"),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -618,14 +647,24 @@ fun TimelineTaskCard(
                             color = NeuroFlowThemeV2Colors.TextPrimary
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            showDetailSheet = false
-                            onEdit()
-                        },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit task", tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                showDetailSheet = false
+                                onEdit()
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit task", tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow)
+                        }
+                        IconButton(
+                            onClick = { showDetailSheet = false },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("task_detail_close_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close task details", tint = NeuroFlowThemeV2Colors.TextSecondary)
+                        }
                     }
                 }
 
@@ -680,18 +719,41 @@ fun TimelineTaskCard(
                             priorityScore >= 55 -> NeuroFlowPaletteV2.PeakAmber
                             else -> NeuroFlowPaletteV2.ReboundCyan
                         }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = scoreColor.copy(alpha = 0.15f),
-                            border = BorderStroke(0.75.dp, scoreColor.copy(alpha = 0.4f))
-                        ) {
-                            Text(
-                                text = "Priority $priorityScore",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = scoreColor,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                        if (onInspectScore != null) {
+                            Surface(
+                                onClick = {
+                                    showDetailSheet = false
+                                    onInspectScore()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = scoreColor.copy(alpha = 0.15f),
+                                border = BorderStroke(0.75.dp, scoreColor.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("detail_score_badge_${task.id}")
+                            ) {
+                                Text(
+                                    text = "Priority $priorityScore · Why?",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = scoreColor,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = scoreColor.copy(alpha = 0.15f),
+                                border = BorderStroke(0.75.dp, scoreColor.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = "Priority $priorityScore",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = scoreColor,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 

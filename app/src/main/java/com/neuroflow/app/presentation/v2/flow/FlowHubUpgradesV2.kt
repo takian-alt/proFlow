@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelfImprovement
@@ -28,14 +29,17 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,7 +108,9 @@ fun FlowSpotlightHeroCard(
     burnoutRiskState: BurnoutRiskState = BurnoutRiskState(),
     activeBreakTimer: ActiveBreakTimerState = ActiveBreakTimerState(),
     onStartBreakTimer: ((Int) -> Unit)? = null,
-    onLogRestBreak: ((Int) -> Unit)? = null
+    onLogRestBreak: ((Int) -> Unit)? = null,
+    topTaskPriorityScore: Int? = null,
+    onInspectTopTaskScore: (() -> Unit)? = null
 ) {
     val phaseAccent = NeuroFlowPaletteV2.accentForPhase(currentPhase)
     val cardShape = RoundedCornerShape(20.dp)
@@ -434,24 +440,55 @@ fun FlowSpotlightHeroCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                val energyShort = when (topTaskEnergyLevel) {
-                    EnergyLevel.HIGH -> "High"
-                    EnergyLevel.MEDIUM -> "Mod"
-                    EnergyLevel.LOW -> "Low"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (topTaskPriorityScore != null && onInspectTopTaskScore != null) {
+                        val scoreColor = when {
+                            topTaskPriorityScore >= 80 -> NeuroFlowPaletteV2.RecoveryRose
+                            topTaskPriorityScore >= 55 -> NeuroFlowPaletteV2.PeakAmber
+                            else -> NeuroFlowPaletteV2.ReboundCyan
+                        }
+                        Surface(
+                            onClick = onInspectTopTaskScore,
+                            shape = RoundedCornerShape(8.dp),
+                            color = scoreColor.copy(alpha = 0.16f),
+                            border = BorderStroke(0.75.dp, scoreColor.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("spotlight_score_badge")
+                        ) {
+                            Text(
+                                text = "P $topTaskPriorityScore",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = scoreColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    val energyShort = when (topTaskEnergyLevel) {
+                        EnergyLevel.HIGH -> "High"
+                        EnergyLevel.MEDIUM -> "Mod"
+                        EnergyLevel.LOW -> "Low"
+                    }
+                    Text(
+                        text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) {
+                            "${formatDurationChip(topTaskDurationMinutes)} · Wrap-Up"
+                        } else {
+                            "${formatDurationChip(topTaskDurationMinutes)} · $energyShort"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = NeuroFlowPaletteV2.TextSecondary,
+                        maxLines = 1
+                    )
                 }
-                Text(
-                    text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) {
-                        "${formatDurationChip(topTaskDurationMinutes)} · Wrap-Up"
-                    } else {
-                        "${formatDurationChip(topTaskDurationMinutes)} · $energyShort"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = NeuroFlowPaletteV2.TextSecondary,
-                    maxLines = 1
-                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -949,8 +986,14 @@ fun EasyWinPickerSheet(
     onDoorwayStartTask: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null,
         containerColor = NeuroFlowPaletteV2.SurfaceCard,
         contentColor = NeuroFlowPaletteV2.TextPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -958,16 +1001,35 @@ fun EasyWinPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(bottom = 20.dp)
                 .testTag("easy_win_picker_sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Low-Friction Wins",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                color = NeuroFlowPaletteV2.TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Low-Friction Wins",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = NeuroFlowPaletteV2.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("easy_win_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close low-friction wins",
+                        tint = NeuroFlowPaletteV2.TextSecondary
+                    )
+                }
+            }
             Text(
                 text = "Start small when executive friction is high. Any forward motion restores dopamine.",
                 style = MaterialTheme.typography.bodySmall,

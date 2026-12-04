@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -25,6 +27,8 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -32,12 +36,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.effectiveScheduledDateMillis
+import com.neuroflow.app.data.local.entity.resolveDeadlineEpochMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.data.local.entity.timelineStartMinuteOfDay
 import com.neuroflow.app.domain.model.EnergyLevel
@@ -46,9 +54,11 @@ import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.presentation.v2.flow.formatDurationChip
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Date
 import java.util.Locale
 
 private data class OpenSlotGap(
@@ -240,6 +250,151 @@ fun CollapsibleDailyPulseCard(
     }
 }
 
+@Composable
+fun CollapsibleOverdueCard(
+    overdueTasks: List<TaskEntity>,
+    onCompleteTask: (TaskEntity) -> Unit,
+    onRescheduleToday: (TaskEntity) -> Unit,
+    onEditTask: (TaskEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (overdueTasks.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    val dateFmt = remember { SimpleDateFormat("MMM d", Locale.US) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = NeuroFlowPaletteV2.RecoveryRose.copy(alpha = 0.09f),
+        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.RecoveryRose.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("plan_overdue_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = NeuroFlowPaletteV2.RecoveryRose,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Overdue (${overdueTasks.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowPaletteV2.RecoveryRose
+                    )
+                    Text(
+                        text = if (expanded) "Tap to collapse" else "Tap to review",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse overdue tasks" else "Expand overdue tasks",
+                    tint = NeuroFlowPaletteV2.RecoveryRose,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HorizontalDivider(color = NeuroFlowPaletteV2.RecoveryRose.copy(alpha = 0.25f))
+                    overdueTasks.forEach { task ->
+                        val dueEpoch = task.effectiveScheduledDateMillis()
+                            ?: task.resolveDeadlineEpochMillis()
+                        val dateLabel = dueEpoch?.let { "From ${dateFmt.format(Date(it))}" } ?: "Past due"
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = NeuroFlowThemeV2Colors.SlateSurface,
+                            border = BorderStroke(0.5.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { onCompleteTask(task) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("overdue_complete_${task.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircleOutline,
+                                        contentDescription = "Complete ${task.title}",
+                                        tint = NeuroFlowThemeV2Colors.TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onEditTask(task) }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = task.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$dateLabel · ${formatDurationChip(TaskBlockPlan.plannedMinutes(task))}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = NeuroFlowPaletteV2.RecoveryRose
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onRescheduleToday(task) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("overdue_today_${task.id}")
+                                ) {
+                                    Text(
+                                        text = "Today",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalmDayAgendaView(
@@ -254,6 +409,7 @@ fun CalmDayAgendaView(
     onEditTask: (TaskEntity) -> Unit,
     onTapOpenSlot: (startMinuteOfDay: Int) -> Unit,
     onOpenSmartPlan: () -> Unit,
+    onRatePlacement: (TaskEntity, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var selectedTaskForSheet by remember { mutableStateOf<TaskEntity?>(null) }
@@ -457,7 +613,9 @@ fun CalmDayAgendaView(
                                 task = row.task,
                                 onTapCard = { selectedTaskForSheet = row.task },
                                 onComplete = { onCompleteTask(row.task) },
-                                onStartFocus = { onStartFocus(row.task.id) }
+                                onDelete = { onDeleteTask(row.task) },
+                                onStartFocus = { onStartFocus(row.task.id) },
+                                onRatePlacement = onRatePlacement
                             )
                             is AgendaEntry.GapRow -> OpenSlotGapCard(
                                 gap = row.gap,
@@ -484,7 +642,9 @@ fun CalmDayAgendaView(
                         task = task,
                         onTapCard = { selectedTaskForSheet = task },
                         onComplete = { onCompleteTask(task) },
-                        onStartFocus = { onStartFocus(task.id) }
+                        onDelete = { onDeleteTask(task) },
+                        onStartFocus = { onStartFocus(task.id) },
+                        onRatePlacement = onRatePlacement
                     )
                 }
             }
@@ -497,8 +657,14 @@ fun CalmDayAgendaView(
 
     // Quiet Tap-to-Expand Task Action Sheet
     selectedTaskForSheet?.let { task ->
+        val actionSheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
         ModalBottomSheet(
             onDismissRequest = { selectedTaskForSheet = null },
+            sheetState = actionSheetState,
+            dragHandle = null,
             containerColor = NeuroFlowPaletteV2.SurfaceCard,
             contentColor = NeuroFlowPaletteV2.TextPrimary,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -507,15 +673,34 @@ fun CalmDayAgendaView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
+                    .padding(top = 16.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = NeuroFlowPaletteV2.TextPrimary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = task.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = NeuroFlowPaletteV2.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { selectedTaskForSheet = null },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close task actions",
+                            tint = NeuroFlowPaletteV2.TextSecondary
+                        )
+                    }
+                }
                 val timeDesc = if (task.scheduledTime != null) {
                     "${formatMinuteOfDay12h(task.timelineStartMinuteOfDay())} · ${formatDurationChip(TaskBlockPlan.plannedMinutes(task))} · ${task.energyLevel.name}"
                 } else {
@@ -614,6 +799,64 @@ fun CalmDayAgendaView(
                     }
                 }
 
+                if (task.scheduledTime != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = NeuroFlowPaletteV2.SurfaceElevated,
+                        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Slot Fit Feedback",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NeuroFlowPaletteV2.TextPrimary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        selectedTaskForSheet = null
+                                        onRatePlacement(task, 1)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("sheet_placement_thumbs_up_${task.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ThumbUp,
+                                        contentDescription = "Approve time slot",
+                                        tint = if (task.userSchedulingRating > 0) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectedTaskForSheet = null
+                                        onRatePlacement(task, -1)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("sheet_placement_thumbs_down_${task.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ThumbDown,
+                                        contentDescription = "Reject time slot",
+                                        tint = if (task.userSchedulingRating < 0) NeuroFlowPaletteV2.RecoveryRose else NeuroFlowPaletteV2.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -650,12 +893,15 @@ fun CalmDayAgendaView(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuietAgendaTaskCard(
     task: TaskEntity,
     onTapCard: () -> Unit,
     onComplete: () -> Unit,
-    onStartFocus: () -> Unit
+    onDelete: () -> Unit,
+    onStartFocus: () -> Unit,
+    onRatePlacement: (TaskEntity, Int) -> Unit
 ) {
     val energyColor = when (task.energyLevel) {
         EnergyLevel.HIGH -> NeuroFlowThemeV2Colors.WarmAmber
@@ -668,86 +914,185 @@ private fun QuietAgendaTaskCard(
         "Anytime"
     }
 
-    Surface(
-        onClick = onTapCard,
-        shape = RoundedCornerShape(16.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurface,
-        border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IconButton(
-                onClick = onComplete,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CheckCircleOutline,
-                    contentDescription = "Complete ${task.title}",
-                    tint = NeuroFlowThemeV2Colors.TextSecondary,
-                    modifier = Modifier.size(22.dp)
-                )
+    val currentTask by rememberUpdatedState(task)
+    val haptic = LocalHapticFeedback.current
+    val dismissState = rememberSwipeToDismissBoxState(
+        positionalThreshold = { it * 0.55f },
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onComplete()
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDelete()
+                    false
+                }
+                SwipeToDismissBoxValue.Settled -> false
             }
+        }
+    )
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = NeuroFlowThemeV2Colors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "$timeText · ${formatDurationChip(TaskBlockPlan.plannedMinutes(task))}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = NeuroFlowThemeV2Colors.TextSecondary
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val color = when (dismissState.dismissDirection) {
+                SwipeToDismissBoxValue.StartToEnd -> NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.25f)
+                SwipeToDismissBoxValue.EndToStart -> NeuroFlowThemeV2Colors.RoseCoralContainer.copy(alpha = 0.5f)
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            val alignment = when (dismissState.dismissDirection) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                SwipeToDismissBoxValue.Settled -> Alignment.Center
+            }
+            val icon = when (dismissState.dismissDirection) {
+                SwipeToDismissBoxValue.StartToEnd -> Icons.Default.CheckCircle
+                SwipeToDismissBoxValue.EndToStart -> Icons.Default.Delete
+                SwipeToDismissBoxValue.Settled -> null
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(color)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = alignment
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) {
+                            NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                        } else {
+                            NeuroFlowPaletteV2.RecoveryRose
+                        }
                     )
+                }
+            }
+        }
+    ) {
+        Surface(
+            onClick = onTapCard,
+            shape = RoundedCornerShape(16.dp),
+            color = NeuroFlowThemeV2Colors.SlateSurface,
+            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = onComplete,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircleOutline,
+                        contentDescription = "Complete ${currentTask.title}",
+                        tint = NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .background(energyColor, CircleShape)
-                        )
                         Text(
-                            text = when (task.energyLevel) {
-                                EnergyLevel.HIGH -> "High"
-                                EnergyLevel.MEDIUM -> "Mod"
-                                EnergyLevel.LOW -> "Low"
+                            text = "$timeText · ${formatDurationChip(TaskBlockPlan.plannedMinutes(task))}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(energyColor, CircleShape)
+                            )
+                            Text(
+                                text = when (task.energyLevel) {
+                                    EnergyLevel.HIGH -> "High"
+                                    EnergyLevel.MEDIUM -> "Mod"
+                                    EnergyLevel.LOW -> "Low"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = energyColor,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                if (task.isAutoScheduled && task.scheduledTime != null) {
+                    IconButton(
+                        onClick = { onRatePlacement(task, 1) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("placement_thumbs_up_${task.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ThumbUp,
+                            contentDescription = "Approve auto-scheduled slot for ${task.title}",
+                            tint = if (task.userSchedulingRating > 0) {
+                                NeuroFlowPaletteV2.OptimalEmerald
+                            } else {
+                                NeuroFlowThemeV2Colors.TextTertiary
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = energyColor,
-                            fontWeight = FontWeight.SemiBold
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onRatePlacement(task, -1) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("placement_thumbs_down_${task.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ThumbDown,
+                            contentDescription = "Dislike auto-scheduled slot for ${task.title}",
+                            tint = if (task.userSchedulingRating < 0) {
+                                NeuroFlowPaletteV2.RecoveryRose
+                            } else {
+                                NeuroFlowThemeV2Colors.TextTertiary
+                            },
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
-            }
 
-            IconButton(
-                onClick = onStartFocus,
-                modifier = Modifier
-                    .size(48.dp)
-                    .background(NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.14f), CircleShape)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Start Focus on ${task.title}",
-                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                    modifier = Modifier.size(22.dp)
-                )
+                IconButton(
+                    onClick = onStartFocus,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.14f), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Start Focus on ${task.title}",
+                        tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }
@@ -814,8 +1159,14 @@ fun UnifiedSmartPlanSheet(
     onBalanceWeek: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val smartPlanSheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = smartPlanSheetState,
+        dragHandle = null,
         containerColor = NeuroFlowPaletteV2.SurfaceCard,
         contentColor = NeuroFlowPaletteV2.TextPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -824,21 +1175,36 @@ fun UnifiedSmartPlanSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(top = 16.dp, bottom = 28.dp)
                 .testTag("unified_smart_plan_sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Smart Plan Assistant",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = NeuroFlowPaletteV2.TextPrimary
-            )
-            Text(
-                text = "Choose how you want NeuroFlow to organize your schedule.",
-                style = MaterialTheme.typography.bodySmall,
-                color = NeuroFlowPaletteV2.TextSecondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Smart Plan Assistant",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = NeuroFlowPaletteV2.TextPrimary
+                    )
+                    Text(
+                        text = "Choose how you want NeuroFlow to organize your schedule.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowPaletteV2.TextSecondary
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close Smart Plan",
+                        tint = NeuroFlowPaletteV2.TextSecondary
+                    )
+                }
+            }
 
             SmartPlanActionTile(
                 icon = Icons.Default.AutoAwesome,
@@ -931,8 +1297,14 @@ fun UnscheduledInboxBottomSheet(
     onEditTask: (TaskEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val unscheduledSheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = unscheduledSheetState,
+        dragHandle = null,
         containerColor = NeuroFlowPaletteV2.SurfaceCard,
         contentColor = NeuroFlowPaletteV2.TextPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -941,20 +1313,33 @@ fun UnscheduledInboxBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(top = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(Icons.Default.Inbox, contentDescription = null, tint = NeuroFlowPaletteV2.PeakAmber, modifier = Modifier.size(20.dp))
-                Text(
-                    text = "Unscheduled (${unscheduledTasks.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = NeuroFlowPaletteV2.TextPrimary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Inbox, contentDescription = null, tint = NeuroFlowPaletteV2.PeakAmber, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "Unscheduled (${unscheduledTasks.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = NeuroFlowPaletteV2.TextPrimary
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close unscheduled list",
+                        tint = NeuroFlowPaletteV2.TextSecondary
+                    )
+                }
             }
             if (unscheduledTasks.isEmpty()) {
                 Text(

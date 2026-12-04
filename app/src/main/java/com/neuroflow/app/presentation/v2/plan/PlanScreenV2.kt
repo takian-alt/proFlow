@@ -491,6 +491,16 @@ fun PlanScreenV2(
                         }
                     }
 
+                    if (effectiveState.overdueTasks.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        CollapsibleOverdueCard(
+                            overdueTasks = effectiveState.overdueTasks,
+                            onCompleteTask = handleCompleteTask,
+                            onRescheduleToday = { task -> viewModel.scheduleTaskForToday(task) },
+                            onEditTask = { task -> editingTask = task }
+                        )
+                    }
+
                     // Calm Visual Day Agenda with Open Slot Gaps
                     CalmDayAgendaView(
                         state = effectiveState,
@@ -507,6 +517,7 @@ fun PlanScreenV2(
                             showComposer = true
                         },
                         onOpenSmartPlan = { showSmartPlanSheet = true },
+                        onRatePlacement = { task, rating -> viewModel.ratePlacement(task, rating) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -609,7 +620,8 @@ fun PlanScreenV2(
                 viewModel.addTask(task)
             },
             completedTasks = completedTasks,
-            activeTasks = state.tasksForDay + state.unscheduledTasks,
+            activeTasks = state.tasksForDay + state.overdueTasks + state.unscheduledTasks,
+            availableGoals = state.activeGoals,
             energyTimeline = state.energyTimeline,
             preferences = state.preferences,
             burnoutRiskState = burnoutRiskState
@@ -627,10 +639,15 @@ fun PlanScreenV2(
                 viewModel.updateTask(updated)
             },
             completedTasks = completedTasks,
-            activeTasks = state.tasksForDay + state.unscheduledTasks,
+            activeTasks = state.tasksForDay + state.overdueTasks + state.unscheduledTasks,
+            availableGoals = state.activeGoals,
             energyTimeline = state.energyTimeline,
             preferences = state.preferences,
-            burnoutRiskState = burnoutRiskState
+            burnoutRiskState = burnoutRiskState,
+            onDelete = { target ->
+                editingTask = null
+                viewModel.requestDeleteTask(target)
+            }
         )
     }
 
@@ -730,17 +747,38 @@ fun PlanScreenV2(
     }
 
     inspectingFatigueScore?.let { score ->
+        val fatigueSheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
         ModalBottomSheet(
             onDismissRequest = { inspectingFatigueScore = null },
+            sheetState = fatigueSheetState,
             containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = NeuroFlowThemeV2Colors.TextSecondary.copy(alpha = 0.5f)) }
+            dragHandle = null
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
+                    .padding(top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    IconButton(
+                        onClick = { inspectingFatigueScore = null },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close fatigue score details",
+                            tint = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                    }
+                }
                 FatigueScoreDetailCard(score = score)
             }
         }
@@ -2647,8 +2685,14 @@ fun InboxSweepBottomSheet(
     onParkInNotes: (TaskEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sweepSheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sweepSheetState,
+        dragHandle = null,
         containerColor = NeuroFlowThemeV2Colors.SlateSurface,
         contentColor = NeuroFlowThemeV2Colors.TextPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)

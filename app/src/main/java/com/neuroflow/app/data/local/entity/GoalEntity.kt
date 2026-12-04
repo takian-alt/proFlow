@@ -16,5 +16,14 @@ data class GoalEntity(
     val tags: String = "",
     val completedTaskCount: Int = 0,
     val isActive: Boolean = true,
+    val completedAt: Long? = null,
+    val dependsOnGoalIds: String = "",
     val createdAt: Long = System.currentTimeMillis()
-)
+) {
+    fun dependencyGoalIds(): List<String> =
+        dependsOnGoalIds.split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != id }
+            .distinct()
+}
+

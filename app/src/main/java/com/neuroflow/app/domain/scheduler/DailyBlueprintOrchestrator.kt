@@ -154,8 +154,11 @@ class DailyBlueprintOrchestrator(
 
         val dailyCapacityMinutes = prefs.dailyDeepWorkTargetMinutes.coerceIn(30, 720)
 
-        val allActiveTasks = taskRepository.getActiveTasks()
+        val allActiveTasks = taskRepository.getActiveTasks().filter { it.isSchedulableUserTask() }
         val allKnownTasks = taskRepository.getAllTasks().ifEmpty { allActiveTasks }
+        val goalsById = runCatching {
+            goalRepository?.observeAll()?.firstOrNull().orEmpty().associateBy { it.id }
+        }.getOrDefault(emptyMap())
 
         val allSessions = runCatching {
             sessionRepository?.getAllSessions().orEmpty()
@@ -230,7 +233,13 @@ class DailyBlueprintOrchestrator(
                 zoneId = zoneId,
                 allowFutureDeadlinedBacklog = true
             )
+            val isGoalBlocked = if (goalsById.isNotEmpty() && task.goalId != null) {
+                val goal = goalsById[task.goalId]
+                goal != null && DependencyGraphResolver.unfinishedPrerequisiteGoals(goal, goalsById).isNotEmpty()
+            } else false
             isDateEligible &&
+                task.isSchedulableUserTask() &&
+                !isGoalBlocked &&
                 AutoSchedulingContracts.isMutableByAutoScheduler(task, dayNowMillis) &&
                 task.id !in focusedTaskIds &&
                 !isContinuationBlocked(task)
@@ -297,12 +306,8 @@ class DailyBlueprintOrchestrator(
             task.id to Pair(steps.count { it.isCompleted }, steps.size)
         }
 
-        val goalsById = runCatching {
-            goalRepository?.getActiveGoals().orEmpty().associateBy { it.id }
-        }.getOrDefault(emptyMap())
-
         val rawSchedulableTasks = candidateTasks.map { task ->
-            SchedulableTaskMapper.toSchedulableTask(
+            val mapped = SchedulableTaskMapper.toSchedulableTask(
                 task = task,
                 allContextTasks = candidateTasks,
                 dayStartMillis = dayStart,
@@ -311,6 +316,16 @@ class DailyBlueprintOrchestrator(
                 microStepCounts = microStepCounts,
                 goalsById = goalsById
             )
+            if (goalsById.isEmpty() || task.goalId == null) {
+                mapped
+            } else {
+                val effectivePrereqs = DependencyGraphResolver.effectiveActivePrerequisiteTaskIds(
+                    task = task,
+                    allActiveTasks = allActiveTasks,
+                    goalsById = goalsById
+                )
+                mapped.copy(prerequisiteIds = mapped.prerequisiteIds + effectivePrereqs)
+            }
         }
         val schedulableTasks = DependencyGraphValidator.sanitizeDag(rawSchedulableTasks).tasks
 

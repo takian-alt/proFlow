@@ -22,8 +22,31 @@ class GoalRepository @Inject constructor(
 
     suspend fun getById(id: String): GoalEntity? = goalDao.getById(id)
     suspend fun getActiveGoals(): List<GoalEntity> = goalDao.getActiveGoals()
+    suspend fun getAllGoals(): List<GoalEntity> = observeAll().first()
     suspend fun insert(goal: GoalEntity) = goalDao.insert(goal)
     suspend fun update(goal: GoalEntity) = goalDao.update(goal)
+    suspend fun accomplishGoal(goalId: String, completedAt: Long = System.currentTimeMillis()) {
+        val existing = goalDao.getById(goalId) ?: return
+        goalDao.update(
+            existing.copy(
+                isActive = false,
+                completedAt = existing.completedAt ?: completedAt
+            )
+        )
+    }
+    suspend fun reopenGoal(goalId: String) {
+        val existing = goalDao.getById(goalId) ?: return
+        goalDao.update(
+            existing.copy(
+                isActive = true,
+                completedAt = null
+            )
+        )
+    }
+    suspend fun updateGoalDependencies(goalId: String, dependsOnGoalIdsCsv: String) {
+        val existing = goalDao.getById(goalId) ?: return
+        goalDao.update(existing.copy(dependsOnGoalIds = dependsOnGoalIdsCsv))
+    }
     suspend fun delete(goal: GoalEntity) {
         taskDao?.clearGoalId(goal.id)
         goalDao.delete(goal)

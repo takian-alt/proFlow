@@ -7,6 +7,7 @@ import com.neuroflow.app.data.calendar.CalendarSyncRepository
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.entity.EventReminderEntity
+import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.NoteEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.TaskMicroStepEntity
@@ -25,6 +26,7 @@ import com.neuroflow.app.domain.inference.TaskInferenceEngine
 import com.neuroflow.app.domain.service.CognitiveBlockCategory
 import java.time.Instant
 import com.neuroflow.app.data.repository.EventReminderRepository
+import com.neuroflow.app.data.repository.GoalRepository
 import com.neuroflow.app.data.repository.NoteRepository
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
@@ -44,6 +46,7 @@ import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.domain.scheduler.DailyBlueprint
 import com.neuroflow.app.domain.scheduler.DailyBlueprintOrchestrator
+import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.scheduler.determineCategory
 import com.neuroflow.app.domain.scheduler.isPersonalTask
 import com.neuroflow.app.domain.model.buildBehavioralObservations
@@ -75,6 +78,7 @@ import com.neuroflow.app.domain.service.StimulantType
 import com.neuroflow.app.domain.service.TaskCategory
 import com.neuroflow.app.domain.service.TaskFatigueScoreUi
 import com.neuroflow.app.domain.service.TaskSchedulerService
+import com.neuroflow.app.domain.service.TaskScoreBreakdown
 import com.neuroflow.app.domain.service.TimeSlotWindow
 import com.neuroflow.app.domain.service.computeLatestSafeStimulantCutoffMinute
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -161,6 +165,9 @@ data class FlowUiStateV2(
     val fatigueScoresByTaskId: Map<String, TaskFatigueScoreUi> = emptyMap(),
     val groupingMode: FlowGroupingMode = FlowGroupingMode.PRIORITY_SCORE,
     val priorityScoresByTaskId: Map<String, Int> = emptyMap(),
+    val scoreBreakdownsByTaskId: Map<String, TaskScoreBreakdown> = emptyMap(),
+    val totalReadyTaskCount: Int = 0,
+    val activeGoals: List<GoalEntity> = emptyList(),
     val isOvertimeActive: Boolean = false,
     val dailyTargetReached: Boolean = false,
     val hasUrgentTonightTask: Boolean = false,
@@ -194,7 +201,8 @@ class FlowViewModelV2 @Inject constructor(
     private val calendarSyncRepository: CalendarSyncRepository? = null,
     private val dailyBlueprintOrchestrator: DailyBlueprintOrchestrator? = null,
     private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null,
-    private val eventReminderRepository: EventReminderRepository? = null
+    private val eventReminderRepository: EventReminderRepository? = null,
+    private val goalRepository: GoalRepository? = null
 ) : ViewModel() {
 
     private val _dismissedZeroGuilt = MutableStateFlow(false)
@@ -330,7 +338,8 @@ class FlowViewModelV2 @Inject constructor(
             (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) },
             _groupingMode,
             _previewedBooster,
-            _energyBoostDeltaBanner
+            _energyBoostDeltaBanner,
+            (goalRepository?.observeAll() ?: flowOf(emptyList<GoalEntity>())).onEmpty { emit(emptyList<GoalEntity>()) }
         ) { args ->
             args.toList()
         }
@@ -348,7 +357,11 @@ class FlowViewModelV2 @Inject constructor(
         val groupingMode = thirdList[8] as FlowGroupingMode
         val previewedBooster = thirdList[9] as com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation?
         val energyBoostDeltaBanner = thirdList[10] as com.neuroflow.app.domain.assistant.EnergyBoostDeltaBanner?
-        val activeTasks = rawActiveTasks.filterNot { it.id == com.neuroflow.app.data.local.entity.TaskEntity.TASK_UNTRACKED_FOCUS }
+        @Suppress("UNCHECKED_CAST")
+        val allGoals = thirdList[11] as List<GoalEntity>
+        val goalsById = allGoals.associateBy { it.id }
+        val activeGoals = allGoals.filter { it.isActive }
+        val activeTasks = rawActiveTasks.filter { it.isSchedulableUserTask() }
         val now = nowProvider()
         val currentHour = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
         val systemZone = java.time.ZoneId.systemDefault()
@@ -541,20 +554,14 @@ class FlowViewModelV2 @Inject constructor(
         }
 
         val actionableActiveTasks = activeTasks.filter { task ->
-            val sDate = task.effectiveScheduledDateMillis()
-                ?: task.scheduledTime?.takeIf { it >= com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS }?.let { com.neuroflow.app.data.local.entity.startOfLocalDay(it) }
-            val dDate = task.resolveDeadlineEpochMillis()
-            val isNotFuture = (sDate != null && sDate <= dayEnd) ||
-                (sDate == null && dDate != null && dDate <= dayEnd) ||
-                (sDate == null && dDate == null)
-            val dependenciesMet = task.dependsOnTaskIds.isBlank() ||
-                task.dependsOnTaskIds.split(",").map { it.trim() }.filter { it.isNotBlank() }.all { it in completedIds }
-            val isBlocked = isContinuationBlocked(task, activeTaskIds)
+            val isFutureHabit = task.recurrence != com.neuroflow.app.domain.model.Recurrence.NONE &&
+                (task.effectiveScheduledDateMillis()?.let { it > dayEnd } == true)
+            val isBlocked = isContinuationBlocked(task, activeTaskIds) ||
+                DependencyGraphResolver.isTaskBlocked(task, activeTasks, goalsById)
             task.quadrant != Quadrant.ELIMINATE &&
                 !isBlocked &&
-                task.waitingFor.isBlank() &&
-                isNotFuture &&
-                dependenciesMet
+                !isFutureHabit &&
+                task.waitingFor.isBlank()
         }
         val isWindDown = snapshot.phase == com.neuroflow.app.domain.service.EnergyPhase.WIND_DOWN
         val lowCognitiveTasks = actionableActiveTasks.filter { task ->
@@ -580,7 +587,8 @@ class FlowViewModelV2 @Inject constructor(
                 allContextTasks = activeTasks,
                 dayStartMillis = dayStart,
                 enjoymentCalibration = enjoymentCalibration,
-                usePlannedBlockForScoring = true
+                usePlannedBlockForScoring = true,
+                goalsById = goalsById
             )
         }
         val dependentCounts = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.computeDependentCounts(
@@ -597,6 +605,7 @@ class FlowViewModelV2 @Inject constructor(
             .toDouble()
 
         val rawPriorityScoresByTaskId = mutableMapOf<String, Int>()
+        val rawScoreBreakdownsByTaskId = mutableMapOf<String, TaskScoreBreakdown>()
         val recommended = candidatePool.maxByOrNull { task: TaskEntity ->
             val schedulable = candidateSchedulables[task.id]!!
             val breakdown = taskSchedulerService.evaluateTaskScoreWithFatigue(
@@ -609,6 +618,7 @@ class FlowViewModelV2 @Inject constructor(
                 cumulativeCognitiveLoadMinutes = cognitiveLoadDoneToday
             )
             rawPriorityScoresByTaskId[task.id] = breakdown.totalScore.roundToInt().coerceIn(1, 100)
+            rawScoreBreakdownsByTaskId[task.id] = breakdown
             val energyDiff = kotlin.math.abs(task.energyLevel.ordinal - currentEnergyZone.ordinal)
             val zoneAffinity = when (energyDiff) {
                 0 -> 6.0
@@ -629,23 +639,51 @@ class FlowViewModelV2 @Inject constructor(
             breakdown.totalScore + zoneAffinity + windDownDelta + frogBoost + personalBoost
         }
 
-        val todayActiveTasks = activeTasks.filter { task ->
-            val sDate = task.effectiveScheduledDateMillis()
-                ?: task.scheduledTime?.takeIf { it >= com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS }?.let { com.neuroflow.app.data.local.entity.startOfLocalDay(it) }
-            val dDate = task.resolveDeadlineEpochMillis()
-            val isBlocked = isContinuationBlocked(task, activeTaskIds)
+        val readyUnfilteredTasks = activeTasks.filter { task ->
+            val isFutureHabit = task.recurrence != com.neuroflow.app.domain.model.Recurrence.NONE &&
+                (task.effectiveScheduledDateMillis()?.let { it > dayEnd } == true)
+            val isBlocked = isContinuationBlocked(task, activeTaskIds) ||
+                DependencyGraphResolver.isTaskBlocked(task, activeTasks, goalsById)
             task.quadrant != Quadrant.ELIMINATE &&
                 !isBlocked &&
-                ((sDate != null && sDate <= dayEnd) || (sDate == null && dDate != null && dDate <= dayEnd) || (sDate == null && dDate == null))
-        }.sortedWith(
-            // Timed tasks sort chronologically first; date-only untimed tasks (scheduledTime == null) sort after (BUG-235)
-            compareBy<TaskEntity> { it.scheduledTime == null }
+                !isFutureHabit
+        }
+
+        // Compute priority scores & breakdowns for every ready task before ranking Top 7 overall
+        readyUnfilteredTasks.forEach { task ->
+            if (!rawScoreBreakdownsByTaskId.containsKey(task.id)) {
+                val schedulable = candidateSchedulables[task.id]
+                    ?: com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.toSchedulableTask(
+                        task = task,
+                        allContextTasks = activeTasks,
+                        dayStartMillis = dayStart,
+                        enjoymentCalibration = enjoymentCalibration,
+                        usePlannedBlockForScoring = true,
+                        goalsById = goalsById
+                    )
+                val breakdown = taskSchedulerService.evaluateTaskScoreWithFatigue(
+                    task = schedulable,
+                    snapshot = effectiveSnapshot,
+                    dependentCount = dependentCounts[task.id] ?: 0,
+                    calibrationRatio = calibrationRatio,
+                    weights = priorityWeights,
+                    referenceNowMillis = now,
+                    cumulativeCognitiveLoadMinutes = cognitiveLoadDoneToday
+                )
+                rawPriorityScoresByTaskId[task.id] = breakdown.totalScore.roundToInt().coerceIn(1, 100)
+                rawScoreBreakdownsByTaskId[task.id] = breakdown
+            }
+        }
+
+        val todayActiveTasks = readyUnfilteredTasks.sortedWith(
+            compareByDescending<TaskEntity> { rawPriorityScoresByTaskId[it.id] ?: 0 }
+                .thenBy { it.scheduledTime == null }
                 .thenBy { it.resolveScheduledEpochMillis() ?: Long.MAX_VALUE }
                 .thenByDescending { it.isFrog }
                 .thenByDescending { it.createdAt }
         )
 
-        val filtered = if (tag.isNullOrBlank() || tag.equals("All", ignoreCase = true)) {
+        val tagFiltered = if (tag.isNullOrBlank() || tag.equals("All", ignoreCase = true)) {
             todayActiveTasks
         } else {
             val query = tag.removePrefix("#").removePrefix("@").trim()
@@ -658,6 +696,8 @@ class FlowViewModelV2 @Inject constructor(
                 hasMatchingTag || wordRegex.containsMatchIn(task.title)
             }
         }
+        val totalReadyTaskCount = tagFiltered.size
+        val filtered = tagFiltered.take(7)
 
         val isEvening = currentHour >= prefs.workDayEnd.coerceIn(12, 23)
 
@@ -749,30 +789,6 @@ class FlowViewModelV2 @Inject constructor(
         val hasUrgentTomorrowMorningTask = activeTasks.any { task ->
             val deadline = task.resolveDeadlineEpochMillis()
             deadline != null && deadline > dayEnd && deadline <= tomorrowWorkStartMillis
-        }
-
-        // Ensure every visible today task has a computed Priority Score (1..100)
-        todayActiveTasks.forEach { task ->
-            if (!rawPriorityScoresByTaskId.containsKey(task.id)) {
-                val schedulable = candidateSchedulables[task.id]
-                    ?: com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.toSchedulableTask(
-                        task = task,
-                        allContextTasks = activeTasks,
-                        dayStartMillis = dayStart,
-                        enjoymentCalibration = enjoymentCalibration,
-                        usePlannedBlockForScoring = true
-                    )
-                val breakdown = taskSchedulerService.evaluateTaskScoreWithFatigue(
-                    task = schedulable,
-                    snapshot = effectiveSnapshot,
-                    dependentCount = dependentCounts[task.id] ?: 0,
-                    calibrationRatio = calibrationRatio,
-                    weights = priorityWeights,
-                    referenceNowMillis = now,
-                    cumulativeCognitiveLoadMinutes = cognitiveLoadDoneToday
-                )
-                rawPriorityScoresByTaskId[task.id] = breakdown.totalScore.roundToInt().coerceIn(1, 100)
-            }
         }
 
         val circadianEnergySummary = buildCircadianEnergySummary(
@@ -959,6 +975,9 @@ class FlowViewModelV2 @Inject constructor(
             fatigueScoresByTaskId = fatigueScoresByTaskId,
             groupingMode = groupingMode,
             priorityScoresByTaskId = rawPriorityScoresByTaskId.toMap(),
+            scoreBreakdownsByTaskId = rawScoreBreakdownsByTaskId.toMap(),
+            totalReadyTaskCount = totalReadyTaskCount,
+            activeGoals = activeGoals,
             isOvertimeActive = isOvertimeActive,
             dailyTargetReached = dailyTargetReached,
             hasUrgentTonightTask = hasUrgentTonightTask,
@@ -1730,6 +1749,15 @@ class FlowViewModelV2 @Inject constructor(
             } else {
                 context?.let { AutonomyNudgeEngine.scheduleNudge(it, task) }
             }
+        }
+    }
+
+    fun deleteTask(task: TaskEntity) {
+        viewModelScope.launch {
+            taskRepository.delete(task)
+            calendarSyncRepository?.deleteTaskEvent(task.id)
+            context?.let { AutonomyNudgeEngine.cancelNudge(it, task.id) }
+            _lastActionMessage.value = "Deleted '${task.title.take(24)}'"
         }
     }
 

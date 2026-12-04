@@ -545,6 +545,14 @@ val MIGRATION_27_28 = object : Migration(27, 28) {
     }
 }
 
+val MIGRATION_28_29 = object : Migration(28, 29) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `goals` ADD COLUMN `completedAt` INTEGER")
+        db.execSQL("ALTER TABLE `goals` ADD COLUMN `dependsOnGoalIds` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `tasks` ADD COLUMN `goalSortOrder` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -564,7 +572,7 @@ val MIGRATION_27_28 = object : Migration(27, 28) {
         ProtectedSlotEntity::class,
         EventReminderEntity::class
     ],
-    version = 28,
+    version = 29,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
