@@ -1,7 +1,6 @@
 package com.neuroflow.app.presentation.settings
 
 import android.app.Activity
-import android.content.MutableContextWrapper
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,13 +47,13 @@ fun AccountSyncScreen(
     LaunchedEffect(Unit) {
         val activity = context.findActivity()
         if (activity != null && authState is GoogleAuthState.SignedOut) {
-            viewModel.attemptSilentSignInIfSignedOut(MutableContextWrapper(activity))
+            viewModel.attemptSilentSignInIfSignedOut(activity)
         }
     }
 
     fun launchGoogleSignIn() {
         val activity = context.findActivity() ?: return
-        viewModel.signInWithGoogle(MutableContextWrapper(activity))
+        viewModel.signInWithGoogle(activity)
     }
 
     Scaffold(

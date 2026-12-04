@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CleaningServices
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.ShieldMoon
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.TrendingUp
@@ -107,7 +109,13 @@ fun CircadianHeroBarometer(
     onStartBoosterTimer: ((Int) -> Unit)? = null,
     onRefreshUnlockedSchedule: () -> Unit = {},
     onDismissEnergyBoostDeltaBanner: () -> Unit = {},
-    physEventCooldownMinutes: Map<PhysiologicalEventType, Int> = emptyMap()
+    physEventCooldownMinutes: Map<PhysiologicalEventType, Int> = emptyMap(),
+    showInlineBoostAndBio: Boolean = true,
+    showInlineSimulateControls: Boolean = true,
+    initialGraphExpanded: Boolean = false,
+    showCompactMetricsWithGraph: Boolean = false,
+    isOvertimeActive: Boolean = false,
+    onToggleOvertimeClick: (() -> Unit)? = null
 ) {
     val colors = LocalNeuroFlowColors.current
     val activeSnapshot = dayTimeline.minByOrNull {
@@ -116,7 +124,7 @@ fun CircadianHeroBarometer(
     val activePhase = activeSnapshot?.phase ?: summary.currentPhase
     val accent = phaseAccentColor(activePhase, colors)
     val cardShape = RoundedCornerShape(24.dp)
-    var isGraphExpanded by remember { mutableStateOf(false) }
+    var isGraphExpanded by remember(initialGraphExpanded) { mutableStateOf(initialGraphExpanded) }
     var isBioInspectorExpanded by remember { mutableStateOf(false) }
     val showExpandedGraph = (isGraphExpanded || simulationState.isActive || previewedBoosterTimeline != null) && dayTimeline.size >= 2
 
@@ -190,89 +198,93 @@ fun CircadianHeroBarometer(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = {
-                            val next = !simulationState.isActive
-                            onToggleSimulationMode(next)
-                            if (next) isGraphExpanded = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (simulationState.isActive) accent.copy(alpha = 0.18f) else NeuroFlowPaletteV2.SurfaceElevated,
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (simulationState.isActive) accent else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
+                if (showInlineSimulateControls || !initialGraphExpanded) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Bolt,
-                                contentDescription = null,
-                                tint = if (simulationState.isActive) accent else NeuroFlowPaletteV2.TextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (simulationState.isActive) "Simulating" else "Simulate Levers",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (simulationState.isActive) accent else NeuroFlowPaletteV2.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    if (dayTimeline.size >= 2) {
-                        Surface(
-                            onClick = { isGraphExpanded = !isGraphExpanded },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isGraphExpanded) accent.copy(alpha = 0.12f) else NeuroFlowPaletteV2.SurfaceElevated,
-                            border = BorderStroke(
-                                0.75.dp,
-                                if (isGraphExpanded) accent.copy(alpha = 0.45f) else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                        if (showInlineSimulateControls) {
+                            Surface(
+                                onClick = {
+                                    val next = !simulationState.isActive
+                                    onToggleSimulationMode(next)
+                                    if (next) isGraphExpanded = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (simulationState.isActive) accent.copy(alpha = 0.18f) else NeuroFlowPaletteV2.SurfaceElevated,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (simulationState.isActive) accent else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ShowChart,
-                                    contentDescription = null,
-                                    tint = if (isGraphExpanded) accent else NeuroFlowPaletteV2.TextSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "24h Curve",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isGraphExpanded) accent else NeuroFlowPaletteV2.TextSecondary,
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = if (isGraphExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null,
-                                    tint = if (isGraphExpanded) accent else NeuroFlowPaletteV2.TextSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        tint = if (simulationState.isActive) accent else NeuroFlowPaletteV2.TextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (simulationState.isActive) "Simulating" else "Simulate Levers",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (simulationState.isActive) accent else NeuroFlowPaletteV2.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!initialGraphExpanded && dayTimeline.size >= 2) {
+                            Surface(
+                                onClick = { isGraphExpanded = !isGraphExpanded },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isGraphExpanded) accent.copy(alpha = 0.12f) else NeuroFlowPaletteV2.SurfaceElevated,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (isGraphExpanded) accent.copy(alpha = 0.45f) else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ShowChart,
+                                        contentDescription = null,
+                                        tint = if (isGraphExpanded) accent else NeuroFlowPaletteV2.TextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "24h Curve",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isGraphExpanded) accent else NeuroFlowPaletteV2.TextSecondary,
+                                        maxLines = 1
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = if (isGraphExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = if (isGraphExpanded) accent else NeuroFlowPaletteV2.TextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -298,7 +310,7 @@ fun CircadianHeroBarometer(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (simulationState.isActive) {
+                if (simulationState.isActive && showInlineSimulateControls) {
                     SimulationTray(
                         simulationState = simulationState,
                         onToggleSimulatedLever = onToggleSimulatedLever,
@@ -307,8 +319,14 @@ fun CircadianHeroBarometer(
                         accent = accent
                     )
                 }
-            } else {
+            }
+
+            if (!showExpandedGraph || showCompactMetricsWithGraph) {
+                if (showExpandedGraph) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
                 // Compact 3-metric strip
+                val effectiveOvertime = summary.isOvertimeActive || isOvertimeActive
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -341,7 +359,7 @@ fun CircadianHeroBarometer(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             val budgetHeader = when {
-                                summary.isOvertimeActive -> "OVERTIME"
+                                effectiveOvertime -> "OVERTIME"
                                 summary.isStretchMode -> "STRETCH"
                                 else -> "BUDGET"
                             }
@@ -378,9 +396,82 @@ fun CircadianHeroBarometer(
                 dipStart = summary.dipStart,
                 dipEnd = summary.dipEnd,
                 colors = colors,
-                isOvertimeActive = summary.isOvertimeActive,
+                isOvertimeActive = summary.isOvertimeActive || isOvertimeActive,
                 isStretchMode = summary.isStretchMode
             )
+
+            if (onToggleOvertimeClick != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val overtimeAccent = if (isOvertimeActive) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.PeakAmber
+                Surface(
+                    onClick = onToggleOvertimeClick,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isOvertimeActive) overtimeAccent.copy(alpha = 0.14f) else NeuroFlowPaletteV2.SurfaceElevated,
+                    border = BorderStroke(
+                        0.85.dp,
+                        if (isOvertimeActive) overtimeAccent.copy(alpha = 0.5f) else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("energy_hub_overtime_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(overtimeAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isOvertimeActive) Icons.Default.AutoAwesome else Icons.Default.ShieldMoon,
+                                contentDescription = null,
+                                tint = overtimeAccent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isOvertimeActive) "Overtime Mode · Active Tonight" else "Overtime Mode",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isOvertimeActive) overtimeAccent else NeuroFlowPaletteV2.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isOvertimeActive) {
+                                    "Evening slots unlocked · light-to-moderate tasks paced tonight"
+                                } else {
+                                    "Unlock evening focus slots anytime without waiting for wind-down"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeuroFlowPaletteV2.TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = isOvertimeActive,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = NeuroFlowPaletteV2.onAccentColor(overtimeAccent),
+                                checkedTrackColor = overtimeAccent,
+                                uncheckedThumbColor = NeuroFlowPaletteV2.TextSecondary,
+                                uncheckedTrackColor = NeuroFlowPaletteV2.SurfaceCard,
+                                uncheckedBorderColor = NeuroFlowPaletteV2.BorderSubtle
+                            )
+                        )
+                    }
+                }
+            }
 
             if (isCrashWindow) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -417,140 +508,142 @@ fun CircadianHeroBarometer(
                 }
             }
 
-            if (energyBoostDeltaBanner != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                EnergyBoostRefreshBanner(
-                    banner = energyBoostDeltaBanner,
-                    onRefreshSchedule = onRefreshUnlockedSchedule,
-                    onDismiss = onDismissEnergyBoostDeltaBanner
-                )
-            }
+            if (showInlineBoostAndBio) {
+                if (energyBoostDeltaBanner != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    EnergyBoostRefreshBanner(
+                        banner = energyBoostDeltaBanner,
+                        onRefreshSchedule = onRefreshUnlockedSchedule,
+                        onDismiss = onDismissEnergyBoostDeltaBanner
+                    )
+                }
 
-            if (energyBoosterRecommendations.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                EnergyBoosterCoachingStrip(
-                    recommendations = energyBoosterRecommendations,
-                    previewedBoosterId = previewedBoosterId,
-                    onTogglePreview = { rec ->
-                        isGraphExpanded = true
-                        onTogglePreviewBooster(rec)
-                    },
-                    onComplete = { rec ->
-                        isGraphExpanded = true
-                        onCompleteBooster(rec)
-                    },
-                    onStartTimer = onStartBoosterTimer
-                )
-            } else if (currentEnergyBoostPoints > 0 || graphBoosterMarkers.isNotEmpty()) {
+                if (energyBoosterRecommendations.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    EnergyBoosterCoachingStrip(
+                        recommendations = energyBoosterRecommendations,
+                        previewedBoosterId = previewedBoosterId,
+                        onTogglePreview = { rec ->
+                            isGraphExpanded = true
+                            onTogglePreviewBooster(rec)
+                        },
+                        onComplete = { rec ->
+                            isGraphExpanded = true
+                            onCompleteBooster(rec)
+                        },
+                        onStartTimer = onStartBoosterTimer
+                    )
+                } else if (currentEnergyBoostPoints > 0 || graphBoosterMarkers.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("energy_booster_recovering_card"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.08f),
+                        border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TrendingUp,
+                                contentDescription = null,
+                                tint = NeuroFlowPaletteV2.OptimalEmerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (currentEnergyBoostPoints > 0) {
+                                        "Boosted & Recovering (+${currentEnergyBoostPoints}% active)"
+                                    } else {
+                                        "Recent Boosters Active"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowPaletteV2.OptimalEmerald
+                                )
+                                Text(
+                                    text = "Recent boosts are already on cooldown — next actions unlock as effects taper.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowPaletteV2.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
+
                 Surface(
+                    onClick = { isBioInspectorExpanded = !isBioInspectorExpanded },
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeuroFlowPaletteV2.SurfaceElevated,
+                    border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("energy_booster_recovering_card"),
-                    shape = RoundedCornerShape(14.dp),
-                    color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.08f),
-                    border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.3f))
+                        .minimumInteractiveComponentSize()
+                        .testTag("bio_inspector_toggle")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.TrendingUp,
-                            contentDescription = null,
-                            tint = NeuroFlowPaletteV2.OptimalEmerald,
-                            modifier = Modifier.size(16.dp)
+                        val inspectorSummary = buildString {
+                            append("Bio Log & Stimulants")
+                            if (activePlasmaMg >= 1.0) {
+                                append(" · ~${activePlasmaMg.roundToInt()}mg active")
+                            } else if (stimulantDoses.isNotEmpty()) {
+                                append(" · ${stimulantDoses.size} dose(s)")
+                            } else if (graphBoosterMarkers.isNotEmpty()) {
+                                append(" · ${graphBoosterMarkers.size} logged today")
+                            } else {
+                                append(" · Manual Log & Clear")
+                            }
+                        }
+                        Text(
+                            text = inspectorSummary,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = NeuroFlowPaletteV2.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (currentEnergyBoostPoints > 0) {
-                                    "Boosted & Recovering (+${currentEnergyBoostPoints}% active)"
-                                } else {
-                                    "Recent Boosters Active"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = NeuroFlowPaletteV2.OptimalEmerald
-                            )
-                            Text(
-                                text = "Recent boosts are already on cooldown — next actions unlock as effects taper.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NeuroFlowPaletteV2.TextSecondary
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isBioInspectorExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isBioInspectorExpanded) "Collapse Bio Inspector" else "Expand Bio Inspector",
+                            tint = NeuroFlowPaletteV2.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Surface(
-                onClick = { isBioInspectorExpanded = !isBioInspectorExpanded },
-                shape = RoundedCornerShape(12.dp),
-                color = NeuroFlowPaletteV2.SurfaceElevated,
-                border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .testTag("bio_inspector_toggle")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val inspectorSummary = buildString {
-                        append("Bio Log & Stimulants")
-                        if (activePlasmaMg >= 1.0) {
-                            append(" · ~${activePlasmaMg.roundToInt()}mg active")
-                        } else if (stimulantDoses.isNotEmpty()) {
-                            append(" · ${stimulantDoses.size} dose(s)")
-                        } else if (graphBoosterMarkers.isNotEmpty()) {
-                            append(" · ${graphBoosterMarkers.size} logged today")
-                        } else {
-                            append(" · Manual Log & Clear")
-                        }
+                AnimatedVisibility(visible = isBioInspectorExpanded) {
+                    Column(modifier = Modifier.padding(top = 10.dp)) {
+                        StimulantQuickLogRow(
+                            stimulantDoses = stimulantDoses,
+                            isCrashWindow = isCrashWindow,
+                            activePlasmaMg = activePlasmaMg,
+                            predictedSwsSuppressionPercent = predictedSwsSuppressionPercent,
+                            latestSafeStimulantCutoffFormatted = latestSafeStimulantCutoffFormatted,
+                            onClearStimulants = onClearStimulants,
+                            onRemoveStimulantDose = onRemoveStimulantDose,
+                            onLogStimulant = onLogStimulant,
+                            onLogPhysiologicalEvent = onLogPhysiologicalEvent,
+                            onClearPhysiologicalEvents = onClearPhysiologicalEvents,
+                            physEventCooldownMinutes = physEventCooldownMinutes,
+                            colors = colors,
+                            showCrashBanner = false
+                        )
                     }
-                    Text(
-                        text = inspectorSummary,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        color = NeuroFlowPaletteV2.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = if (isBioInspectorExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isBioInspectorExpanded) "Collapse Bio Inspector" else "Expand Bio Inspector",
-                        tint = NeuroFlowPaletteV2.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = isBioInspectorExpanded) {
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    StimulantQuickLogRow(
-                        stimulantDoses = stimulantDoses,
-                        isCrashWindow = isCrashWindow,
-                        activePlasmaMg = activePlasmaMg,
-                        predictedSwsSuppressionPercent = predictedSwsSuppressionPercent,
-                        latestSafeStimulantCutoffFormatted = latestSafeStimulantCutoffFormatted,
-                        onClearStimulants = onClearStimulants,
-                        onRemoveStimulantDose = onRemoveStimulantDose,
-                        onLogStimulant = onLogStimulant,
-                        onLogPhysiologicalEvent = onLogPhysiologicalEvent,
-                        onClearPhysiologicalEvents = onClearPhysiologicalEvents,
-                        physEventCooldownMinutes = physEventCooldownMinutes,
-                        colors = colors,
-                        showCrashBanner = false
-                    )
                 }
             }
 
@@ -680,6 +773,12 @@ fun CircadianHeroBarometer(
     onRefreshUnlockedSchedule: () -> Unit = {},
     onDismissEnergyBoostDeltaBanner: () -> Unit = {},
     physEventCooldownMinutes: Map<PhysiologicalEventType, Int> = emptyMap(),
+    showInlineBoostAndBio: Boolean = true,
+    showInlineSimulateControls: Boolean = true,
+    initialGraphExpanded: Boolean = false,
+    showCompactMetricsWithGraph: Boolean = false,
+    isOvertimeActive: Boolean = false,
+    onToggleOvertimeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val phase = when {
@@ -774,7 +873,13 @@ fun CircadianHeroBarometer(
         onStartBoosterTimer = onStartBoosterTimer,
         onRefreshUnlockedSchedule = onRefreshUnlockedSchedule,
         onDismissEnergyBoostDeltaBanner = onDismissEnergyBoostDeltaBanner,
-        physEventCooldownMinutes = physEventCooldownMinutes
+        physEventCooldownMinutes = physEventCooldownMinutes,
+        showInlineBoostAndBio = showInlineBoostAndBio,
+        showInlineSimulateControls = showInlineSimulateControls,
+        initialGraphExpanded = initialGraphExpanded,
+        showCompactMetricsWithGraph = showCompactMetricsWithGraph,
+        isOvertimeActive = isOvertimeActive,
+        onToggleOvertimeClick = onToggleOvertimeClick
     )
 }
 

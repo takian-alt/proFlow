@@ -278,8 +278,12 @@ class AccountSyncViewModel @Inject constructor(
 
     fun deleteBackup(backupId: String) {
         viewModelScope.launch {
-            cloudBackupManager.deleteBackup(backupId)
-            loadBackupList()
+            cloudBackupManager.deleteBackup(backupId).fold(
+                onSuccess = { loadBackupList() },
+                onFailure = { e ->
+                    _backupStatus.value = BackupStatus.Error(e.message ?: "Failed to delete backup")
+                }
+            )
         }
     }
 

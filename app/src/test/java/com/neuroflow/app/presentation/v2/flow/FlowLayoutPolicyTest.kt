@@ -11,13 +11,49 @@ import org.junit.Test
 class FlowLayoutPolicyTest {
 
     @Test
-    fun `secondary overtime banner is hidden when Wind-Down hero card is already visible`() {
+    fun `secondary overtime banner is hidden when empty-queue Wind-Down hero card is already visible`() {
         assertFalse(
             FlowLayoutPolicy.shouldShowSecondaryOvertimeBanner(
                 isShutdownCompletedForCycle = false,
                 currentPhase = EnergyPhase.WIND_DOWN,
                 hasActiveTakeoverSlot = false,
-                baseOvertimePolicyAllows = true
+                baseOvertimePolicyAllows = true,
+                hasTopTask = false
+            )
+        )
+    }
+
+    @Test
+    fun `secondary overtime banner is shown during Wind-Down when a task occupies the hero card`() {
+        assertTrue(
+            FlowLayoutPolicy.shouldShowSecondaryOvertimeBanner(
+                isShutdownCompletedForCycle = false,
+                currentPhase = EnergyPhase.WIND_DOWN,
+                hasActiveTakeoverSlot = false,
+                baseOvertimePolicyAllows = true,
+                hasTopTask = true
+            )
+        )
+    }
+
+    @Test
+    fun `overtime assistant policy triggers on wind-down phase and stays visible when overtime is active`() {
+        assertTrue(
+            com.neuroflow.app.domain.assistant.OvertimeAssistantPolicy.shouldShowAssistantCard(
+                isEveningShutdownTime = false,
+                dailyTargetReached = false,
+                isOvertimeActive = false,
+                eveningShutdownDismissed = false,
+                isWindDownPhase = true
+            )
+        )
+        assertTrue(
+            com.neuroflow.app.domain.assistant.OvertimeAssistantPolicy.shouldShowAssistantCard(
+                isEveningShutdownTime = false,
+                dailyTargetReached = false,
+                isOvertimeActive = true,
+                eveningShutdownDismissed = true,
+                isWindDownPhase = false
             )
         )
     }
@@ -29,7 +65,8 @@ class FlowLayoutPolicyTest {
                 isShutdownCompletedForCycle = false,
                 currentPhase = EnergyPhase.WIND_DOWN,
                 hasActiveTakeoverSlot = true,
-                baseOvertimePolicyAllows = true
+                baseOvertimePolicyAllows = true,
+                hasTopTask = false
             )
         )
         assertTrue(
@@ -37,7 +74,8 @@ class FlowLayoutPolicyTest {
                 isShutdownCompletedForCycle = false,
                 currentPhase = EnergyPhase.DIP,
                 hasActiveTakeoverSlot = false,
-                baseOvertimePolicyAllows = true
+                baseOvertimePolicyAllows = true,
+                hasTopTask = true
             )
         )
         assertFalse(
@@ -45,7 +83,8 @@ class FlowLayoutPolicyTest {
                 isShutdownCompletedForCycle = true,
                 currentPhase = EnergyPhase.DIP,
                 hasActiveTakeoverSlot = false,
-                baseOvertimePolicyAllows = true
+                baseOvertimePolicyAllows = true,
+                hasTopTask = true
             )
         )
         assertFalse(
@@ -53,7 +92,8 @@ class FlowLayoutPolicyTest {
                 isShutdownCompletedForCycle = false,
                 currentPhase = EnergyPhase.DIP,
                 hasActiveTakeoverSlot = false,
-                baseOvertimePolicyAllows = false
+                baseOvertimePolicyAllows = false,
+                hasTopTask = true
             )
         )
     }

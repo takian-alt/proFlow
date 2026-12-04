@@ -14,12 +14,15 @@ object FlowLayoutPolicy {
         isShutdownCompletedForCycle: Boolean,
         currentPhase: EnergyPhase,
         hasActiveTakeoverSlot: Boolean,
-        baseOvertimePolicyAllows: Boolean
+        baseOvertimePolicyAllows: Boolean,
+        hasTopTask: Boolean = false
     ): Boolean {
         if (!baseOvertimePolicyAllows) return false
         if (isShutdownCompletedForCycle) return false
-        // FlowSpotlightHeroCard already renders WIND-DOWN ACTIVE with Overtime & Wrap Up actions.
-        val windDownHeroAlreadyShown = currentPhase == EnergyPhase.WIND_DOWN && !hasActiveTakeoverSlot
+        // FlowSpotlightHeroCard renders the empty-queue Wind-Down card (with Overtime & Wrap Up)
+        // only when there is no active takeover slot and no top task replacing it.
+        val windDownHeroAlreadyShown =
+            currentPhase == EnergyPhase.WIND_DOWN && !hasActiveTakeoverSlot && !hasTopTask
         return !windDownHeroAlreadyShown
     }
 

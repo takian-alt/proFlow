@@ -4,6 +4,7 @@ import android.content.Context
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
 import com.neuroflow.app.data.local.dao.QuickNoteDao
@@ -12,7 +13,9 @@ import com.neuroflow.app.data.local.dao.TaskDao
 import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
+import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.QuickNoteEntity
+import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionDao
 import io.kotest.core.spec.style.StringSpec
@@ -304,5 +307,95 @@ class CloudBackupManagerTest : StringSpec({
 
         restoredPrefs.recentlyDeletedTasksJson shouldBe sampleDeletedJson
         restoredPrefs.adaptiveSystemDirective shouldBe "Focus on small wins"
+    }
+
+    "CloudBackupManager backs up and restores EventReminderEntity and notification sound profiles" {
+        val reminderDao = mockk<EventReminderDao>(relaxed = true)
+        val testManager = CloudBackupManager(
+            taskDao = taskDao,
+            goalDao = goalDao,
+            timeSessionDao = timeSessionDao,
+            woopDao = woopDao,
+            ulyssesContractDao = ulyssesContractDao,
+            sleepLogDao = sleepLogDao,
+            energyPredictionDao = energyPredictionDao,
+            hyperFocusSessionDao = hyperFocusSessionDao,
+            noteDao = noteDao,
+            firestoreRepo = firestoreRepo,
+            signInManager = signInManager,
+            preferencesDataStore = preferencesDataStore,
+            context = context,
+            eventReminderDao = reminderDao
+        )
+
+        val sampleReminder = EventReminderEntity(
+            id = "rem-1",
+            title = "Math Exam",
+            category = ReminderCategory.EXAM,
+            eventDateMillis = 1760000000000L,
+            eventTimeMillis = 32400000L
+        )
+        every { signInManager.getUid() } returns "user-123"
+        coEvery { taskDao.getAllTasks() } returns emptyList()
+        every { goalDao.observeAll() } returns flowOf(emptyList())
+        coEvery { timeSessionDao.getAll() } returns emptyList()
+        every { ulyssesContractDao.observeActive() } returns flowOf(emptyList())
+        every { ulyssesContractDao.observeArchived() } returns flowOf(emptyList())
+        coEvery { sleepLogDao.getAll() } returns emptyList()
+        coEvery { energyPredictionDao.getRecent(any()) } returns emptyList()
+        every { reminderDao.observeAllReminders() } returns flowOf(listOf(sampleReminder))
+        every { preferencesDataStore.preferencesFlow } returns flowOf(
+            UserPreferences(
+                deadlinesSoundProfile = "CRYSTAL_CHIME",
+                focusSoundProfile = "ZEN_BELL",
+                checkInsSoundProfile = "WARM_MARIMBA",
+                notificationVibrationMode = "HEARTBEAT",
+                notificationHeadsUpEnabled = false
+            )
+        )
+        coEvery { firestoreRepo.uploadBackup("user-123", any()) } returns Result.success("backup-rem")
+        coEvery { firestoreRepo.pruneOldBackups("user-123", any()) } returns Unit
+
+        val backupRes = testManager.backup()
+        backupRes.shouldBeInstanceOf<BackupStatus.Success>()
+        coVerify(exactly = 1) {
+            firestoreRepo.uploadBackup("user-123", match { payload ->
+                payload.eventReminders.size == 1 &&
+                    payload.eventReminders.first().id == "rem-1" &&
+                    payload.preferences["deadlinesSoundProfile"] == "CRYSTAL_CHIME" &&
+                    payload.preferences["notificationVibrationMode"] == "HEARTBEAT" &&
+                    payload.preferences["notificationHeadsUpEnabled"] == "false"
+            })
+        }
+
+        val restorePayload = BackupPayload(
+            tasks = emptyList(),
+            goals = emptyList(),
+            timeSessions = emptyList(),
+            woopData = emptyList(),
+            ulyssesContracts = emptyList(),
+            sleepLogs = emptyList(),
+            energyPredictions = emptyList(),
+            hyperFocusSessions = emptyList(),
+            preferences = mapOf(
+                "deadlinesSoundProfile" to "CRYSTAL_CHIME",
+                "focusSoundProfile" to "ZEN_BELL",
+                "checkInsSoundProfile" to "WARM_MARIMBA",
+                "notificationVibrationMode" to "HEARTBEAT",
+                "notificationHeadsUpEnabled" to "false"
+            ),
+            eventReminders = listOf(sampleReminder)
+        )
+        coEvery { firestoreRepo.downloadLatestBackup("user-123") } returns Result.success(restorePayload)
+        val restoreRes = testManager.restore()
+        restoreRes.shouldBeInstanceOf<RestoreStatus.Success>()
+        coVerify(exactly = 1) { reminderDao.upsert(match { it.id == "rem-1" }) }
+
+        val restoredPrefs = UserPreferences().fromBackupMap(restorePayload.preferences)
+        restoredPrefs.deadlinesSoundProfile shouldBe "CRYSTAL_CHIME"
+        restoredPrefs.focusSoundProfile shouldBe "ZEN_BELL"
+        restoredPrefs.checkInsSoundProfile shouldBe "WARM_MARIMBA"
+        restoredPrefs.notificationVibrationMode shouldBe "HEARTBEAT"
+        restoredPrefs.notificationHeadsUpEnabled shouldBe false
     }
 })
