@@ -112,6 +112,19 @@ class ProactiveWellnessNudgeWorker @AssistedInject constructor(
                 nowMillis = nowMillis,
                 zoneId = zoneId
             )
+            val dayEnd = dayStart + 24L * 3_600_000L - 1L
+            val boosterCtx = EnergyBoosterEngine.buildScheduleBoosterContext(
+                activeTasks = activeTasks,
+                nowMillis = nowMillis,
+                dayStartMillis = dayStart,
+                dayEndMillis = dayEnd
+            ).copy(
+                wakeTimeMillis = evalContext.wakeTimeMillis,
+                lastSleepDurationMinutes = evalContext.sleepDurationMinutes,
+                rollingAverageSleepMinutes = evalContext.rollingAverageSleepMinutes,
+                isCaffeineCrashWindow = snapshot.phase == com.neuroflow.app.domain.service.EnergyPhase.CRASH,
+                continuousFocusMinutes = maxOf(continuousFocusMinutes, burnoutRisk.unbrokenLoadMinutes)
+            )
             val recommendations = EnergyBoosterEngine.recommendBoosters(
                 prefs = prefs,
                 snapshot = snapshot,
@@ -120,7 +133,8 @@ class ProactiveWellnessNudgeWorker @AssistedInject constructor(
                 naps = evalContext.naps,
                 nowMillis = nowMillis,
                 zoneId = zoneId,
-                maxResults = 4
+                maxResults = 4,
+                context = boosterCtx
             )
 
             val decision = ProactiveWellnessNudgePlanner.evaluate(
@@ -158,7 +172,10 @@ class ProactiveWellnessNudgeWorker @AssistedInject constructor(
     private data class LiveCircadianContext(
         val snapshot: com.neuroflow.app.domain.service.CircadianSnapshot,
         val stimulants: List<com.neuroflow.app.domain.service.StimulantDoseBout>,
-        val naps: List<DaytimeNapBout>
+        val naps: List<DaytimeNapBout>,
+        val wakeTimeMillis: Long,
+        val sleepDurationMinutes: Int,
+        val rollingAverageSleepMinutes: Double?
     )
 
     private suspend fun buildLiveCircadianContext(
@@ -285,7 +302,10 @@ class ProactiveWellnessNudgeWorker @AssistedInject constructor(
         return LiveCircadianContext(
             snapshot = summary.currentSnapshot,
             stimulants = allStimulants,
-            naps = naps
+            naps = naps,
+            wakeTimeMillis = wakeTimeMillis,
+            sleepDurationMinutes = sleepDurationMinutes,
+            rollingAverageSleepMinutes = rollingAverageSleepMinutes
         )
     }
 

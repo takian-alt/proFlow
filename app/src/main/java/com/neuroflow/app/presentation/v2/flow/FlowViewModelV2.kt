@@ -177,6 +177,7 @@ data class FlowUiStateV2(
     val unboostedDayTimeline: List<CircadianSnapshot> = emptyList(),
     val currentEnergyBoostPoints: Int = 0,
     val energyBoosterRecommendations: List<com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation> = emptyList(),
+    val boosterContextSignals: List<String> = emptyList(),
     val graphBoosterMarkers: List<com.neuroflow.app.domain.assistant.EnergyGraphBoosterMarker> = emptyList(),
     val previewedBoosterId: String? = null,
     val previewedBoosterTimeline: List<CircadianSnapshot>? = null,
@@ -522,14 +523,12 @@ class FlowViewModelV2 @Inject constructor(
         val activeTaskIds = activeTasks.map { it.id }.toSet()
 
         fun isContinuationBlocked(task: TaskEntity, activeIds: Set<String>): Boolean {
+            if (!com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.isSplitContinuationTask(task)) {
+                return false
+            }
             val partNumMatch = Regex("""[#_]part(\d+)""").find(task.id)
             val partNum = partNumMatch?.groupValues?.get(1)?.toIntOrNull()
                 ?: Regex("""\(Part (\d+)/""").find(task.title)?.groupValues?.get(1)?.toIntOrNull()
-            val isContinuation = (partNum != null && partNum >= 2) ||
-                task.id.endsWith("_part2") ||
-                task.id.contains("#part2") ||
-                task.parentTaskId != null
-            if (!isContinuation) return false
             val parentSlug = task.parentTaskId ?: task.id.replace(Regex("""[#_]part\d+.*$"""), "")
             val isParentActive = (task.parentTaskId != null && task.parentTaskId in activeIds) ||
                 (parentSlug != task.id && parentSlug in activeIds)
@@ -875,6 +874,97 @@ class FlowViewModelV2 @Inject constructor(
             zoneId = systemZone
         )
 
+        val scheduleBoosterCtx = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.buildScheduleBoosterContext(
+            activeTasks = activeTasks,
+            nowMillis = now,
+            dayStartMillis = dayStart,
+            dayEndMillis = dayEnd
+        )
+        val boosterCurveEvaluator: ((com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation) -> Int?)? =
+            if (dayTimeline.size >= 2) {
+                { candidate ->
+                    val (extraNaps, extraStims, extraBlocks) = com.neuroflow.app.domain.assistant.EnergyBoosterEngine
+                        .toPreviewSimulationInputs(candidate, now, systemZone)
+                    val simulated = runCatching {
+                        circadianEnergyService.projectDayTimeline(
+                            dayStartMillis = dayStart,
+                            wakeTimeMillis = wakeTimeMillis,
+                            lastSleepDurationMinutes = sleepDurationMinutes,
+                            stepMinutes = 30,
+                            zoneId = systemZone,
+                            naps = naps + extraNaps,
+                            chronotype = chronotype,
+                            manualPeakStartHour = manualPeakHour,
+                            cognitiveBlocks = dailyBlocks + extraBlocks,
+                            learnedProfile = learnedProfile,
+                            rollingAverageSleepMinutes = rollingAverageSleepMinutes,
+                            stimulantDoses = allStimulants + extraStims,
+                            socialJetlagLagHours = socialJetlagReport.mondayMorningPhaseLagHours
+                        )
+                    }.getOrNull()
+                    if (simulated != null && simulated.isNotEmpty()) {
+                        val windowStart = now - 15 * 60_000L
+                        val windowEnd = now + 3L * 3_600_000L
+                        simulated
+                            .filter { it.timestampMillis in windowStart..windowEnd }
+                            .maxOfOrNull { simSnap ->
+                                val baseSnap = dayTimeline.minByOrNull { kotlin.math.abs(it.timestampMillis - simSnap.timestampMillis) }
+                                if (baseSnap != null) (simSnap.usableEnergy - baseSnap.usableEnergy) else 0
+                            }
+                            ?.coerceAtLeast(0)
+                    } else {
+                        null
+                    }
+                }
+            } else {
+                null
+            }
+
+        val boosterContext = scheduleBoosterCtx.copy(
+            wakeTimeMillis = wakeTimeMillis,
+            lastSleepDurationMinutes = sleepDurationMinutes,
+            rollingAverageSleepMinutes = rollingAverageSleepMinutes,
+            activePlasmaCaffeineMg = stimEffect.activeEquivalentMg,
+            isCaffeineCrashWindow = isCrashWindow,
+            continuousFocusMinutes = burnoutRiskState.unbrokenLoadMinutes,
+            curveLiftEvaluator = boosterCurveEvaluator
+        )
+
+        val nowZdtForBooster = java.time.Instant.ofEpochMilli(now).atZone(systemZone)
+        val loggedWakeMinToday = if (wakeTimeMillis in dayStart..now) {
+            val wz = java.time.Instant.ofEpochMilli(wakeTimeMillis).atZone(systemZone)
+            wz.hour * 60 + wz.minute
+        } else null
+        val bedtimeTiming = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.computeBedtimeTiming(
+            minuteOfDay = nowZdtForBooster.hour * 60 + nowZdtForBooster.minute,
+            wakeUpHour = prefs.wakeUpHour,
+            sleepHour = prefs.sleepHour,
+            loggedWakeMinuteOfDayToday = loggedWakeMinToday
+        )
+        val boosterContextSignals = buildList {
+            if (bedtimeTiming.isPastBedtime) {
+                add("Past bedtime")
+            } else if (bedtimeTiming.isNearBedtime) {
+                add("Bedtime in ${bedtimeTiming.minutesUntilBedtime}m")
+            }
+            val minsNext = boosterContext.minutesUntilNextTask
+            if (minsNext != null && minsNext <= 60) {
+                val label = if (boosterContext.nextTaskIsHighEnergy) "Deep work" else "Next block"
+                add("$label in ${minsNext}m")
+            }
+            val sleepDeficitMins = (450 - sleepDurationMinutes).coerceAtLeast(0)
+            if (sleepDeficitMins >= 60) {
+                val hrs = String.format(java.util.Locale.US, "%.1f", sleepDeficitMins / 60.0)
+                add("Sleep debt -${hrs}h")
+            }
+            if (isCrashWindow || effectiveSnapshot.phase == com.neuroflow.app.domain.service.EnergyPhase.CRASH) {
+                add("Caffeine crash")
+            }
+            if (burnoutRiskState.unbrokenLoadMinutes >= 60) {
+                add("${burnoutRiskState.unbrokenLoadMinutes}m focus streak")
+            }
+        }.take(3)
+
         val energyBoosterRecommendations = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recommendBoosters(
             prefs = prefs,
             snapshot = effectiveSnapshot,
@@ -882,7 +972,9 @@ class FlowViewModelV2 @Inject constructor(
             stimulants = allStimulants,
             naps = naps,
             nowMillis = now,
-            zoneId = systemZone
+            zoneId = systemZone,
+            maxResults = 4,
+            context = boosterContext
         )
 
         val physEventCooldownMinutes = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.buildActivePhysEventCooldowns(
@@ -986,6 +1078,7 @@ class FlowViewModelV2 @Inject constructor(
             unboostedDayTimeline = unboostedDayTimeline,
             currentEnergyBoostPoints = currentEnergyBoostPoints,
             energyBoosterRecommendations = energyBoosterRecommendations,
+            boosterContextSignals = boosterContextSignals,
             graphBoosterMarkers = graphBoosterMarkers,
             previewedBoosterId = previewedBooster?.id,
             previewedBoosterTimeline = previewedBoosterTimeline,
@@ -1138,6 +1231,7 @@ class FlowViewModelV2 @Inject constructor(
                     )
                 }
             }
+            preferencesDataStore.recordBoosterCompleted(type = rec.type, nowMillis = now)
             _previewedBooster.value = null
             if (rec.type != com.neuroflow.app.domain.assistant.EnergyBoosterType.SLEEP_WIND_DOWN) {
                 val isDirectImpulse = rec.type in setOf(
@@ -1163,6 +1257,17 @@ class FlowViewModelV2 @Inject constructor(
                 }
             }
             _lastActionMessage.value = "${rec.emoji} ${rec.title} logged — live energy curve updated!"
+        }
+    }
+
+    fun skipEnergyBooster(rec: com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation) {
+        viewModelScope.launch {
+            val now = nowProvider()
+            preferencesDataStore.recordBoosterSkipped(type = rec.type, nowMillis = now)
+            if (_previewedBooster.value?.id == rec.id) {
+                _previewedBooster.value = null
+            }
+            _lastActionMessage.value = "Got it — hiding ${rec.title} for a few hours"
         }
     }
 

@@ -1304,7 +1304,9 @@ fun FlowScreenV2(
                         onDismissDeltaBanner = { viewModel.dismissEnergyBoostDeltaBanner() },
                         onOpenEnergyCurve = { activeQuickSheet = FlowQuickSheet.ENERGY },
                         onOpenBioLog = { activeQuickSheet = FlowQuickSheet.BIO_LOG },
-                        onClose = { activeQuickSheet = FlowQuickSheet.NONE }
+                        onClose = { activeQuickSheet = FlowQuickSheet.NONE },
+                        contextSignals = state.boosterContextSignals,
+                        onSkip = { rec -> viewModel.skipEnergyBooster(rec) }
                     )
                 }
 

@@ -1,5 +1,11 @@
 package com.neuroflow.app.presentation.v2.flow
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -42,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.neuroflow.app.domain.assistant.EnergyBoostDeltaBanner
 import com.neuroflow.app.domain.assistant.EnergyBoosterEngine
 import com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation
+import com.neuroflow.app.domain.assistant.EnergyBoosterType
 import com.neuroflow.app.data.local.PhysiologicalEventType
 import com.neuroflow.app.domain.service.CognitiveBlockWindow
 import com.neuroflow.app.domain.service.EnergyPhase
@@ -49,6 +56,7 @@ import com.neuroflow.app.domain.service.StimulantDoseBout
 import com.neuroflow.app.domain.service.StimulantType
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import androidx.compose.ui.graphics.Brush
 import kotlin.math.roundToInt
 
 enum class FlowQuickSheet {
@@ -212,6 +220,7 @@ private fun QuickBioActionPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BoostEnergyPopupContent(
     batteryPercent: Int,
@@ -227,10 +236,13 @@ fun BoostEnergyPopupContent(
     onDismissDeltaBanner: () -> Unit,
     onOpenEnergyCurve: () -> Unit,
     onOpenBioLog: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    contextSignals: List<String> = emptyList(),
+    onSkip: ((EnergyBoosterRecommendation) -> Unit)? = null
 ) {
     val emerald = NeuroFlowPaletteV2.OptimalEmerald
     val cyan = NeuroFlowPaletteV2.ReboundCyan
+    val amber = NeuroFlowPaletteV2.PeakAmber
 
     Column(
         modifier = Modifier
@@ -249,6 +261,49 @@ fun BoostEnergyPopupContent(
             closeContentDescription = "Close Boost Your Energy",
             onClose = onClose
         )
+
+        if (contextSignals.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("booster_context_signals_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                contextSignals.forEach { signal ->
+                    val dotColor = when {
+                        signal.contains("bedtime", ignoreCase = true) -> Color(0xFFA78BFA)
+                        signal.contains("crash", ignoreCase = true) || signal.contains("debt", ignoreCase = true) -> amber
+                        signal.contains("deep work", ignoreCase = true) -> cyan
+                        else -> emerald
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = NeuroFlowPaletteV2.SurfaceCard,
+                        border = BorderStroke(0.75.dp, dotColor.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = signal,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = NeuroFlowPaletteV2.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         if (energyBoostDeltaBanner != null) {
             Surface(
@@ -406,23 +461,43 @@ fun BoostEnergyPopupContent(
                 }
             }
         } else {
-            recommendations.forEach { rec ->
-                val isPreviewing = previewedBoosterId == rec.id
+            val hero = recommendations.first()
+            val alternatives = recommendations.drop(1)
+
+            // Best-Now Hero Pick
+            AnimatedContent(
+                targetState = hero,
+                transitionSpec = {
+                    (fadeIn() + slideInVertically { it / 6 }) togetherWith
+                        (fadeOut() + slideOutVertically { -it / 6 })
+                },
+                label = "booster_hero_transition"
+            ) { currentHero ->
+                val isPreviewing = previewedBoosterId == currentHero.id
+                val isWindDown = currentHero.type == EnergyBoosterType.SLEEP_WIND_DOWN
+                val heroAccent = if (isWindDown) Color(0xFFA78BFA) else emerald
+
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("energy_booster_card_${rec.type.name.lowercase()}"),
-                    shape = RoundedCornerShape(16.dp),
+                        .testTag("booster_hero_card"),
+                    shape = RoundedCornerShape(18.dp),
                     color = NeuroFlowPaletteV2.SurfaceCard,
                     border = BorderStroke(
-                        width = if (isPreviewing) 1.25.dp else 0.75.dp,
-                        color = if (isPreviewing) cyan else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.7f)
+                        width = if (isPreviewing) 1.5.dp else 1.25.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                (if (isPreviewing) cyan else heroAccent).copy(alpha = 0.7f),
+                                NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.5f)
+                            )
+                        )
                     )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .testTag("energy_booster_card_${currentHero.type.name.lowercase()}")
+                            .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
@@ -432,35 +507,94 @@ fun BoostEnergyPopupContent(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(text = rec.emoji, fontSize = 18.sp)
-                                Text(
-                                    text = rec.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = NeuroFlowThemeV2Colors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = heroAccent.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "BEST NOW",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.8.sp,
+                                        color = heroAccent,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.35f)
+                                ) {
+                                    Text(
+                                        text = "${currentHero.durationMinutes}m",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = NeuroFlowPaletteV2.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
+
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = emerald.copy(alpha = 0.16f)
+                                color = heroAccent.copy(alpha = 0.16f)
                             ) {
                                 Text(
-                                    text = rec.boostBadgeLabel,
+                                    text = currentHero.boostBadgeLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
-                                    color = emerald,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = heroAccent,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = currentHero.emoji, fontSize = 24.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = currentHero.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (currentHero.whyNowTag.isNotBlank()) {
+                                    Text(
+                                        text = currentHero.whyNowTag,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isWindDown) Color(0xFFC4B5FD) else cyan,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (onSkip != null && !isWindDown) {
+                                TextButton(
+                                    onClick = { onSkip(currentHero) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("booster_skip_${currentHero.type.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = "Not now",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeuroFlowPaletteV2.TextTertiary
+                                    )
+                                }
+                            }
+                        }
+
                         Text(
-                            text = rec.reason,
+                            text = currentHero.reason,
                             style = MaterialTheme.typography.bodySmall,
                             color = NeuroFlowPaletteV2.TextSecondary,
                             lineHeight = 18.sp
@@ -472,7 +606,7 @@ fun BoostEnergyPopupContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedButton(
-                                onClick = { onTogglePreview(rec) },
+                                onClick = { onTogglePreview(currentHero) },
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(
                                     1.dp,
@@ -482,10 +616,10 @@ fun BoostEnergyPopupContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("booster_preview_${rec.type.name.lowercase()}")
+                                    .testTag("booster_preview_${currentHero.type.name.lowercase()}")
                             ) {
                                 Text(
-                                    text = if (isPreviewing) "Hide Preview" else "Preview",
+                                    text = if (isPreviewing) "Hide Curve" else "Preview",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isPreviewing) cyan else NeuroFlowPaletteV2.TextSecondary,
@@ -493,40 +627,40 @@ fun BoostEnergyPopupContent(
                                 )
                             }
 
-                            if (rec.supportsTimer && onStartTimer != null) {
+                            if (currentHero.supportsTimer && onStartTimer != null) {
                                 FilledTonalIconButton(
                                     onClick = {
-                                        onStartTimer(rec.durationMinutes)
+                                        onStartTimer(currentHero.durationMinutes)
                                         onClose()
                                     },
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = emerald.copy(alpha = 0.14f),
-                                        contentColor = emerald
+                                        containerColor = heroAccent.copy(alpha = 0.16f),
+                                        contentColor = heroAccent
                                     ),
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .testTag("booster_timer_${rec.type.name.lowercase()}")
+                                        .testTag("booster_timer_${currentHero.type.name.lowercase()}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Schedule,
-                                        contentDescription = "Start ${rec.durationMinutes} minute timer",
+                                        contentDescription = "Start ${currentHero.durationMinutes} minute timer",
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
 
                             Button(
-                                onClick = { onComplete(rec) },
+                                onClick = { onComplete(currentHero) },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = emerald,
-                                    contentColor = Color(0xFF042F2E)
+                                    containerColor = heroAccent,
+                                    contentColor = if (isWindDown) Color(0xFF1E1B4B) else Color(0xFF042F2E)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.15f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("booster_done_${rec.type.name.lowercase()}")
+                                    .testTag("booster_done_${currentHero.type.name.lowercase()}")
                             ) {
                                 Text(
                                     text = "Done ✓",
@@ -534,6 +668,180 @@ fun BoostEnergyPopupContent(
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Alternatives Section
+            if (alternatives.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("booster_alternatives_section"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "QUICK ALTERNATIVES",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                        color = NeuroFlowPaletteV2.TextTertiary,
+                        modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+                    )
+
+                    alternatives.forEach { rec ->
+                        val isPreviewing = previewedBoosterId == rec.id
+                        val isWindDown = rec.type == EnergyBoosterType.SLEEP_WIND_DOWN
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("energy_booster_card_${rec.type.name.lowercase()}"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = NeuroFlowPaletteV2.SurfaceCard,
+                            border = BorderStroke(
+                                width = if (isPreviewing) 1.25.dp else 0.75.dp,
+                                color = if (isPreviewing) cyan else NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.65f)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(text = rec.emoji, fontSize = 18.sp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${rec.title} · ${rec.durationMinutes}m",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = NeuroFlowThemeV2Colors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val subtitle = rec.whyNowTag.ifBlank { rec.reason }
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NeuroFlowPaletteV2.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = emerald.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = rec.boostBadgeLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = emerald,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onTogglePreview(rec) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isPreviewing) cyan else NeuroFlowPaletteV2.BorderSubtle
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("booster_preview_${rec.type.name.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = if (isPreviewing) "Hide" else "Preview",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isPreviewing) cyan else NeuroFlowPaletteV2.TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    if (rec.supportsTimer && onStartTimer != null) {
+                                        FilledTonalIconButton(
+                                            onClick = {
+                                                onStartTimer(rec.durationMinutes)
+                                                onClose()
+                                            },
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = emerald.copy(alpha = 0.14f),
+                                                contentColor = emerald
+                                            ),
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("booster_timer_${rec.type.name.lowercase()}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Schedule,
+                                                contentDescription = "Start ${rec.durationMinutes} minute timer",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (onSkip != null && !isWindDown) {
+                                        IconButton(
+                                            onClick = { onSkip(rec) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("booster_skip_${rec.type.name.lowercase()}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Not now for ${rec.title}",
+                                                tint = NeuroFlowPaletteV2.TextTertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = { onComplete(rec) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = emerald.copy(alpha = 0.2f),
+                                            contentColor = emerald
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("booster_done_${rec.type.name.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = "Done ✓",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
