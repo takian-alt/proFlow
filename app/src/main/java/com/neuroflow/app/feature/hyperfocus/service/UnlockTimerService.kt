@@ -50,20 +50,30 @@ class UnlockTimerService : Service() {
         pollingJob = serviceScope.launch {
             while (true) {
                 delay(1_000L) // Check every second for accurate expiry
+                val now = System.currentTimeMillis()
                 val prefs = hyperFocusDataStore.current()
-                val expiresAt = prefs.activePassExpiresAt
-                if (expiresAt == null || expiresAt <= System.currentTimeMillis()) {
-                    // Clear the pass and broadcast expiry so AppBlockingService re-blocks immediately
-                    hyperFocusDataStore.update { it.copy(activePassPackage = null, activePassExpiresAt = null) }
+                val breakExpiresAt = prefs.activeBreakPassExpiresAtMillis
+                val singlePassExpiresAt = prefs.activePassExpiresAt
+                val isBreakPass = breakExpiresAt != null && breakExpiresAt > now
+                val isSinglePass = singlePassExpiresAt != null && singlePassExpiresAt > now
+
+                if (!isBreakPass && !isSinglePass) {
+                    // Finalize break accumulation / clear spent pass and re-block immediately
+                    runCatching { hyperFocusManager.get().expirePassIfDue(now) }
                     runCatching { hyperFocusManager.get().resyncSuspension(true) }
                     sendBroadcast(Intent(ACTION_UNLOCK_EXPIRED).setPackage(packageName))
                     stopSelf()
                     break
                 } else {
-                    val remainingMillis = expiresAt - System.currentTimeMillis()
+                    val activeDeadline = if (isBreakPass) breakExpiresAt!! else singlePassExpiresAt!!
+                    val remainingMillis = (activeDeadline - now).coerceAtLeast(0L)
                     val minutes = (remainingMillis / 60_000).toInt()
                     val seconds = ((remainingMillis % 60_000) / 1_000).toInt()
-                    val text = "One app open — ${minutes}m ${seconds}s remaining"
+                    val text = if (isBreakPass) {
+                        "Recharge break — ${minutes}m ${seconds}s remaining"
+                    } else {
+                        "One app open — ${minutes}m ${seconds}s remaining"
+                    }
                     notificationManager.notify(NOTIFICATION_ID, buildNotification(text))
                 }
             }

@@ -311,56 +311,99 @@ fun AllowlistSettingsScreen(
                 }
             }
 
-            // 1-Tap Smart Presets Strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HyperFocusAppPreset.entries.forEach { preset ->
-                    val presetTag = when (preset) {
-                        HyperFocusAppPreset.BLOCK_DISTRACTIONS -> "hyperfocus_preset_distractions"
-                        HyperFocusAppPreset.STRICT_UTILITIES -> "hyperfocus_preset_strict"
-                        HyperFocusAppPreset.ALLOW_ALL -> "hyperfocus_preset_allow_all"
-                    }
-                    val accent = when (preset) {
-                        HyperFocusAppPreset.BLOCK_DISTRACTIONS -> NeuroFlowThemeV2Colors.RoseCoral
-                        HyperFocusAppPreset.STRICT_UTILITIES -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                        HyperFocusAppPreset.ALLOW_ALL -> NeuroFlowPaletteV2.OptimalEmerald
-                    }
-                    Surface(
-                        onClick = {
-                            val pairs = apps.map { it.packageName to it.label }
-                            val computed = HyperFocusBlockPolicy.applyPreset(preset, pairs)
-                            val newBlocked = (editablePackageSet - computed).size
-                            updateAllowedAndSave(
-                                nextAllowed = computed,
-                                feedback = "${preset.title}: $newBlocked apps blocked"
-                            )
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = accent.copy(alpha = 0.12f),
-                        border = BorderStroke(0.85.dp, accent.copy(alpha = 0.4f)),
+            val isStrictLocked = prefs.isActive && prefs.strictLockEnabled
+
+            if (isStrictLocked) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hyperfocus_strict_lock_banner")
+                ) {
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag(presetTag)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.RoseCoral,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = preset.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = accent
+                                text = "Strict Lock Active · Allowlist Frozen",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = NeuroFlowThemeV2Colors.RoseCoral
                             )
                             Text(
-                                text = preset.subtitle,
+                                text = "Blocked apps and shield controls cannot be changed until your session finishes.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = NeuroFlowThemeV2Colors.TextSecondary
                             )
+                        }
+                    }
+                }
+            }
+
+            // 1-Tap Smart Presets Strip (hidden/frozen under Strict Lock)
+            if (!isStrictLocked) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HyperFocusAppPreset.entries.forEach { preset ->
+                        val presetTag = when (preset) {
+                            HyperFocusAppPreset.BLOCK_DISTRACTIONS -> "hyperfocus_preset_distractions"
+                            HyperFocusAppPreset.STRICT_UTILITIES -> "hyperfocus_preset_strict"
+                            HyperFocusAppPreset.ALLOW_ALL -> "hyperfocus_preset_allow_all"
+                        }
+                        val accent = when (preset) {
+                            HyperFocusAppPreset.BLOCK_DISTRACTIONS -> NeuroFlowThemeV2Colors.RoseCoral
+                            HyperFocusAppPreset.STRICT_UTILITIES -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                            HyperFocusAppPreset.ALLOW_ALL -> NeuroFlowPaletteV2.OptimalEmerald
+                        }
+                        Surface(
+                            onClick = {
+                                val pairs = apps.map { it.packageName to it.label }
+                                val computed = HyperFocusBlockPolicy.applyPreset(preset, pairs)
+                                val newBlocked = (editablePackageSet - computed).size
+                                updateAllowedAndSave(
+                                    nextAllowed = computed,
+                                    feedback = "${preset.title}: $newBlocked apps blocked"
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = accent.copy(alpha = 0.12f),
+                            border = BorderStroke(0.85.dp, accent.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(presetTag)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = preset.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent
+                                )
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -485,13 +528,16 @@ fun AllowlistSettingsScreen(
                             packageName = app.packageName,
                             isAllowed = isAllowed,
                             isLikelyDistraction = isLikelyDistraction,
+                            isEditable = !isStrictLocked,
                             onToggle = {
-                                val nextAllowed = HyperFocusBlockPolicy.toggleBlocked(
-                                    currentAllowed = effectiveAllowedEditable,
-                                    packageName = app.packageName,
-                                    blocked = isAllowed // if currently allowed -> block it; else allow it
-                                )
-                                updateAllowedAndSave(nextAllowed)
+                                if (!isStrictLocked) {
+                                    val nextAllowed = HyperFocusBlockPolicy.toggleBlocked(
+                                        currentAllowed = effectiveAllowedEditable,
+                                        packageName = app.packageName,
+                                        blocked = isAllowed // if currently allowed -> block it; else allow it
+                                    )
+                                    updateAllowedAndSave(nextAllowed)
+                                }
                             }
                         )
                     }
@@ -515,7 +561,40 @@ fun AllowlistSettingsScreen(
             }
 
             // Bottom Primary Session Action (Changes already auto-save!)
-            if (prefs.isActive) {
+            if (prefs.isActive && isStrictLocked) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .heightIn(min = 52.dp)
+                        .testTag("hyperfocus_strict_locked_footer")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = NeuroFlowThemeV2Colors.RoseCoral,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Strict Lock Active · Unlocks Automatically",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                    }
+                }
+            } else if (prefs.isActive) {
                 Button(
                     onClick = { viewModel.deactivateSession() },
                     shape = RoundedCornerShape(14.dp),
@@ -571,6 +650,7 @@ private fun AppAllowBlockRow(
     packageName: String,
     isAllowed: Boolean,
     isLikelyDistraction: Boolean,
+    isEditable: Boolean = true,
     onToggle: () -> Unit
 ) {
     val context = LocalContext.current
@@ -596,7 +676,8 @@ private fun AppAllowBlockRow(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
+            .then(if (isEditable) Modifier.clickable(onClick = onToggle) else Modifier)
+            .alpha(if (isEditable) 1f else 0.78f)
             .testTag("hyperfocus_app_row_$packageName")
     ) {
         Row(
@@ -671,9 +752,10 @@ private fun AppAllowBlockRow(
                 }
             }
 
-            // Explicit Unambiguous Binary Pill Toggle (48dp touch height)
+            // Explicit Unambiguous Binary Pill Toggle (48dp touch height, locked when frozen)
             Surface(
                 onClick = onToggle,
+                enabled = isEditable,
                 shape = RoundedCornerShape(10.dp),
                 color = statusColor.copy(alpha = if (isAllowed) 0.12f else 0.2f),
                 border = BorderStroke(0.85.dp, statusColor.copy(alpha = 0.5f)),

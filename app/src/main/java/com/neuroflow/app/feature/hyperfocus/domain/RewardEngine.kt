@@ -102,11 +102,13 @@ object RewardEngine {
     }
 
     fun isPassActive(prefs: HyperFocusPreferences, nowMillis: Long): Boolean =
-        prefs.activePassPackage != null && (prefs.activePassExpiresAt ?: 0L) > nowMillis
+        (prefs.activePassPackage != null && (prefs.activePassExpiresAt ?: 0L) > nowMillis) ||
+            UltradianTimeRewardEngine.isBreakPassActive(prefs, nowMillis)
 
     /**
      * E1: Leaving the granted app ends the pass for that app, but the budget deadline
      * in DataStore keeps ticking until it runs out.
+     * Note: Global ultradian break passes allow freely switching apps for the break window.
      */
     fun endsPassOnForeground(
         packageName: String,
@@ -114,6 +116,7 @@ object RewardEngine {
         systemExempt: Set<String>,
         nowMillis: Long
     ): Boolean {
+        if (UltradianTimeRewardEngine.isBreakPassActive(prefs, nowMillis)) return false
         val granted = prefs.activePassPackage ?: return false
         val deadline = prefs.activePassExpiresAt ?: return false
         if (deadline <= nowMillis) return false
@@ -124,8 +127,11 @@ object RewardEngine {
     }
 
     fun passSecondsRemaining(prefs: HyperFocusPreferences, nowMillis: Long): Long? {
-        if (!isPassActive(prefs, nowMillis)) return null
-        return ((prefs.activePassExpiresAt ?: return null) - nowMillis) / 1000
+        UltradianTimeRewardEngine.breakPassSecondsRemaining(prefs, nowMillis)?.let { return it }
+        if (prefs.activePassPackage == null) return null
+        val expiresAt = prefs.activePassExpiresAt ?: return null
+        if (expiresAt <= nowMillis) return null
+        return (expiresAt - nowMillis) / 1000
     }
 
     /** E1: a live budget is inherited, not extended; only a spent or absent budget restarts the clock. */

@@ -37,11 +37,12 @@ sealed class UnlockResult {
 }
 
 interface HyperFocusManager {
-    suspend fun activate(dailyTaskTarget: Int, lockedTaskIds: Set<String>)
-    suspend fun activateTimed(durationMinutes: Int)
+    suspend fun activate(dailyTaskTarget: Int, lockedTaskIds: Set<String>, strictLock: Boolean = true)
+    suspend fun activateTimed(durationMinutes: Int, strictLock: Boolean = true)
     suspend fun addTasksToSession(taskIds: Set<String>)
     suspend fun isTaskDeletionBlocked(taskId: String): Boolean
     suspend fun deactivate()
+    suspend fun requestManualDeactivate(): Boolean
     suspend fun resyncSuspension(active: Boolean)
     suspend fun onTaskCompleted()
     suspend fun submitCode(enteredCode: String): UnlockResult
@@ -52,6 +53,8 @@ interface HyperFocusManager {
     suspend fun clearActivePass()
     suspend fun expirePassIfDue(nowMillis: Long)
     suspend fun triggerEmergencyBypass(packageName: String)
+    suspend fun claimTimeBasedBreakPass(tier: RewardTier): Boolean
+    suspend fun resumeFromBreakPassEarly()
 }
 
 @Singleton
@@ -67,6 +70,19 @@ class HyperFocusManagerImpl @Inject constructor(
     companion object {
         private const val TAG = "HyperFocusManager"
         private const val EMERGENCY_MINUTES = 10
+    }
+
+    private fun currentElapsedRealtimeOrNull(): Long? =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
+
+    override suspend fun requestManualDeactivate(): Boolean {
+        val currentPrefs = hyperFocusDataStore.current()
+        if (!HyperFocusStrictLockPolicy.canManuallyDeactivate(currentPrefs)) {
+            Log.w(TAG, "Blocked manual deactivation attempt while Strict Lock is active")
+            return false
+        }
+        deactivate()
+        return true
     }
 
     override suspend fun deactivate() {
@@ -104,38 +120,43 @@ class HyperFocusManagerImpl @Inject constructor(
             // Without device owner the DevicePolicyManager call below no-ops, so the catalog query
             // and the set arithmetic would be work done for nothing.
             if (!DeviceOwnerKioskManager.isDeviceOwner(context)) return@withContext
+            val now = System.currentTimeMillis()
+            val prefs = hyperFocusDataStore.current()
+            val breakPassActive = UltradianTimeRewardEngine.isBreakPassActive(prefs, now)
             val keepSet = FocusSurfaceModel.resolvedAllowlist(
-                hyperFocusDataStore.current(),
+                prefs,
                 systemExempt.packages(),
                 BuildConfig.APPLICATION_ID,
-                System.currentTimeMillis()
+                now
             )
             val launchable = appCatalogRepository.launchableApps().map { it.packageName }.toSet()
             DeviceOwnerKioskManager.syncAllowlistSuspension(
                 context,
                 keepSet,
                 launchable,
-                active && DeviceOwnerKioskManager.isStrictKioskEnforcementEnabled(context)
+                active && !breakPassActive && DeviceOwnerKioskManager.isStrictKioskEnforcementEnabled(context)
             )
         }
     }
 
-    override suspend fun activate(dailyTaskTarget: Int, lockedTaskIds: Set<String>) {
+    override suspend fun activate(dailyTaskTarget: Int, lockedTaskIds: Set<String>, strictLock: Boolean) {
         activateInternal(
             dailyTaskTarget = dailyTaskTarget,
             lockedTaskIds = lockedTaskIds,
             sessionMode = HyperFocusSessionMode.TASK_BASED,
-            sessionDurationMinutes = null
+            sessionDurationMinutes = null,
+            strictLock = strictLock
         )
     }
 
-    override suspend fun activateTimed(durationMinutes: Int) {
+    override suspend fun activateTimed(durationMinutes: Int, strictLock: Boolean) {
         val safeDuration = durationMinutes.coerceAtLeast(1)
         activateInternal(
             dailyTaskTarget = 0,
             lockedTaskIds = emptySet(),
             sessionMode = HyperFocusSessionMode.TIME_BASED,
-            sessionDurationMinutes = safeDuration
+            sessionDurationMinutes = safeDuration,
+            strictLock = strictLock
         )
     }
 
@@ -184,17 +205,19 @@ class HyperFocusManagerImpl @Inject constructor(
         dailyTaskTarget: Int,
         lockedTaskIds: Set<String>,
         sessionMode: HyperFocusSessionMode,
-        sessionDurationMinutes: Int?
+        sessionDurationMinutes: Int?,
+        strictLock: Boolean
     ) {
         val sessionId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        val elapsedRealtime = currentElapsedRealtimeOrNull()
         val sessionEndsAtMillis = if (sessionMode == HyperFocusSessionMode.TIME_BASED) {
             now + (sessionDurationMinutes ?: 1) * 60_000L
         } else {
             null
         }
 
-        Log.d(TAG, "Activating Hyper Focus - Session: $sessionId")
+        Log.d(TAG, "Activating Hyper Focus - Session: $sessionId (strictLock=$strictLock)")
         val keep = FocusSurfaceModel.resolvedAllowlist(
             hyperFocusDataStore.current(),
             systemExempt.packages(),
@@ -228,6 +251,10 @@ class HyperFocusManagerImpl @Inject constructor(
                 sessionMode = sessionMode,
                 sessionDurationMinutes = sessionDurationMinutes,
                 sessionEndsAtMillis = sessionEndsAtMillis,
+                strictLockEnabled = strictLock,
+                preferredStrictLock = strictLock,
+                sessionStartedAtMillis = now,
+                sessionStartedElapsedRealtimeMillis = elapsedRealtime,
                 lastServiceHeartbeat = now
             )
         }
@@ -250,16 +277,7 @@ class HyperFocusManagerImpl @Inject constructor(
 
         // Schedule reliable background expiry for time-based HyperFocus sessions
         if (sessionMode == HyperFocusSessionMode.TIME_BASED && sessionDurationMinutes != null) {
-            runCatching {
-                val expiryRequest = OneTimeWorkRequestBuilder<TimeBasedHyperFocusExpiryWorker>()
-                    .setInitialDelay(sessionDurationMinutes.toLong(), TimeUnit.MINUTES)
-                    .build()
-                WorkManager.getInstance(context).enqueueUniqueWork(
-                    TimeBasedHyperFocusExpiryWorker.WORK_NAME,
-                    ExistingWorkPolicy.REPLACE,
-                    expiryRequest
-                )
-            }
+            scheduleTimedExpiryWork(sessionDurationMinutes.toLong() * 60_000L)
         }
 
         // Ensure strict kiosk protections are applied however activation was reached, including from
@@ -273,6 +291,20 @@ class HyperFocusManagerImpl @Inject constructor(
         // Reads hyperFocusDataStore.current(), so it must stay below the update {} above: run it
         // first and the keep-set is the previous session's, suspending the wrong apps.
         runCatching { resyncSuspension(true) }
+    }
+
+    private fun scheduleTimedExpiryWork(delayMillis: Long) {
+        runCatching {
+            val safeDelay = delayMillis.coerceAtLeast(1_000L)
+            val expiryRequest = OneTimeWorkRequestBuilder<TimeBasedHyperFocusExpiryWorker>()
+                .setInitialDelay(safeDelay, TimeUnit.MILLISECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                TimeBasedHyperFocusExpiryWorker.WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                expiryRequest
+            )
+        }
     }
 
     override suspend fun onTaskCompleted() {
@@ -417,16 +449,117 @@ class HyperFocusManagerImpl @Inject constructor(
     override suspend fun expirePassIfDue(nowMillis: Long) {
         var didExpire = false
         hyperFocusDataStore.update { prefs ->
+            var updated = prefs
             val deadline = prefs.activePassExpiresAt
-            if (deadline == null || deadline > nowMillis) {
-                prefs
-            } else {
+            if (deadline != null && deadline <= nowMillis) {
                 didExpire = true
-                prefs.copy(activePassPackage = null, activePassExpiresAt = null)
+                updated = updated.copy(activePassPackage = null, activePassExpiresAt = null)
             }
+            val breakEnd = prefs.activeBreakPassExpiresAtMillis
+            if (breakEnd != null && breakEnd <= nowMillis) {
+                didExpire = true
+                val breakStart = prefs.activeBreakPassStartedAtMillis ?: breakEnd
+                val spentBreakMillis = (breakEnd - breakStart).coerceAtLeast(0L)
+                updated = updated.copy(
+                    activeBreakPassTier = null,
+                    activeBreakPassStartedAtMillis = null,
+                    activeBreakPassExpiresAtMillis = null,
+                    accumulatedBreakMillis = updated.accumulatedBreakMillis + spentBreakMillis
+                )
+            }
+            updated
         }
         if (didExpire) {
             runCatching { resyncSuspension(true) }
+        }
+    }
+
+    override suspend fun claimTimeBasedBreakPass(tier: RewardTier): Boolean {
+        val milestone = UltradianTimeRewardEngine.milestoneForTier(tier) ?: return false
+        val now = System.currentTimeMillis()
+        val elapsedRealtime = currentElapsedRealtimeOrNull()
+        var granted = false
+        var newSessionEndsAt: Long? = null
+
+        hyperFocusDataStore.update { prefs ->
+            if (!prefs.isActive || prefs.sessionMode != HyperFocusSessionMode.TIME_BASED) {
+                return@update prefs
+            }
+            val snapshot = UltradianTimeRewardEngine.evaluateSnapshot(prefs, now, elapsedRealtime)
+            val status = snapshot.milestones.firstOrNull { it.milestone.tier == tier }
+            if (status == null || !status.canClaimNow) {
+                return@update prefs
+            }
+            granted = true
+            val breakDurationMillis = milestone.breakMinutes.toLong() * 60_000L
+            val breakExpiresAt = now + breakDurationMillis
+            val currentEndsAt = prefs.sessionEndsAtMillis ?: now
+            val shiftedEndsAt = maxOf(currentEndsAt, now) + breakDurationMillis
+            newSessionEndsAt = shiftedEndsAt
+            prefs.copy(
+                claimedTimeRewardTiers = prefs.claimedTimeRewardTiers + tier,
+                activeBreakPassTier = tier,
+                activeBreakPassStartedAtMillis = now,
+                activeBreakPassExpiresAtMillis = breakExpiresAt,
+                sessionEndsAtMillis = shiftedEndsAt,
+                currentTier = if (tier.ordinal > prefs.currentTier.ordinal) tier else prefs.currentTier
+            )
+        }
+
+        if (!granted) return false
+
+        newSessionEndsAt?.let { endsAt ->
+            scheduleTimedExpiryWork((endsAt - now).coerceAtLeast(1_000L))
+        }
+        runCatching { context.startForegroundService(Intent(context, UnlockTimerService::class.java)) }
+        runCatching { resyncSuspension(true) }
+        return true
+    }
+
+    override suspend fun resumeFromBreakPassEarly() {
+        val now = System.currentTimeMillis()
+        val elapsedRealtime = currentElapsedRealtimeOrNull()
+        var didResume = false
+        var remainingSessionMillis: Long? = null
+
+        hyperFocusDataStore.update { prefs ->
+            val breakStart = prefs.activeBreakPassStartedAtMillis
+            val breakEnd = prefs.activeBreakPassExpiresAtMillis
+            if (!prefs.isActive || breakEnd == null || breakEnd <= now) {
+                return@update prefs
+            }
+            didResume = true
+            val actualBreakSpent = if (breakStart != null) {
+                (now - breakStart).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val updatedAccumulated = prefs.accumulatedBreakMillis + actualBreakSpent
+            val tempPrefs = prefs.copy(
+                activeBreakPassTier = null,
+                activeBreakPassStartedAtMillis = null,
+                activeBreakPassExpiresAtMillis = null,
+                accumulatedBreakMillis = updatedAccumulated
+            )
+            val remainingSec = UltradianTimeRewardEngine.computeRemainingSessionSeconds(
+                prefs = tempPrefs,
+                nowWallMillis = now,
+                nowElapsedRealtimeMillis = elapsedRealtime
+            )
+            val adjustedEndsAt = remainingSec?.let { now + it * 1_000L } ?: prefs.sessionEndsAtMillis
+            remainingSessionMillis = remainingSec?.let { it * 1_000L }
+            tempPrefs.copy(sessionEndsAtMillis = adjustedEndsAt)
+        }
+
+        if (!didResume) return
+
+        remainingSessionMillis?.let { scheduleTimedExpiryWork(it.coerceAtLeast(1_000L)) }
+        runCatching { context.stopService(Intent(context, UnlockTimerService::class.java)) }
+        runCatching { resyncSuspension(true) }
+        runCatching {
+            context.sendBroadcast(
+                Intent(UnlockTimerService.ACTION_UNLOCK_EXPIRED).setPackage(context.packageName)
+            )
         }
     }
 

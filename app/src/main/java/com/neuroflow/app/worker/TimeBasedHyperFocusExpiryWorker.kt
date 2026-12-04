@@ -20,9 +20,15 @@ class TimeBasedHyperFocusExpiryWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val prefs = hyperFocusDataStore.current()
+        val now = System.currentTimeMillis()
+        val elapsedRealtime = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
         if (prefs.isActive &&
             prefs.sessionMode == HyperFocusSessionMode.TIME_BASED &&
-            (prefs.sessionEndsAtMillis ?: Long.MAX_VALUE) <= System.currentTimeMillis()
+            com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isSessionExpired(
+                prefs = prefs,
+                nowWallMillis = now,
+                nowElapsedRealtimeMillis = elapsedRealtime
+            )
         ) {
             hyperFocusManager.deactivate()
         }

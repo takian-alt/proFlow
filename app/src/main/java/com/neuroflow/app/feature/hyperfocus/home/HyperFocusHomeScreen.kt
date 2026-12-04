@@ -1,5 +1,8 @@
 package com.neuroflow.app.feature.hyperfocus.home
 
+import android.content.Context
+import android.util.LruCache
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,29 +12,49 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +64,36 @@ import androidx.core.graphics.drawable.toBitmap
 import com.neuroflow.app.data.badge.toBadgeString
 import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
 import com.neuroflow.app.feature.hyperfocus.screens.EmergencyControl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * In-memory LRU bitmap cache for launcher tiles so icons are rasterized off the UI thread once
+ * and never jank scrolling or recompositions on return to Home.
+ */
+internal object HomeIconCache {
+    private val cache = LruCache<String, ImageBitmap>(128)
+
+    fun get(packageName: String): ImageBitmap? = cache.get(packageName)
+
+    suspend fun loadOrGet(
+        context: Context,
+        packageName: String,
+        sizePx: Int
+    ): ImageBitmap? {
+        cache.get(packageName)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val bitmap = context.packageManager
+                    .getApplicationIcon(packageName)
+                    .toBitmap(sizePx, sizePx)
+                    .asImageBitmap()
+                cache.put(packageName, bitmap)
+                bitmap
+            }.getOrNull()
+        }
+    }
+}
 
 @Composable
 fun HyperFocusHomeScreen(
@@ -56,28 +109,37 @@ fun HyperFocusHomeScreen(
     onOpenAllowlistEditor: () -> Unit,
     onOpenHomeAppSettings: () -> Unit,
     badgeCounts: Map<String, Int> = emptyMap(),
+    isStrictLockActive: Boolean = false,
+    onOpenNeuroFlow: () -> Unit = {},
+    homePressSignal: Int = 0,
     modifier: Modifier = Modifier
 ) {
     when (state) {
+        HomeSurfaceState.Loading ->
+            Box(modifier = modifier.fillMaxSize().background(Color(0xFF050505)))
+
         HomeSurfaceState.HandOff ->
             if (showsOffPlaceholder(handoffResolved, canHandOff)) OffPlaceholder(
                 onOpenAllowlistEditor = onOpenAllowlistEditor,
-                onOpenHomeAppSettings = onOpenHomeAppSettings
+                onOpenHomeAppSettings = onOpenHomeAppSettings,
+                onOpenNeuroFlow = onOpenNeuroFlow,
+                modifier = modifier
             )
-            // When a hand-off target exists the activity is already finishing; painting a
-            // black frame here only makes the swap visible. While the resolution is still in
-            // flight there is nothing true to say, so the frame stays plain.
-            else Box(modifier = modifier.fillMaxSize().background(Color.Black))
+            // When a hand-off target exists the activity is already finishing without animation.
+            else Box(modifier = modifier.fillMaxSize().background(Color(0xFF050505)))
 
         is HomeSurfaceState.Active -> ActiveSurface(
             state = state,
             hiddenApps = hiddenApps,
             emergencyAvailable = emergencyAvailable,
             onOpenEssential = onOpenEssential,
+            onOpenNeuroFlow = onOpenNeuroFlow,
             onOpenGate = onOpenGate,
             onEmergencyOpen = onEmergencyOpen,
             onDeactivate = onDeactivate,
             badgeCounts = badgeCounts,
+            isStrictLockActive = isStrictLockActive,
+            homePressSignal = homePressSignal,
             modifier = modifier
         )
     }
@@ -89,22 +151,45 @@ private fun ActiveSurface(
     hiddenApps: List<AppCatalogRepository.AppEntry>,
     emergencyAvailable: Boolean,
     onOpenEssential: (String) -> Unit,
+    onOpenNeuroFlow: () -> Unit,
     onOpenGate: () -> Unit,
     onEmergencyOpen: (String) -> Unit,
     onDeactivate: () -> Unit,
     badgeCounts: Map<String, Int> = emptyMap(),
+    isStrictLockActive: Boolean = false,
+    homePressSignal: Int = 0,
     modifier: Modifier = Modifier
 ) {
+    val gridState = rememberLazyGridState()
+    val layoutDirection = LocalLayoutDirection.current
+    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+
+    LaunchedEffect(homePressSignal) {
+        if (homePressSignal > 0 && gridState.firstVisibleItemIndex > 0) {
+            gridState.animateScrollToItem(0)
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize().background(Color(0xFF050505))) {
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = 84.dp),
-            contentPadding = PaddingValues(24.dp),
+            contentPadding = PaddingValues(
+                start = safePadding.calculateStartPadding(layoutDirection) + 20.dp,
+                end = safePadding.calculateEndPadding(layoutDirection) + 20.dp,
+                top = safePadding.calculateTopPadding() + 16.dp,
+                bottom = safePadding.calculateBottomPadding() + 24.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "home_header", span = { GridItemSpan(maxLineSpan) }) {
                 Header(
                     state = state,
                     hiddenCount = hiddenApps.size,
+                    isStrictLockActive = isStrictLockActive,
+                    onOpenNeuroFlow = onOpenNeuroFlow,
                     onDeactivate = onDeactivate
                 )
             }
@@ -115,21 +200,25 @@ private fun ActiveSurface(
                     onClick = { onOpenEssential(tile.packageName) }
                 )
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(modifier = Modifier.padding(top = 24.dp)) {
+            item(key = "home_footer", span = { GridItemSpan(maxLineSpan) }) {
+                Column(modifier = Modifier.padding(top = 20.dp)) {
                     Button(
                         onClick = onOpenGate,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF2E2E2E),
+                            containerColor = Color(0xFF23252C),
                             contentColor = Color.White
                         ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("home_open_gate_btn")
                     ) {
                         Text(
                             text = if (hiddenApps.isEmpty()) "Open the gate"
                             else "Open the gate (${hiddenApps.size} hidden)",
-                            fontSize = 15.sp
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -149,41 +238,113 @@ private fun ActiveSurface(
 private fun Header(
     state: HomeSurfaceState.Active,
     hiddenCount: Int,
+    isStrictLockActive: Boolean,
+    onOpenNeuroFlow: () -> Unit,
     onDeactivate: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val seconds = state.passSecondsRemaining
+    val passSeconds = state.passSecondsRemaining
+    val sessionSeconds = state.sessionRemainingSeconds
     val remainingLabel = when {
-        seconds == null -> "Essentials Only"
-        state.passPackage == null -> "${seconds / 60}m ${seconds % 60}s pass"
-        else -> "${seconds / 60}m ${seconds % 60}s (${state.passPackage})"
+        state.isBreakPassActive && passSeconds != null ->
+            "Break · ${formatShortCountdown(passSeconds)} left"
+        passSeconds != null && state.passPackage == null ->
+            "${formatShortCountdown(passSeconds)} pass"
+        passSeconds != null ->
+            "${formatShortCountdown(passSeconds)} (${state.passPackage})"
+        state.isTimeBasedMode && sessionSeconds != null ->
+            "${formatShortCountdown(sessionSeconds)} remaining"
+        else -> "Essentials Only"
     }
-    Column(modifier = modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+    Column(modifier = modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         com.neuroflow.app.presentation.v2.settings.HyperFocusLauncherStatusHeader(
-            sessionModeLabel = "HyperFocus Active",
+            sessionModeLabel = if (isStrictLockActive) "Strict Lock Active" else "HyperFocus Active",
             remainingTasksOrMinutesLabel = remainingLabel,
-            earnedUnlockMinutes = ((seconds ?: 0L) / 60L).toInt(),
-            cloudBackupSynced = true
+            earnedUnlockMinutes = ((passSeconds ?: 0L) / 60L).toInt(),
+            cloudBackupSynced = true,
+            modifier = Modifier
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onOpenNeuroFlow)
+                .testTag("home_status_header")
         )
         Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = if (hiddenCount == 0) "No app is hidden right now."
-            else "$hiddenCount app${if (hiddenCount == 1) "" else "s"} behind the gate.",
-            color = Color(0xFFAAAAAA),
-            fontSize = 13.sp,
-            modifier = Modifier.padding(top = 2.dp)
-        )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 8.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            OutlinedButton(
-                onClick = onDeactivate,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFAAAAAA))
+            Text(
+                text = if (hiddenCount == 0) "No app is hidden right now."
+                else "$hiddenCount app${if (hiddenCount == 1) "" else "s"} behind the gate.",
+                color = Color(0xFFAAAAAA),
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                onClick = onOpenNeuroFlow,
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF1A1D26),
+                border = BorderStroke(1.dp, Color(0xFF2D3342)),
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .testTag("home_open_neuroflow_btn")
             ) {
-                Text("End session")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Tasks",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open neuroFlow tasks",
+                        tint = Color(0xFF8C9EFF),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
+        if (isStrictLockActive) {
+            Text(
+                text = "Strict Lock active — session unlocks automatically on completion.",
+                color = Color(0xFFFF8A80),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDeactivate,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFAAAAAA)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("home_end_session_btn")
+                ) {
+                    Text("End session")
+                }
+            }
+        }
+    }
+}
+
+private fun formatShortCountdown(totalSeconds: Long): String {
+    val clamped = totalSeconds.coerceAtLeast(0L)
+    val hours = clamped / 3600L
+    val mins = (clamped % 3600L) / 60L
+    val secs = clamped % 60L
+    return when {
+        hours > 0L -> "${hours}h ${mins}m"
+        mins > 0L -> "${mins}m ${secs}s"
+        else -> "${secs}s"
     }
 }
 
@@ -194,30 +355,35 @@ private fun HomeTileView(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val icon = remember(tile.packageName) {
-        runCatching {
-            context.packageManager.getApplicationIcon(tile.packageName)
-                .toBitmap(96, 96).asImageBitmap()
-        }.getOrNull()
+    val iconSizePx = with(LocalDensity.current) { 56.dp.roundToPx().coerceIn(96, 192) }
+    val cachedIcon = remember(tile.packageName) { HomeIconCache.get(tile.packageName) }
+    val icon by produceState(initialValue = cachedIcon, key1 = tile.packageName, key2 = iconSizePx) {
+        if (value == null) {
+            value = HomeIconCache.loadOrGet(context, tile.packageName, iconSizePx)
+        }
     }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier
-            .padding(8.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp)
+            .testTag("home_tile_${tile.packageName}")
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
             if (icon != null) {
                 Image(
-                    bitmap = icon,
+                    bitmap = icon!!,
                     contentDescription = tile.label,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(56.dp)
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(14.dp))
                 )
             } else {
-                // A package uninstalled mid-session throws here, and a throwing icon lookup inside a grid
-                // item would crash the whole home rather than the one tile (spec 8, "uninstalled mid-pass").
+                // Smooth fallback monogram while icon loads asynchronously or if uninstalled mid-session.
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -263,45 +429,63 @@ private fun HomeTileView(
 private fun OffPlaceholder(
     onOpenAllowlistEditor: () -> Unit,
     onOpenHomeAppSettings: () -> Unit,
+    onOpenNeuroFlow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.fillMaxSize().background(Color(0xFF050505))
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF050505))
+            .padding(safePadding)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        ) {
             Text(
                 text = "HyperFocus is off",
                 color = Color.White,
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
             )
             Text(
-                text = "No other home app on this device could be found, so this screen is not " +
-                    "pretending to be one. Choose your home app, or start a session.",
+                text = "No other home app on this device could be found. Choose your system home app, or open neuroFlow to start a focus session.",
                 color = Color(0xFFAAAAAA),
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 12.dp)
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
             )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(top = 8.dp)
             ) {
                 OutlinedButton(
                     onClick = onOpenHomeAppSettings,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Set my home app")
+                    Text("Set home app")
                 }
                 Button(
-                    onClick = onOpenAllowlistEditor,
+                    onClick = onOpenNeuroFlow,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2E2E2E),
+                        containerColor = Color(0xFF2E3554),
                         contentColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Edit allowlist")
+                    Text("Open neuroFlow")
                 }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenAllowlistEditor,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFAAAAAA)),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Edit allowlist")
             }
         }
     }

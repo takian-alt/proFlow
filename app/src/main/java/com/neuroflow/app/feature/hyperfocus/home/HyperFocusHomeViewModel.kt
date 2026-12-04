@@ -3,31 +3,42 @@ package com.neuroflow.app.feature.hyperfocus.home
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.neuroflow.app.MainActivity
 import com.neuroflow.app.domain.model.HyperFocusSessionMode
 import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
 import com.neuroflow.app.feature.hyperfocus.data.GateGrantSource
 import com.neuroflow.app.feature.hyperfocus.data.GateRequestLogger
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusDataStore
 import com.neuroflow.app.feature.hyperfocus.domain.HyperFocusManager
+import com.neuroflow.app.feature.hyperfocus.domain.HyperFocusStrictLockPolicy
+import com.neuroflow.app.feature.hyperfocus.domain.RewardEngine
 import com.neuroflow.app.feature.hyperfocus.gate.GateTaskEngine
 import com.neuroflow.app.feature.hyperfocus.surface.FocusSurfaceModel
 import com.neuroflow.app.feature.hyperfocus.surface.SystemExempt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HyperFocusHomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -42,9 +53,12 @@ class HyperFocusHomeViewModel @Inject constructor(
 
     val badgeCounts: StateFlow<Map<String, Int>> = badgeManager?.badgeCounts ?: MutableStateFlow(emptyMap())
 
-    private val tick = MutableStateFlow(System.currentTimeMillis())
-    private val labels = MutableStateFlow<Map<String, String>>(emptyMap())
-    private val entries = MutableStateFlow<List<AppCatalogRepository.AppEntry>>(emptyList())
+    private val initialCachedEntries = runCatching { appCatalogRepository.cachedLaunchableApps() }
+        .getOrDefault(emptyList())
+    private val labels = MutableStateFlow<Map<String, String>>(
+        initialCachedEntries.associate { it.packageName to it.label }
+    )
+    private val entries = MutableStateFlow<List<AppCatalogRepository.AppEntry>>(initialCachedEntries)
 
     /** One engine, so the stimulus the screen shows is the one the answer is checked against. */
     private val endGateEngine = GateTaskEngine()
@@ -57,8 +71,34 @@ class HyperFocusHomeViewModel @Inject constructor(
     private val _handoffResolved = MutableStateFlow(false)
     val handoffResolved: StateFlow<Boolean> = _handoffResolved.asStateFlow()
 
+    /**
+     * Ticks once per second ONLY while an active countdown is visible (Time-Based session or live
+     * unlock/break pass), preventing unnecessary grid recompositions when idle or in Task-Based mode.
+     */
+    private val countdownTickFlow = hyperFocusDataStore.flow
+        .map { prefs ->
+            prefs.isActive && (
+                prefs.sessionMode == HyperFocusSessionMode.TIME_BASED ||
+                    RewardEngine.isPassActive(prefs, System.currentTimeMillis())
+                )
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { needsTick ->
+            if (!needsTick) {
+                flowOf(System.currentTimeMillis())
+            } else {
+                flow {
+                    while (true) {
+                        emit(System.currentTimeMillis())
+                        delay(1_000L)
+                    }
+                }
+            }
+        }
+
     val state: StateFlow<HomeSurfaceState> =
-        combine(hyperFocusDataStore.flow, tick, labels) { prefs, now, known ->
+        combine(hyperFocusDataStore.flow, countdownTickFlow, labels) { prefs, now, known ->
+            val elapsed = runCatching { SystemClock.elapsedRealtime() }.getOrNull()
             homeSurfaceStateOf(
                 prefs = prefs,
                 labels = known,
@@ -66,25 +106,38 @@ class HyperFocusHomeViewModel @Inject constructor(
                 // are in packages() and must stay visible tiles (spec 6.2 + 6.4).
                 systemExempt = SystemExempt.STATIC,
                 selfPackage = context.packageName,
-                nowMillis = now
+                nowMillis = now,
+                nowElapsedRealtimeMillis = elapsed
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeSurfaceState.HandOff)
+        }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, HomeSurfaceState.Loading)
 
     init {
-        viewModelScope.launch {
-            while (isActive) {
-                tick.value = System.currentTimeMillis()
-                delay(1_000L)
-            }
-        }
         refresh()
     }
 
     fun refresh() {
         viewModelScope.launch {
-            val all = appCatalogRepository.launchableApps()
-            entries.value = all
-            labels.value = all.associate { it.packageName to it.label }
+            val prefs = runCatching { hyperFocusDataStore.current() }.getOrNull() ?: return@launch
+            if (!prefs.isActive) return@launch
+            if (prefs.essentialPackages.isNotEmpty()) {
+                val missing = prefs.essentialPackages.filterNot { it in labels.value }
+                if (missing.isNotEmpty()) {
+                    val fastLabels = runCatching { appCatalogRepository.labelsFor(missing) }.getOrDefault(emptyMap())
+                    if (fastLabels.isNotEmpty()) {
+                        labels.value = labels.value + fastLabels
+                    }
+                }
+            }
+            val all = runCatching { appCatalogRepository.launchableApps() }.getOrDefault(emptyList())
+            if (all.isNotEmpty() || entries.value.isEmpty()) {
+                entries.value = all
+                val updatedLabels = all.associate { it.packageName to it.label }
+                if (updatedLabels.isNotEmpty()) {
+                    labels.value = labels.value + updatedLabels
+                }
+            }
         }
     }
 
@@ -98,19 +151,24 @@ class HyperFocusHomeViewModel @Inject constructor(
                 )
                 all.filter { it.packageName !in keep }
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val emergencyAvailable: StateFlow<Boolean> = hyperFocusDataStore.flow
-        .map { it.isActive && !it.emergencyUsed && it.sessionMode != com.neuroflow.app.domain.model.HyperFocusSessionMode.TIME_BASED }
+        .map { it.isActive && !it.emergencyUsed && it.sessionMode != HyperFocusSessionMode.TIME_BASED }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
-    /** Called from the activity's `onCreate` and `onResume`; cheap and idempotent. */
+    /** Called from the activity's `onCreate`, `onNewIntent`, and `onResume`; runs off the main thread. */
     fun resolveHandoff() {
         viewModelScope.launch {
             val prefs = hyperFocusDataStore.current()
             val known = prefs.realHomeComponent
             storedHome = known
-            val target = realHomeResolver.handoff(known)
+            val target = withContext(Dispatchers.IO) {
+                realHomeResolver.handoff(known)
+            }
             _handoffTarget.value = target
             _handoffResolved.value = true
             if (known == null && target != null) {
@@ -121,6 +179,15 @@ class HyperFocusHomeViewModel @Inject constructor(
 
     fun open(packageName: String) {
         viewModelScope.launch { appCatalogRepository.launch(packageName) }
+    }
+
+    fun openNeuroFlow() {
+        runCatching {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            context.startActivity(intent)
+        }
     }
 
     /**
@@ -137,10 +204,15 @@ class HyperFocusHomeViewModel @Inject constructor(
         }
     }
 
+    val isStrictLockActive: StateFlow<Boolean> = hyperFocusDataStore.flow
+        .map { it.isActive && it.strictLockEnabled }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     /**
      * Ending a session is the largest exit available: it removes every block on the device at once.
-     * A tap that did it outright made the whole surface negotiable, so it now asks for the same
-     * thing the gateway does — attention and a written reason — and only then lets it through.
+     * Under Strict Lock manual early exit is blocked completely. In Standard mode it asks for the
+     * gate challenge and a written reason before allowing deactivation.
      */
     fun submitEndAttempt(
         answer: List<String>,
@@ -148,11 +220,16 @@ class HyperFocusHomeViewModel @Inject constructor(
         mismatchCount: Int,
         elapsedMillis: Long
     ): Boolean {
+        if (isStrictLockActive.value) return false
         val task = endGateTask.value
         val passed = endGateEngine.checkAnswer(task, answer) || endGateEngine.shouldAutoPass(mismatchCount)
         val willEnd = passed && endGateEngine.allowsSubmit(elapsedMillis, reason)
         if (willEnd) {
             viewModelScope.launch {
+                val prefs = hyperFocusDataStore.current()
+                if (!HyperFocusStrictLockPolicy.canManuallyDeactivate(prefs)) {
+                    return@launch
+                }
                 gateRequestLogger.log(
                     packageName = "",
                     statedReason = reason.trim(),
@@ -161,7 +238,7 @@ class HyperFocusHomeViewModel @Inject constructor(
                     elapsedMillis = elapsedMillis,
                     grantSource = GateGrantSource.ABANDONED
                 )
-                hyperFocusManager.deactivate()
+                hyperFocusManager.requestManualDeactivate()
             }
         }
         return willEnd

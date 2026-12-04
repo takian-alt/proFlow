@@ -362,7 +362,8 @@ fun FocusScreenV2(
                     isBlockerEnabled = state.isHyperFocusBlockerEnabled,
                     feedbackMessage = state.hyperFocusFeedbackMessage,
                     onToggleShield = { viewModel.toggleHyperFocusFromFocus() },
-                    onOpenRules = onOpenHyperFocusRules
+                    onOpenRules = onOpenHyperFocusRules,
+                    isStrictLockActive = state.isHyperFocusStrictLockActive
                 )
             }
 
@@ -1249,7 +1250,9 @@ fun FocusScreenV2(
             onAutoBlockAndStart = { viewModel.autoBlockDistractionsAndStartHyperFocus() },
             onStartAnyway = { viewModel.activateHyperFocusForCurrentTimer() },
             onOpenRules = onOpenHyperFocusRules,
-            onDismiss = { viewModel.dismissHyperFocusSetupPrompt() }
+            onDismiss = { viewModel.dismissHyperFocusSetupPrompt() },
+            strictLockSelected = state.selectedHyperFocusStrictLock,
+            onSelectStrictLock = { viewModel.setFocusHyperFocusStrictLock(it) }
         )
     }
 

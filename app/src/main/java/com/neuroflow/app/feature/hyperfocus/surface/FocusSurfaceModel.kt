@@ -39,5 +39,10 @@ object FocusSurfaceModel {
         systemExempt: Set<String>,
         selfPackage: String,
         nowMillis: Long
-    ): Boolean = packageName !in resolvedAllowlist(prefs, systemExempt, selfPackage, nowMillis)
+    ): Boolean {
+        if (com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isBreakPassActive(prefs, nowMillis)) {
+            return false
+        }
+        return packageName !in resolvedAllowlist(prefs, systemExempt, selfPackage, nowMillis)
+    }
 }

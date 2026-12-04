@@ -105,6 +105,8 @@ data class FocusUiStateV2(
     val bodyDoublingNextPulseInSeconds: Long = 300L,
     val bodyDoublingFeedbackMessage: String? = null,
     val isHyperFocusActive: Boolean = false,
+    val isHyperFocusStrictLockActive: Boolean = false,
+    val selectedHyperFocusStrictLock: Boolean = true,
     val hyperFocusRemainingSeconds: Long? = null,
     val hyperFocusBlockedCount: Int = 0,
     val hyperFocusEditableAppCount: Int = 0,
@@ -1213,9 +1215,11 @@ class FocusViewModelV2 @Inject constructor(
         }
 
         if (hyperFocusArmedByFocusScreen && _uiState.value.isHyperFocusActive) {
-            hyperFocusArmedByFocusScreen = false
             viewModelScope.launch {
-                runCatching { hyperFocusManager?.deactivate() }
+                val deactivated = runCatching { hyperFocusManager?.requestManualDeactivate() == true }.getOrDefault(false)
+                if (deactivated) {
+                    hyperFocusArmedByFocusScreen = false
+                }
             }
         }
         val now = System.currentTimeMillis()
@@ -1627,9 +1631,12 @@ class FocusViewModelV2 @Inject constructor(
                 val editablePackages = cachedEditableApps.map { it.packageName }.toSet()
                 val allowedPackages = HyperFocusBlockPolicy.unifiedAllowedPackages(hfPrefs)
                 val blockedCount = HyperFocusBlockPolicy.countBlocked(editablePackages, allowedPackages)
-                val remainingSec = if (hfPrefs.isActive && hfPrefs.sessionEndsAtMillis != null) {
-                    ((hfPrefs.sessionEndsAtMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-                } else null
+                val remainingSec = com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine
+                    .computeRemainingSessionSeconds(
+                        prefs = hfPrefs,
+                        nowWallMillis = System.currentTimeMillis(),
+                        nowElapsedRealtimeMillis = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
+                    )
 
                 if (!hfPrefs.isActive) {
                     hyperFocusArmedByFocusScreen = false
@@ -1638,6 +1645,8 @@ class FocusViewModelV2 @Inject constructor(
                 _uiState.update {
                     it.copy(
                         isHyperFocusActive = hfPrefs.isActive,
+                        isHyperFocusStrictLockActive = hfPrefs.isActive && hfPrefs.strictLockEnabled,
+                        selectedHyperFocusStrictLock = hfPrefs.preferredStrictLock,
                         hyperFocusRemainingSeconds = remainingSec,
                         hyperFocusBlockedCount = blockedCount,
                         hyperFocusEditableAppCount = editablePackages.size
@@ -1645,11 +1654,15 @@ class FocusViewModelV2 @Inject constructor(
                 }
 
                 hyperFocusCountdownJob?.cancel()
-                val endsAt = hfPrefs.sessionEndsAtMillis
-                if (hfPrefs.isActive && endsAt != null) {
+                if (hfPrefs.isActive && hfPrefs.sessionDurationMinutes != null) {
                     hyperFocusCountdownJob = viewModelScope.launch {
                         while (isActive) {
-                            val left = ((endsAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                            val left = com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine
+                                .computeRemainingSessionSeconds(
+                                    prefs = hfPrefs,
+                                    nowWallMillis = System.currentTimeMillis(),
+                                    nowElapsedRealtimeMillis = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
+                                ) ?: 0L
                             _uiState.update { it.copy(hyperFocusRemainingSeconds = left) }
                             if (left <= 0L) break
                             delay(1000L)
@@ -1693,14 +1706,30 @@ class FocusViewModelV2 @Inject constructor(
         }
     }
 
+    fun setFocusHyperFocusStrictLock(strictLock: Boolean) {
+        _uiState.update { it.copy(selectedHyperFocusStrictLock = strictLock) }
+        val ds = hyperFocusDataStore ?: return
+        viewModelScope.launch {
+            runCatching { ds.update { it.copy(preferredStrictLock = strictLock) } }
+        }
+    }
+
     fun toggleHyperFocusFromFocus() {
         val manager = hyperFocusManager ?: return
         val current = _uiState.value
         if (current.isHyperFocusActive) {
-            hyperFocusArmedByFocusScreen = false
+            if (current.isHyperFocusStrictLockActive) {
+                showHyperFocusToast("Strict Lock active — unlocks when timer finishes")
+                return
+            }
             viewModelScope.launch {
-                runCatching { manager.deactivate() }
-                showHyperFocusToast("HyperFocus shield turned off")
+                val deactivated = runCatching { manager.requestManualDeactivate() }.getOrDefault(false)
+                if (deactivated) {
+                    hyperFocusArmedByFocusScreen = false
+                    showHyperFocusToast("HyperFocus shield turned off")
+                } else {
+                    showHyperFocusToast("Strict Lock active — unlocks when timer finishes")
+                }
             }
             return
         }
@@ -1716,7 +1745,8 @@ class FocusViewModelV2 @Inject constructor(
             return
         }
 
-        activateHyperFocusForCurrentTimer()
+        // Open quick sheet so user can confirm Strict Lock vs Standard before locking
+        _uiState.update { it.copy(showHyperFocusSetupPrompt = true) }
     }
 
     fun autoBlockDistractionsAndStartHyperFocus() {
@@ -1764,10 +1794,12 @@ class FocusViewModelV2 @Inject constructor(
                 ds.update { it.copy(essentialPackages = defaultAllowed, allowedPackages = emptySet()) }
             }
 
-            runCatching { manager.activateTimed(durationMinutes) }
+            val strictLock = current.selectedHyperFocusStrictLock
+            runCatching { manager.activateTimed(durationMinutes, strictLock = strictLock) }
             hyperFocusArmedByFocusScreen = true
             _uiState.update { it.copy(showHyperFocusSetupPrompt = false) }
-            showHyperFocusToast("HyperFocus armed · ${durationMinutes}m")
+            val modeLabel = if (strictLock) "Strict Lock" else "Standard"
+            showHyperFocusToast("HyperFocus $modeLabel · ${durationMinutes}m")
         }
     }
 

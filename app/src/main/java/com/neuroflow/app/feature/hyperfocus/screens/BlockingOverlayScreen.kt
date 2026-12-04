@@ -76,6 +76,7 @@ fun BlockingOverlayScreen(
 ) {
     val prefs by viewModel.hyperFocusPrefs.collectAsState()
     val progress by viewModel.progress.collectAsState()
+    val ultradian by viewModel.ultradianProgress.collectAsState()
     val activeTasks by viewModel.activeTasks.collectAsState()
     val isPassActive by viewModel.isPassActive.collectAsState()
     val passSecondsRemaining by viewModel.passSecondsRemaining.collectAsState()
@@ -331,7 +332,7 @@ fun BlockingOverlayScreen(
             }
 
             if (isTimeBasedSession) {
-                // ============ SESSION TIMER SECTION ============
+                // ============ SESSION TIMER & ULTRADIAN REWARD SECTION ============
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = Color(0xFF1A1A2E),
@@ -341,11 +342,11 @@ fun BlockingOverlayScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Focus Timer",
+                            text = if (prefs.strictLockEnabled) "Focus Timer · Strict Lock" else "Focus Timer",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -356,12 +357,44 @@ fun BlockingOverlayScreen(
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        LinearProgressIndicator(
+                            progress = { ultradian.progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
+                            trackColor = Color(0xFF2D2D44),
+                            strokeCap = StrokeCap.Round
+                        )
+                        val nextMilestone = ultradian.nextMilestone
+                        val progressCaption = when {
+                            ultradian.readyToClaimCount > 0 ->
+                                "Ultradian break pass earned! Claim your recharge pass in Rewards."
+                            nextMilestone != null ->
+                                "${ultradian.pureFocusMinutes}m focused · ${ultradian.minutesToNextMilestone}m to ${nextMilestone.title} (${nextMilestone.scienceLabel})"
+                            else ->
+                                "${ultradian.pureFocusMinutes}m focused · Apps unlock automatically when the timer ends."
+                        }
                         Text(
-                            text = "Apps stay blocked until this timer ends.",
+                            text = progressCaption,
                             color = Color(0xFFB0B0B0),
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
                         )
+                        if (ultradian.readyToClaimCount > 0) {
+                            Button(
+                                onClick = { navController.navigate(HyperFocusActivity.DESTINATION_REWARDS) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF10B981),
+                                    contentColor = Color(0xFF042116)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Claim Earned Break Pass", fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             } else {

@@ -59,10 +59,23 @@ data class HyperFocusPreferences(
     val sessionMode: HyperFocusSessionMode = HyperFocusSessionMode.TASK_BASED,
     // Used for time-based sessions.
     val sessionDurationMinutes: Int? = null,
-    val sessionEndsAtMillis: Long? = null
+    val sessionEndsAtMillis: Long? = null,
+    // Strict Lock enforcement (unbreakable until completion/expiry when true).
+    val strictLockEnabled: Boolean = false,
+    // Remembered user preference for the pre-session lock selector (persists across sessions).
+    val preferredStrictLock: Boolean = true,
+    // Monotonic + wall-clock anchors for tamper-resistant timing and ultradian focus accrual.
+    val sessionStartedAtMillis: Long? = null,
+    val sessionStartedElapsedRealtimeMillis: Long? = null,
+    // Science-based ultradian break pass state for Time-Based mode.
+    val claimedTimeRewardTiers: Set<RewardTier> = emptySet(),
+    val activeBreakPassTier: RewardTier? = null,
+    val activeBreakPassStartedAtMillis: Long? = null,
+    val activeBreakPassExpiresAtMillis: Long? = null,
+    val accumulatedBreakMillis: Long = 0L
 ) {
-    // Session state out, user settings in: the tiers, the scores and allowlistMigratedAt are global
-    // (B2), so a deactivation must not erase them — nor re-arm the one-shot migration, which would
+    // Session state out, user settings in: the tiers, the scores, preferredStrictLock, and allowlistMigratedAt
+    // are global (B2), so a deactivation must not erase them — nor re-arm the one-shot migration, which would
     // then re-derive the tiers from a catalog the user has since changed.
     fun afterSession(): HyperFocusPreferences = copy(
         isActive = false,
@@ -85,7 +98,15 @@ data class HyperFocusPreferences(
         emergencyUsed = false,
         sessionMode = HyperFocusSessionMode.TASK_BASED,
         sessionDurationMinutes = null,
-        sessionEndsAtMillis = null
+        sessionEndsAtMillis = null,
+        strictLockEnabled = false,
+        sessionStartedAtMillis = null,
+        sessionStartedElapsedRealtimeMillis = null,
+        claimedTimeRewardTiers = emptySet(),
+        activeBreakPassTier = null,
+        activeBreakPassStartedAtMillis = null,
+        activeBreakPassExpiresAtMillis = null,
+        accumulatedBreakMillis = 0L
     )
 }
 
@@ -197,6 +218,17 @@ class HyperFocusDataStoreImpl @Inject constructor(
         json.put("sessionMode", prefs.sessionMode.name)
         json.put("sessionDurationMinutes", prefs.sessionDurationMinutes ?: JSONObject.NULL)
         json.put("sessionEndsAtMillis", prefs.sessionEndsAtMillis ?: JSONObject.NULL)
+        json.put("strictLockEnabled", prefs.strictLockEnabled)
+        json.put("preferredStrictLock", prefs.preferredStrictLock)
+        json.put("sessionStartedAtMillis", prefs.sessionStartedAtMillis ?: JSONObject.NULL)
+        json.put("sessionStartedElapsedRealtimeMillis", prefs.sessionStartedElapsedRealtimeMillis ?: JSONObject.NULL)
+        val claimedTiersArray = JSONArray()
+        prefs.claimedTimeRewardTiers.forEach { claimedTiersArray.put(it.name) }
+        json.put("claimedTimeRewardTiers", claimedTiersArray)
+        json.put("activeBreakPassTier", prefs.activeBreakPassTier?.name ?: JSONObject.NULL)
+        json.put("activeBreakPassStartedAtMillis", prefs.activeBreakPassStartedAtMillis ?: JSONObject.NULL)
+        json.put("activeBreakPassExpiresAtMillis", prefs.activeBreakPassExpiresAtMillis ?: JSONObject.NULL)
+        json.put("accumulatedBreakMillis", prefs.accumulatedBreakMillis)
         return json.toString()
     }
 
@@ -206,6 +238,14 @@ class HyperFocusDataStoreImpl @Inject constructor(
             fun stringSet(key: String): Set<String> = buildSet {
                 val arr = obj.optJSONArray(key)
                 if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i))
+            }
+            fun rewardTierSet(key: String): Set<RewardTier> = buildSet {
+                val arr = obj.optJSONArray(key)
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        runCatching { RewardTier.valueOf(arr.getString(i)) }.getOrNull()?.let { add(it) }
+                    }
+                }
             }
             HyperFocusPreferences(
                 isActive = obj.optBoolean("isActive", false),
@@ -254,7 +294,21 @@ class HyperFocusDataStoreImpl @Inject constructor(
                 sessionDurationMinutes = if (obj.isNull("sessionDurationMinutes")) null
                     else obj.optInt("sessionDurationMinutes").takeIf { it > 0 },
                 sessionEndsAtMillis = if (obj.isNull("sessionEndsAtMillis")) null
-                    else obj.optLong("sessionEndsAtMillis").takeIf { it > 0L }
+                    else obj.optLong("sessionEndsAtMillis").takeIf { it > 0L },
+                strictLockEnabled = obj.optBoolean("strictLockEnabled", false),
+                preferredStrictLock = obj.optBoolean("preferredStrictLock", true),
+                sessionStartedAtMillis = if (obj.isNull("sessionStartedAtMillis")) null
+                    else obj.optLong("sessionStartedAtMillis").takeIf { it > 0L },
+                sessionStartedElapsedRealtimeMillis = if (obj.isNull("sessionStartedElapsedRealtimeMillis")) null
+                    else obj.optLong("sessionStartedElapsedRealtimeMillis").takeIf { it >= 0L },
+                claimedTimeRewardTiers = rewardTierSet("claimedTimeRewardTiers"),
+                activeBreakPassTier = if (obj.isNull("activeBreakPassTier")) null
+                    else runCatching { RewardTier.valueOf(obj.optString("activeBreakPassTier")) }.getOrNull(),
+                activeBreakPassStartedAtMillis = if (obj.isNull("activeBreakPassStartedAtMillis")) null
+                    else obj.optLong("activeBreakPassStartedAtMillis").takeIf { it > 0L },
+                activeBreakPassExpiresAtMillis = if (obj.isNull("activeBreakPassExpiresAtMillis")) null
+                    else obj.optLong("activeBreakPassExpiresAtMillis").takeIf { it > 0L },
+                accumulatedBreakMillis = obj.optLong("accumulatedBreakMillis", 0L).coerceAtLeast(0L)
             )
         } catch (_: Exception) {
             HyperFocusPreferences()

@@ -221,7 +221,10 @@ class AppBlockingService : AccessibilityService() {
                     val now = System.currentTimeMillis()
                     // UnlockTimerService normally expires a spent pass; this is the backstop for when
                     // it dies. Guarded on prefs so a poll with nothing to expire writes nothing.
-                    if (prefs.activePassPackage != null && !RewardEngine.isPassActive(prefs, now)) {
+                    val singlePassExpired = prefs.activePassPackage != null && !RewardEngine.isPassActive(prefs, now)
+                    val breakPassExpired = prefs.activeBreakPassExpiresAtMillis != null &&
+                        !com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isBreakPassActive(prefs, now)
+                    if (singlePassExpired || breakPassExpired) {
                         hyperFocusManager.expirePassIfDue(now)
                     }
                     val currentApp = rootInActiveWindow?.packageName?.toString()
@@ -246,17 +249,27 @@ class AppBlockingService : AccessibilityService() {
             val prefs = cachedPrefs.takeIf { it.isActive } ?: hyperFocusDataStore.current()
             if (!prefs.isActive) return@launch
 
+            val now = System.currentTimeMillis()
+            val elapsedRealtime = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
             if (prefs.sessionMode == HyperFocusSessionMode.TIME_BASED) {
-                val endsAt = prefs.sessionEndsAtMillis
-                if (endsAt != null && endsAt <= System.currentTimeMillis()) {
+                if (com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isSessionExpired(
+                        prefs = prefs,
+                        nowWallMillis = now,
+                        nowElapsedRealtimeMillis = elapsedRealtime
+                    )
+                ) {
                     hyperFocusManager.deactivate()
                     return@launch
                 }
             }
 
-            val now = System.currentTimeMillis()
             val exempt = systemExempt.packages()
-            val protectedSurfaceDecision = evaluateProtectedSurface(pkg, className, eventSnapshot)
+            val protectedSurfaceDecision = evaluateProtectedSurface(
+                packageName = pkg,
+                className = className,
+                eventSnapshot = eventSnapshot,
+                strictLockEnabled = prefs.strictLockEnabled
+            )
             val isTamperSensitive = protectedSurfaceDecision?.shouldBlock == true
             val isGatedApp = FocusSurfaceModel.isGated(pkg, prefs, exempt, BuildConfig.APPLICATION_ID, now)
             // E1: leaving the granted app ends the pass, and the budget clock keeps running. Computed
@@ -308,53 +321,22 @@ class AppBlockingService : AccessibilityService() {
     private fun evaluateProtectedSurface(
         packageName: String,
         className: String?,
-        eventSnapshot: String?
+        eventSnapshot: String?,
+        strictLockEnabled: Boolean
     ): ProtectedSurfaceDecision? {
-        val loweredClassName = className?.lowercase(Locale.ROOT).orEmpty()
-
-        val inSettingsSurface = packageName in SETTINGS_PACKAGES || packageName in PERMISSION_CONTROLLER_PACKAGES
-        val inInstallerSurface = packageName in PACKAGE_INSTALLER_PACKAGES
-
-        if (!inSettingsSurface && !inInstallerSurface) return null
-
         val snapshot = ((eventSnapshot ?: "") + " " + getWindowTextSnapshot())
-            .lowercase(Locale.ROOT)
-
-        val looksLikeDeviceAdmin =
-            loweredClassName.contains("deviceadmin") || DEVICE_ADMIN_KEYWORDS.any { snapshot.contains(it) }
-        if (looksLikeDeviceAdmin) {
-            return if (DeviceOwnerKioskManager.isAdminActive(this)) {
-                ProtectedSurfaceDecision(
-                    shouldBlock = true,
-                    tamperReason = "Protected device-admin settings opened: $packageName"
-                )
-            } else {
-                // Allow opening device-admin activation pages while admin is still off.
-                ProtectedSurfaceDecision(shouldBlock = false, tamperReason = null)
-            }
-        }
-
-        val looksLikeAppManagement =
-            loweredClassName.contains("installedappdetails") ||
-                loweredClassName.contains("appinfo") ||
-                loweredClassName.contains("uninstall") ||
-                loweredClassName.contains("manageapplications") ||
-                loweredClassName.contains("applicationsdetails") ||
-                loweredClassName.contains("settings\$appinfo") ||
-                APP_MANAGEMENT_KEYWORDS.any { snapshot.contains(it) }
-        val isTargetingThisApp =
-            APP_PROTECTION_TOKENS.any { snapshot.contains(it) } ||
-                loweredClassName.contains("installedappdetails") ||
-                loweredClassName.contains("uninstall")
-
-        if (looksLikeAppManagement && isTargetingThisApp) {
-            return ProtectedSurfaceDecision(
-                shouldBlock = true,
-                tamperReason = "Protected app-management screen opened: $packageName"
-            )
-        }
-
-        return null
+        val decision = com.neuroflow.app.feature.hyperfocus.domain.HyperFocusStrictLockPolicy.evaluateProtectedSurface(
+            packageName = packageName,
+            className = className,
+            windowSnapshot = snapshot,
+            strictLockEnabled = strictLockEnabled,
+            isDeviceAdminActive = DeviceOwnerKioskManager.isAdminActive(this),
+            appProtectionTokens = APP_PROTECTION_TOKENS
+        ) ?: return null
+        return ProtectedSurfaceDecision(
+            shouldBlock = decision.shouldBlock,
+            tamperReason = decision.tamperReason
+        )
     }
 
     private fun buildEventSnapshot(event: AccessibilityEvent, className: String?): String {

@@ -1,18 +1,22 @@
 package com.neuroflow.app.feature.hyperfocus.home
 
-import android.content.ComponentName
+import android.app.ActivityOptions
 import android.content.Intent
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuroflow.app.feature.hyperfocus.HyperFocusActivity
 import com.neuroflow.app.kiosk.DeviceOwnerKioskManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -25,44 +29,54 @@ class HyperFocusHomeActivity : ComponentActivity() {
     // LocalViewModelStoreOwner and has none when invoked from a lifecycle callback body.
     private val viewModel: HyperFocusHomeViewModel by viewModels()
     private val handoffGuard = AtomicBoolean(false)
+    private val showEndConfirmation = mutableStateOf(false)
+    private val homePressSignal = mutableIntStateOf(0)
 
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         viewModel.resolveHandoff()
         setContent {
-            val state by viewModel.state.collectAsState()
-            val target by viewModel.handoffTarget.collectAsState()
-            val resolved by viewModel.handoffResolved.collectAsState()
-            val hiddenApps by viewModel.hiddenApps.collectAsState()
-            val emergencyAvailable by viewModel.emergencyAvailable.collectAsState()
-            val badgeCounts by viewModel.badgeCounts.collectAsState()
-            val endTask by viewModel.endGateTask.collectAsState()
-            var showEndConfirmation by remember { mutableStateOf(false) }
+            val state by viewModel.state.collectAsStateWithLifecycle()
+            val target by viewModel.handoffTarget.collectAsStateWithLifecycle()
+            val resolved by viewModel.handoffResolved.collectAsStateWithLifecycle()
+            val hiddenApps by viewModel.hiddenApps.collectAsStateWithLifecycle()
+            val emergencyAvailable by viewModel.emergencyAvailable.collectAsStateWithLifecycle()
+            val badgeCounts by viewModel.badgeCounts.collectAsStateWithLifecycle()
+            val endTask by viewModel.endGateTask.collectAsStateWithLifecycle()
+            val isStrictLockActive by viewModel.isStrictLockActive.collectAsStateWithLifecycle()
+            val endDialogVisible by showEndConfirmation
+            val scrollSignal by homePressSignal
 
-            BackHandler(enabled = showEndConfirmation) {
-                showEndConfirmation = false
+            BackHandler(enabled = endDialogVisible) {
+                showEndConfirmation.value = false
             }
-            BackHandler(enabled = !showEndConfirmation && state is HomeSurfaceState.Active) {
+            BackHandler(enabled = !endDialogVisible && state is HomeSurfaceState.Active) {
                 // Keep the user in the locked launcher surface
             }
 
-            // The hand-off is driven off the collected pair, not off onResume: resolveHandoff()
-            // is a coroutine, so on a cold start the target arrives after onResume has finished.
+            // Only hand off once DataStore has actually emitted HandOff (never while Loading).
             LaunchedEffect(state, target) {
-                if (state is HomeSurfaceState.HandOff && target != null) handOffIfAllowed()
+                if (state is HomeSurfaceState.HandOff && target != null) {
+                    handOffIfAllowed()
+                }
             }
-            if (showEndConfirmation) {
+
+            if (endDialogVisible && !isStrictLockActive) {
                 EndSessionGateScreen(
                     task = endTask,
                     onSubmit = { answers, reason, mismatches, elapsed ->
                         val ended = viewModel.submitEndAttempt(answers, reason, mismatches, elapsed)
                         if (ended) {
-                            showEndConfirmation = false
-                            finish()
+                            showEndConfirmation.value = false
+                            finishWithoutAnimation()
                         }
                         ended
                     },
-                    onCancel = { showEndConfirmation = false }
+                    onCancel = { showEndConfirmation.value = false }
                 )
             } else {
                 HyperFocusHomeScreen(
@@ -72,14 +86,28 @@ class HyperFocusHomeActivity : ComponentActivity() {
                     hiddenApps = hiddenApps,
                     emergencyAvailable = emergencyAvailable,
                     onOpenEssential = viewModel::open,
+                    onOpenNeuroFlow = viewModel::openNeuroFlow,
                     onOpenGate = { openHyperFocus(HyperFocusActivity.DESTINATION_GATE) },
                     onEmergencyOpen = viewModel::emergencyOpen,
-                    onDeactivate = { showEndConfirmation = true },
+                    onDeactivate = { if (!isStrictLockActive) showEndConfirmation.value = true },
                     onOpenAllowlistEditor = { openHyperFocus(HyperFocusActivity.DESTINATION_SETUP) },
                     onOpenHomeAppSettings = viewModel::openHomeAppSettings,
-                    badgeCounts = badgeCounts
+                    badgeCounts = badgeCounts,
+                    isStrictLockActive = isStrictLockActive,
+                    homePressSignal = scrollSignal
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handoffGuard.set(false)
+        showEndConfirmation.value = false
+        homePressSignal.intValue += 1
+        if (viewModel.state.value is HomeSurfaceState.HandOff && viewModel.handoffTarget.value != null) {
+            handOffIfAllowed()
         }
     }
 
@@ -89,6 +117,9 @@ class HyperFocusHomeActivity : ComponentActivity() {
         handoffGuard.set(false)
         viewModel.resolveHandoff()
         viewModel.refresh()
+        if (viewModel.state.value is HomeSurfaceState.HandOff && viewModel.handoffTarget.value != null) {
+            handOffIfAllowed()
+        }
     }
 
     override fun onPause() {
@@ -111,19 +142,30 @@ class HyperFocusHomeActivity : ComponentActivity() {
             // setComponent is load-bearing: a bare HOME intent re-resolves through the
             // persistent-preferred rule, which pins HOME at *this* package, and the hand-off would
             // deliver the intent straight back here and loop.
-            startActivity(
-                Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_HOME)
-                    .setComponent(target)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            // New task, not clear task: CLEAR_TASK wipes the launcher's stack, so every hand-off
-            // cold-starts it and the swap is visible as a rebuild rather than a resume.
-            // This window has no business staying behind the launcher it just resumed.
-            finish()
+            val intent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .setComponent(target)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
+            val noAnimOptions = ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle()
+            startActivity(intent, noAnimOptions)
+            finishWithoutAnimation()
         }.onFailure {
             handoffGuard.set(false)
             Log.w(TAG, "Hand-off to ${componentKey(target)} failed", it)
+        }
+    }
+
+    private fun finishWithoutAnimation() {
+        finish()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 

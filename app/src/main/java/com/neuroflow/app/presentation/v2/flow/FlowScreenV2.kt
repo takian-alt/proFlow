@@ -306,29 +306,32 @@ fun FlowScreenV2(
             val budgetMinutes = summaryForPill?.cognitiveBudgetMinutesRemaining
                 ?: (battery * 3).coerceIn(30, 360)
 
+            val energyHubBadge = remember(
+                state.currentEnergyBoostPoints,
+                state.energyBoosterRecommendations.size,
+                state.activePlasmaMg,
+                state.simulationState
+            ) {
+                FlowLayoutPolicy.resolveEnergyHubHighlightBadge(
+                    boostPoints = state.currentEnergyBoostPoints,
+                    boosterRecommendationsCount = state.energyBoosterRecommendations.size,
+                    activePlasmaMg = state.activePlasmaMg,
+                    simulationState = state.simulationState
+                )
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             SlimCircadianEnergyPill(
                 phase = currentPhase,
                 accent = headerAccent,
                 batteryPercent = battery,
                 boostPoints = state.currentEnergyBoostPoints,
+                highlightBadge = energyHubBadge,
                 cognitiveBudgetMinutes = budgetMinutes,
                 isOvertimeActive = summaryForPill?.isOvertimeActive ?: state.isOvertimeActive,
                 isStretchMode = summaryForPill?.isStretchMode ?: false,
                 isCrashWindow = state.isCrashWindow,
                 onClick = { activeQuickSheet = FlowQuickSheet.ENERGY }
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowBioQuickActionStrip(
-                boostPoints = state.currentEnergyBoostPoints,
-                boosterRecommendationsCount = state.energyBoosterRecommendations.size,
-                activePlasmaMg = state.activePlasmaMg,
-                activeBioEventsCount = state.physEventCooldownMinutes.count { it.value > 0 },
-                simulationState = state.simulationState,
-                onOpenBoost = { activeQuickSheet = FlowQuickSheet.BOOST },
-                onOpenBioLog = { activeQuickSheet = FlowQuickSheet.BIO_LOG },
-                onOpenSimulate = { activeQuickSheet = FlowQuickSheet.SIMULATE }
             )
 
             // Flow Spotlight Hero Card (Takeover or Top Action)
@@ -537,11 +540,17 @@ fun FlowScreenV2(
             }
             val showFreshStart = !state.zeroGuiltDismissed &&
                 (state.showZeroGuiltPrompt || (resetPlan != null && resetPlan.tasksPushedToBacklog.isNotEmpty()))
-            val showOvertimeAssistantCard = com.neuroflow.app.domain.assistant.OvertimeAssistantPolicy.shouldShowAssistantCard(
+            val baseOvertimePolicyAllows = com.neuroflow.app.domain.assistant.OvertimeAssistantPolicy.shouldShowAssistantCard(
                 isEveningShutdownTime = state.isEveningShutdownTime,
                 dailyTargetReached = state.dailyTargetReached,
                 isOvertimeActive = state.isOvertimeActive,
                 eveningShutdownDismissed = state.eveningShutdownDismissed
+            )
+            val showOvertimeAssistantCard = FlowLayoutPolicy.shouldShowSecondaryOvertimeBanner(
+                isShutdownCompletedForCycle = state.isShutdownCompletedForCycle,
+                currentPhase = currentPhase,
+                hasActiveTakeoverSlot = activeTakeoverSlot != null,
+                baseOvertimePolicyAllows = baseOvertimePolicyAllows
             )
 
             if (showFreshStart) {
@@ -1173,15 +1182,25 @@ fun FlowScreenV2(
             containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
             dragHandle = null
         ) {
-            when (activeQuickSheet) {
-                FlowQuickSheet.ENERGY -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(bottom = 28.dp)
-                            .testTag("flow_energy_bottom_sheet")
-                    ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                EnergyBioHubTabBar(
+                    selectedTab = activeQuickSheet,
+                    boostPoints = state.currentEnergyBoostPoints,
+                    boosterCount = state.energyBoosterRecommendations.size,
+                    activePlasmaMg = state.activePlasmaMg,
+                    isSimulationActive = state.simulationState.isActive,
+                    onSelectTab = { activeQuickSheet = it }
+                )
+
+                when (activeQuickSheet) {
+                    FlowQuickSheet.ENERGY -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 28.dp)
+                                .testTag("flow_energy_bottom_sheet")
+                        ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1354,7 +1373,8 @@ fun FlowScreenV2(
                     )
                 }
 
-                FlowQuickSheet.NONE -> Unit
+                    FlowQuickSheet.NONE -> Unit
+                }
             }
         }
     }
@@ -1369,11 +1389,111 @@ fun FlowScreenV2(
 }
 
 @Composable
+private fun EnergyBioHubTabBar(
+    selectedTab: FlowQuickSheet,
+    boostPoints: Int,
+    boosterCount: Int,
+    activePlasmaMg: Double,
+    isSimulationActive: Boolean,
+    onSelectTab: (FlowQuickSheet) -> Unit
+) {
+    val tabs = listOf(
+        Triple(FlowQuickSheet.ENERGY, "Curve", null as String?),
+        Triple(
+            FlowQuickSheet.BOOST,
+            "Boost",
+            when {
+                boostPoints > 0 -> "+$boostPoints%"
+                boosterCount > 0 -> "$boosterCount"
+                else -> null
+            }
+        ),
+        Triple(
+            FlowQuickSheet.BIO_LOG,
+            "Bio Log",
+            if (activePlasmaMg >= 10.0) "${activePlasmaMg.toInt()}mg" else null
+        ),
+        Triple(
+            FlowQuickSheet.SIMULATE,
+            "Simulate",
+            if (isSimulationActive) "On" else null
+        )
+    )
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = NeuroFlowPaletteV2.SurfaceCard,
+        border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+            .testTag("energy_bio_hub_tab_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { (tab, label, badge) ->
+                val isSelected = selectedTab == tab
+                val tabAccent = when (tab) {
+                    FlowQuickSheet.ENERGY -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                    FlowQuickSheet.BOOST -> NeuroFlowPaletteV2.OptimalEmerald
+                    FlowQuickSheet.BIO_LOG -> NeuroFlowPaletteV2.ReboundCyan
+                    FlowQuickSheet.SIMULATE -> NeuroFlowPaletteV2.PeakAmber
+                    FlowQuickSheet.NONE -> NeuroFlowThemeV2Colors.TextSecondary
+                }
+                Surface(
+                    onClick = { onSelectTab(tab) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) tabAccent.copy(alpha = 0.18f) else Color.Transparent,
+                    border = if (isSelected) BorderStroke(0.85.dp, tabAccent.copy(alpha = 0.55f)) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("energy_bio_hub_tab_${tab.name.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (isSelected) tabAccent else NeuroFlowThemeV2Colors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (badge != null) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = tabAccent,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SlimCircadianEnergyPill(
     phase: EnergyPhase,
     accent: Color,
     batteryPercent: Int,
     boostPoints: Int,
+    highlightBadge: String?,
     cognitiveBudgetMinutes: Int,
     isOvertimeActive: Boolean,
     isStretchMode: Boolean,
@@ -1411,7 +1531,7 @@ private fun SlimCircadianEnergyPill(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
@@ -1440,16 +1560,24 @@ private fun SlimCircadianEnergyPill(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
-                if (boostPoints > 0) {
+                if (highlightBadge != null) {
+                    val badgeTint = if (boostPoints > 0 || highlightBadge.contains("Boost")) {
+                        NeuroFlowPaletteV2.OptimalEmerald
+                    } else if (highlightBadge.startsWith("Sim")) {
+                        NeuroFlowPaletteV2.PeakAmber
+                    } else {
+                        NeuroFlowPaletteV2.ReboundCyan
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.16f)
+                        color = badgeTint.copy(alpha = 0.15f)
                     ) {
                         Text(
-                            text = "+${boostPoints}%",
+                            text = highlightBadge,
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.ExtraBold,
-                            color = NeuroFlowPaletteV2.OptimalEmerald,
+                            color = badgeTint,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
@@ -1489,13 +1617,13 @@ private fun SlimCircadianEnergyPill(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ShowChart,
-                            contentDescription = "Open 24h energy curve and bio dashboard",
+                            contentDescription = "Open Energy and Bio Hub",
                             tint = accent,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "24h",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            text = "Hub",
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = NeuroFlowThemeV2Colors.TextPrimary
                         )
