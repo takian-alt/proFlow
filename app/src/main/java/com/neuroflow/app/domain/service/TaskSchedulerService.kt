@@ -337,20 +337,23 @@ class DefaultTaskSchedulerService @Inject constructor(
         val nowAnchor = referenceNowMillis ?: snapshot.timestampMillis
 
         // 1. Urgency Vector U in [0..100] with Parkinson's Law ADHD Urgency Ignition + Schedule Proximity
+        // Monotonic invariant: any real deadline strictly outscores every no-deadline task on rawUrgency.
         val postponeBonus = min(12.0, task.postponeCount * 2.5)
         val rawUrgency = if (task.deadlineMillis != null) {
             val hoursRemaining = (task.deadlineMillis - nowAnchor) / 3_600_000.0
             val slackHours = hoursRemaining - (bufferedMins / 60.0)
             val baseLogistic = 100.0 / (1.0 + exp(0.12 * (slackHours - 24.0)))
+            val longHorizonTail = 18.5 + 36.0 * exp(-max(0.0, slackHours) / 96.0)
+            val deadlineBase = max(baseLogistic, longHorizonTail)
             val ignitionBoost = if (slackHours in 0.25..6.0) {
                 12.0 * exp(-((slackHours - 2.5) * (slackHours - 2.5)) / 4.0)
             } else 0.0
             val overdueFloor = if (slackHours <= 0.0) 92.0 else 0.0
-            max(overdueFloor, (baseLogistic + ignitionBoost + postponeBonus).coerceIn(0.0, 100.0))
+            max(overdueFloor, (deadlineBase + ignitionBoost + postponeBonus).coerceIn(18.5, 100.0))
         } else {
             val ageDays = max(0.0, (nowAnchor - task.createdAtMillis) / 86_400_000.0)
-            val noDeadlinePostpone = min(10.0, task.postponeCount * 2.0)
-            min(32.0, 10.0 + 14.0 * (1.0 - exp(-ageDays / 7.0)) + noDeadlinePostpone)
+            val noDeadlinePostpone = min(5.0, task.postponeCount * 1.25)
+            min(16.0, 4.0 + 7.5 * (1.0 - exp(-ageDays / 10.0)) + noDeadlinePostpone)
         }
         val scheduledProximityUrgency = if (task.scheduledStartMillis != null) {
             val hoursUntilStart = (task.scheduledStartMillis - nowAnchor) / 3_600_000.0
@@ -489,12 +492,22 @@ class DefaultTaskSchedulerService @Inject constructor(
             (task.scheduledStartMillis - nowAnchor) <= 48 * 3_600_000.0) ||
             (task.preferredDayStartMillis != null &&
                 (task.preferredDayStartMillis - nowAnchor) <= 36 * 3_600_000.0)
-        val hasUrgentDeadline = task.deadlineMillis != null &&
-            ((task.deadlineMillis - nowAnchor) / 3_600_000.0) <= 48.0
+        val deadlineHoursRemaining = task.deadlineMillis?.let { (it - nowAnchor) / 3_600_000.0 }
+        val hasUrgentDeadline = deadlineHoursRemaining != null && deadlineHoursRemaining <= 48.0
+        val hasNearTermDeadline = deadlineHoursRemaining != null && deadlineHoursRemaining <= 168.0
         val scheduleCommitmentDelta = when {
             task.scheduledStartMillis != null && (task.scheduledStartMillis - nowAnchor) <= 36 * 3_600_000.0 -> 7.5
             hasUpcomingScheduleAnchor -> 4.0
-            !task.isLocked && !hasUrgentDeadline && task.scheduledStartMillis == null && task.preferredDayStartMillis == null -> -6.5
+            !task.isLocked && !hasUrgentDeadline && task.scheduledStartMillis == null && task.preferredDayStartMillis == null -> {
+                when {
+                    hasNearTermDeadline -> {
+                        val t = ((deadlineHoursRemaining - 48.0) / 120.0).coerceIn(0.0, 1.0)
+                        -(0.5 + 2.0 * t)
+                    }
+                    deadlineHoursRemaining != null -> -3.5
+                    else -> -6.5
+                }
+            }
             else -> 0.0
         }
 

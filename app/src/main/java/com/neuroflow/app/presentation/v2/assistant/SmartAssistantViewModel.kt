@@ -186,6 +186,18 @@ class SmartAssistantViewModel @Inject constructor(
             !breakTimer.isActive &&
             !inGlobalPopupCooldown
         ) {
+            val dayEndMillis = dayStartMillis + 24L * 3_600_000L - 1L
+            val boosterCtx = com.neuroflow.app.domain.assistant.EnergyBoosterEngine
+                .buildScheduleBoosterContext(
+                    activeTasks = activeTasks,
+                    nowMillis = nowMillis,
+                    dayStartMillis = dayStartMillis,
+                    dayEndMillis = dayEndMillis
+                )
+                .copy(
+                    isCaffeineCrashWindow = snapshot.phase == EnergyPhase.CRASH,
+                    continuousFocusMinutes = maxOf(recentFocusMinutes, burnoutRiskState.unbrokenLoadMinutes)
+                )
             val recs = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recommendBoosters(
                 prefs = prefs,
                 snapshot = snapshot,
@@ -193,7 +205,8 @@ class SmartAssistantViewModel @Inject constructor(
                 stimulants = todayStimulants,
                 naps = todayNaps,
                 nowMillis = nowMillis,
-                zoneId = zoneId
+                zoneId = zoneId,
+                context = boosterCtx
             )
             com.neuroflow.app.domain.assistant.EnergyBoosterEngine.evaluateAssistantNudge(
                 prefs = prefs,

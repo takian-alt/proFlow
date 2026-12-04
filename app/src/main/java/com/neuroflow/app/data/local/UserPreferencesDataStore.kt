@@ -212,6 +212,7 @@ data class UserPreferences(
     val nextRestCheckInAllowedAtMillis: Long = 0L,
     val lastEnergyBoosterNudgeAtMillis: Long = 0L,
     val snoozedEnergyBoosterUntilMillis: Long = 0L,
+    val boosterAffinityJson: String = "{}",
     val bodyDoublingEnabled: Boolean = false,
     val bodyDoublingIntervalMinutes: Int = 5,
     val bodyDoublingSoundEnabled: Boolean = true,
@@ -380,6 +381,7 @@ class UserPreferencesDataStore @Inject constructor(
         val NEXT_REST_CHECK_IN_ALLOWED_AT_MILLIS = longPreferencesKey("next_rest_check_in_allowed_at_millis")
         val LAST_ENERGY_BOOSTER_NUDGE_AT_MILLIS = longPreferencesKey("last_energy_booster_nudge_at_millis")
         val SNOOZED_ENERGY_BOOSTER_UNTIL_MILLIS = longPreferencesKey("snoozed_energy_booster_until_millis")
+        val BOOSTER_AFFINITY_JSON = stringPreferencesKey("booster_affinity_json")
         val BODY_DOUBLING_ENABLED = booleanPreferencesKey("body_doubling_enabled")
         val BODY_DOUBLING_INTERVAL_MINUTES = intPreferencesKey("body_doubling_interval_minutes")
         val BODY_DOUBLING_SOUND_ENABLED = booleanPreferencesKey("body_doubling_sound_enabled")
@@ -552,6 +554,7 @@ class UserPreferencesDataStore @Inject constructor(
             nextRestCheckInAllowedAtMillis = prefs[Keys.NEXT_REST_CHECK_IN_ALLOWED_AT_MILLIS] ?: 0L,
             lastEnergyBoosterNudgeAtMillis = prefs[Keys.LAST_ENERGY_BOOSTER_NUDGE_AT_MILLIS] ?: 0L,
             snoozedEnergyBoosterUntilMillis = prefs[Keys.SNOOZED_ENERGY_BOOSTER_UNTIL_MILLIS] ?: 0L,
+            boosterAffinityJson = prefs[Keys.BOOSTER_AFFINITY_JSON] ?: "{}",
             bodyDoublingEnabled = prefs[Keys.BODY_DOUBLING_ENABLED] ?: false,
             bodyDoublingIntervalMinutes = (prefs[Keys.BODY_DOUBLING_INTERVAL_MINUTES] ?: 5).coerceIn(1, 30),
             bodyDoublingSoundEnabled = prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] ?: true,
@@ -799,6 +802,7 @@ class UserPreferencesDataStore @Inject constructor(
                 nextRestCheckInAllowedAtMillis = prefs[Keys.NEXT_REST_CHECK_IN_ALLOWED_AT_MILLIS] ?: 0L,
                 lastEnergyBoosterNudgeAtMillis = prefs[Keys.LAST_ENERGY_BOOSTER_NUDGE_AT_MILLIS] ?: 0L,
                 snoozedEnergyBoosterUntilMillis = prefs[Keys.SNOOZED_ENERGY_BOOSTER_UNTIL_MILLIS] ?: 0L,
+                boosterAffinityJson = prefs[Keys.BOOSTER_AFFINITY_JSON] ?: "{}",
                 bodyDoublingEnabled = prefs[Keys.BODY_DOUBLING_ENABLED] ?: false,
                 bodyDoublingIntervalMinutes = (prefs[Keys.BODY_DOUBLING_INTERVAL_MINUTES] ?: 5).coerceIn(1, 30),
                 bodyDoublingSoundEnabled = prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] ?: true,
@@ -978,6 +982,7 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.NEXT_REST_CHECK_IN_ALLOWED_AT_MILLIS] = updated.nextRestCheckInAllowedAtMillis
             prefs[Keys.LAST_ENERGY_BOOSTER_NUDGE_AT_MILLIS] = updated.lastEnergyBoosterNudgeAtMillis
             prefs[Keys.SNOOZED_ENERGY_BOOSTER_UNTIL_MILLIS] = updated.snoozedEnergyBoosterUntilMillis
+            prefs[Keys.BOOSTER_AFFINITY_JSON] = updated.boosterAffinityJson
             prefs[Keys.BODY_DOUBLING_ENABLED] = updated.bodyDoublingEnabled
             prefs[Keys.BODY_DOUBLING_INTERVAL_MINUTES] = updated.bodyDoublingIntervalMinutes.coerceIn(1, 30)
             prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] = updated.bodyDoublingSoundEnabled
@@ -1488,6 +1493,38 @@ class UserPreferencesDataStore @Inject constructor(
         updatePreferences { prefs ->
             prefs.copy(
                 lastEnergyBoosterNudgeAtMillis = maxOf(prefs.lastEnergyBoosterNudgeAtMillis, nowMillis)
+            )
+        }
+    }
+
+    suspend fun recordBoosterCompleted(
+        type: com.neuroflow.app.domain.assistant.EnergyBoosterType,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        updatePreferences { prefs ->
+            prefs.copy(
+                boosterAffinityJson = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recordAffinityEvent(
+                    json = prefs.boosterAffinityJson,
+                    type = type,
+                    completed = true,
+                    nowMillis = nowMillis
+                )
+            )
+        }
+    }
+
+    suspend fun recordBoosterSkipped(
+        type: com.neuroflow.app.domain.assistant.EnergyBoosterType,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        updatePreferences { prefs ->
+            prefs.copy(
+                boosterAffinityJson = com.neuroflow.app.domain.assistant.EnergyBoosterEngine.recordAffinityEvent(
+                    json = prefs.boosterAffinityJson,
+                    type = type,
+                    completed = false,
+                    nowMillis = nowMillis
+                )
             )
         }
     }

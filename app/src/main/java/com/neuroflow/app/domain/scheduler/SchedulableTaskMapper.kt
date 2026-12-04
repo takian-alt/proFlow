@@ -78,13 +78,8 @@ object SchedulableTaskMapper {
         val rawEnjoyment = enjoymentCalibration?.forecast(perTaskAdjustedEnjoyment) ?: perTaskAdjustedEnjoyment
         val calibratedEnjoyment = (rawEnjoyment / 10.0).roundToInt().coerceIn(0, 10)
 
-        val isPart1 = task.id.contains(Regex("""[#_]part1(\D|$)""")) || task.title.contains("(Part 1/")
-        val isPart2Continuation = !isPart1 && (
-            task.id.endsWith("_part2") ||
-            task.id.contains(Regex("""[#_]part[2-9]""")) ||
-            (task.parentTaskId != null && (task.id.contains(Regex("""[#_]part""")) || task.title.contains(Regex("""\((Part|part) \d+/\d+\)""")))) ||
-            task.title.contains(Regex("""\(Part (?!1/)\d+/\d+\)"""))
-        )
+        val isPart1 = isSplitPart1Task(task)
+        val isPart2Continuation = isSplitContinuationTask(task)
 
         val cleanTitle = if (!isPart2Continuation) {
             task.title.replace(Regex("""\s*\(Part \d+/\d+\)"""), "").replace(Regex("""\s*#part\d+"""), "").trim()
@@ -95,8 +90,7 @@ object SchedulableTaskMapper {
         val cleanId = cleanSplitTaskId(task.id)
         val hasContinuationInCandidates = allContextTasks.any { other ->
             other.id != task.id && (
-                other.parentTaskId == task.id ||
-                other.parentTaskId == cleanId ||
+                (isSplitContinuationTask(other) && (other.parentTaskId == task.id || other.parentTaskId == cleanId)) ||
                 other.id == "${task.id}_part2" ||
                 other.id == "${task.id}#part2" ||
                 other.id == "${cleanId}_part2" ||
@@ -122,8 +116,10 @@ object SchedulableTaskMapper {
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .toMutableSet()
+        // Only split-part continuations (e.g., Part 2/N) depend sequentially on parentTaskId.
+        // Goal subtasks share parentTaskId for hierarchy only and must not inflate their parent's dependentCount.
         val parent = task.parentTaskId?.trim().orEmpty()
-        if (parent.isNotBlank() && parent != task.id && !isPart1) {
+        if (parent.isNotBlank() && parent != task.id && isPart2Continuation) {
             parsedPrereqs.add(parent)
         }
         val partMatch = Regex("""[#_]part(\d+)""").find(task.id)
@@ -163,16 +159,18 @@ object SchedulableTaskMapper {
             task.resolveDeadlineEpochMillis()
         }
 
+        // Elevate goalRiskLevel strictly from real schedule/target-date risk (never double-count HIGH goal priority).
         val effectiveGoalRiskLevel = run {
             var risk = task.goalRiskLevel.coerceIn(0, 2)
             if (parentGoal != null) {
-                if (parentGoal.priority == Priority.HIGH) {
-                    risk = maxOf(risk, 1)
-                }
                 val targetDate = parentGoal.targetDate
                 val anchor = dayStartMillis ?: System.currentTimeMillis()
-                if (targetDate != null && targetDate - anchor <= 7L * 24 * 3600_000L) {
-                    risk = maxOf(risk, 2)
+                if (targetDate != null) {
+                    val remainingMillis = targetDate - anchor
+                    when {
+                        remainingMillis <= 7L * 24 * 3600_000L -> risk = maxOf(risk, 2)
+                        remainingMillis <= 14L * 24 * 3600_000L -> risk = maxOf(risk, 1)
+                    }
                 }
             }
             risk
@@ -259,6 +257,21 @@ object SchedulableTaskMapper {
             }
         }
         return counts
+    }
+
+    fun isSplitPart1Task(task: TaskEntity): Boolean =
+        task.id.contains(Regex("""[#_]part1(\D|$)""")) || task.title.contains("(Part 1/", ignoreCase = true)
+
+    fun isSplitContinuationTask(task: TaskEntity): Boolean {
+        if (isSplitPart1Task(task)) return false
+        return task.id.endsWith("_part2") ||
+            task.id.contains(Regex("""[#_]part[2-9]""")) ||
+            (task.parentTaskId != null && (
+                task.id.contains(Regex("""[#_]part""")) ||
+                task.title.contains(Regex("""\((Part|part)\s+\d+/\d+\)""")) ||
+                task.title.contains(Regex("""\bPart\s+[2-9]\b""", RegexOption.IGNORE_CASE))
+            )) ||
+            task.title.contains(Regex("""\(Part\s+(?!1/)\d+/\d+\)""", RegexOption.IGNORE_CASE))
     }
 
     fun cleanSplitTaskId(id: String): String =

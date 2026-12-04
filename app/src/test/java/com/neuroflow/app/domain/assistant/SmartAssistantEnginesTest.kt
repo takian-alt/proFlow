@@ -550,9 +550,10 @@ class SmartAssistantEnginesTest {
             com.neuroflow.app.domain.service.TaskCategory.DEEP_WORK,
             mappedHigh.category
         )
-        assertTrue(
-            "HIGH-priority goal should elevate goalRiskLevel to at least 1",
-            mappedHigh.goalRiskLevel >= 1
+        assertEquals(
+            "HIGH-priority goal without a targetDate must not double-count goalRiskLevel",
+            0,
+            mappedHigh.goalRiskLevel
         )
         assertTrue(
             "Goal-linked step should set hasGoalAlignment",
