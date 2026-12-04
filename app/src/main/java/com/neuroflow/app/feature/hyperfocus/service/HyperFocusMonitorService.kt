@@ -77,9 +77,19 @@ class HyperFocusMonitorService : Service() {
                 }
 
                 val now = System.currentTimeMillis()
+                val elapsedRealtime = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
+                if (prefs.activeBreakPassExpiresAtMillis != null &&
+                    !com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isBreakPassActive(prefs, now)
+                ) {
+                    hyperFocusManager.expirePassIfDue(now)
+                }
                 if (prefs.sessionMode == com.neuroflow.app.domain.model.HyperFocusSessionMode.TIME_BASED) {
-                    val endsAt = prefs.sessionEndsAtMillis
-                    if (endsAt != null && endsAt <= now) {
+                    if (com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isSessionExpired(
+                            prefs = prefs,
+                            nowWallMillis = now,
+                            nowElapsedRealtimeMillis = elapsedRealtime
+                        )
+                    ) {
                         hyperFocusManager.deactivate()
                         stopSelf()
                         break

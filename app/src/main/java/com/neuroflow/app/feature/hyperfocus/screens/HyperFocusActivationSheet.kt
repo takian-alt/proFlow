@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -376,34 +377,188 @@ private fun ActivationSheetContent(
 
         HorizontalDivider()
 
-        // Confirmation field
-        OutlinedTextField(
-            value = confirmText,
-            onValueChange = { confirmText = it },
-            label = { Text("Type FOCUS to confirm") },
-            supportingText = { Text("This action is hard to reverse during a session.") },
-            singleLine = true,
-            isError = confirmText.isNotEmpty() && confirmText != "FOCUS",
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
+        // Lock Strictness Selector (Pre-session choice: Strict Lock vs Standard)
+        if (!prefs.isActive) {
+            var strictLockSelected by remember(prefs.preferredStrictLock) {
+                mutableStateOf(prefs.preferredStrictLock)
+            }
 
-        // The tiers are global (B2): this sheet confirms a session, it no longer chooses apps.
-        Text(
-            text = if (essentialCount == 0) {
-                "No essential apps pinned. Pin at least one app as essential in the allowlist editor " +
-                    "before starting — a session whose home has no icons has nowhere to hand you back to."
-            } else {
-                "Blocking everything except $essentialCount essential apps and the " +
-                    "${prefs.allowedPackages.size} you allowed behind the gate. Hidden apps need a pass."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (essentialCount == 0) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth()
-        )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Lock Enforcement",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val strictBorder = if (strictLockSelected) {
+                        androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
+                    } else {
+                        androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Surface(
+                        onClick = {
+                            strictLockSelected = true
+                            viewModel.setPreferredStrictLock(true)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (strictLockSelected) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        },
+                        border = strictBorder,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("hf_lock_mode_strict")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Strict Lock",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (strictLockSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Unbreakable until done. Freezes allowlist & blocks Settings.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
 
-        if (prefs.isActive) {
+                    val standardBorder = if (!strictLockSelected) {
+                        androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    } else {
+                        androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Surface(
+                        onClick = {
+                            strictLockSelected = false
+                            viewModel.setPreferredStrictLock(false)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (!strictLockSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        },
+                        border = standardBorder,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("hf_lock_mode_standard")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Standard",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (!strictLockSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Flexible shield. Can turn off early or adjust apps anytime.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (sessionMode == HyperFocusSessionMode.TIME_BASED) {
+                    val reachableBreaks = com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.MILESTONES
+                        .filter { selectedDurationMinutes >= it.requiredFocusMinutes }
+                    val rewardPreviewText = if (reachableBreaks.isEmpty()) {
+                        "Science rewards unlock starting at 25m focus (Pomodoro sprint -> 5m break pass)."
+                    } else {
+                        val labels = reachableBreaks.joinToString(" · ") { "${it.requiredFocusMinutes}m -> ${it.breakMinutes}m break" }
+                        "Ultradian break passes unlocked: $labels"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = rewardPreviewText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            // Confirmation field
+            OutlinedTextField(
+                value = confirmText,
+                onValueChange = { confirmText = it },
+                label = { Text("Type FOCUS to confirm") },
+                supportingText = {
+                    Text(
+                        if (strictLockSelected) {
+                            "Strict Lock cannot be turned off early once started."
+                        } else {
+                            "Standard mode can be turned off early if needed."
+                        }
+                    )
+                },
+                singleLine = true,
+                isError = confirmText.isNotEmpty() && confirmText != "FOCUS",
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // The tiers are global (B2): this sheet confirms a session, it no longer chooses apps.
+            Text(
+                text = if (essentialCount == 0) {
+                    "No essential apps pinned. Pin at least one app as essential in the allowlist editor " +
+                        "before starting — a session whose home has no icons has nowhere to hand you back to."
+                } else {
+                    "Blocking everything except $essentialCount essential apps and the " +
+                        "${prefs.allowedPackages.size} you allowed behind the gate. Hidden apps need a pass."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (essentialCount == 0) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    if (sessionMode == HyperFocusSessionMode.TIME_BASED) {
+                        viewModel.activateTimed(selectedDurationMinutes, strictLock = strictLockSelected)
+                    } else {
+                        val selectedTasks = selectedTaskIds.filter { it.value }.keys.toSet()
+                        viewModel.activate(selectedTasks, strictLock = strictLockSelected)
+                    }
+                },
+                enabled = confirmText == "FOCUS" && essentialCount > 0 &&
+                    (sessionMode == HyperFocusSessionMode.TIME_BASED || (hasActiveTasks && selectedTaskCount > 0)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                val lockSuffix = if (strictLockSelected) "Strict Lock" else "Standard"
+                val label = if (sessionMode == HyperFocusSessionMode.TIME_BASED) {
+                    "Start ${selectedDurationMinutes}m $lockSuffix"
+                } else {
+                    "Start HyperFocus ($lockSuffix)"
+                }
+                Text(label, fontWeight = FontWeight.Bold)
+            }
+        } else {
             if (prefs.sessionMode == HyperFocusSessionMode.TIME_BASED) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -411,7 +566,7 @@ private fun ActivationSheetContent(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Text(
-                        text = "⏱️ A time-based focus lock is currently active. Target tasks can only be added to task-based focus sessions.",
+                        text = "A time-based focus lock is currently active. Target tasks can only be added to task-based focus sessions.",
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(14.dp)
@@ -430,32 +585,8 @@ private fun ActivationSheetContent(
                         .fillMaxWidth()
                         .height(50.dp)
                 ) {
-                    Text("Add $selectedTaskCount Task(s) to Focus Session 🔒", fontWeight = FontWeight.Bold)
+                    Text("Add $selectedTaskCount Task(s) to Focus Session", fontWeight = FontWeight.Bold)
                 }
-            }
-        } else {
-            Button(
-                onClick = {
-                    if (sessionMode == HyperFocusSessionMode.TIME_BASED) {
-                        viewModel.activateTimed(selectedDurationMinutes)
-                    } else {
-                        val selectedTasks = selectedTaskIds.filter { it.value }.keys.toSet()
-                        viewModel.activate(selectedTasks)
-                    }
-                },
-                enabled = confirmText == "FOCUS" && essentialCount > 0 &&
-                    (sessionMode == HyperFocusSessionMode.TIME_BASED || (hasActiveTasks && selectedTaskCount > 0)),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                val label = if (sessionMode == HyperFocusSessionMode.TIME_BASED) {
-                    "Activate ${selectedDurationMinutes}m Focus Lock"
-                } else {
-                    "Activate Hyper Focus 🔒"
-                }
-                Text(label, fontWeight = FontWeight.Bold)
             }
         }
 

@@ -40,6 +40,7 @@ import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.formatCountdown
 import com.neuroflow.app.data.local.entity.formatDisplayLabel
 import com.neuroflow.app.data.local.entity.parsedAlertSpecs
+import com.neuroflow.app.data.local.entity.resolveEventEpochMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.domain.assistant.EveningShutdownSummary
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
@@ -61,161 +62,197 @@ fun FlowUpcomingRemindersStrip(
 ) {
     if (reminders.isEmpty()) return
 
+    var expanded by remember { mutableStateOf(false) }
+    val nextReminder = remember(reminders, nowMillis) {
+        reminders.minByOrNull { it.resolveEventEpochMillis() } ?: reminders.first()
+    }
+    val nextCountdown = remember(nextReminder, nowMillis) {
+        nextReminder.formatCountdown(nowMillis = nowMillis)
+    }
+    val pillAccent = when {
+        nextCountdown.isPast -> NeuroFlowThemeV2Colors.RoseCoral
+        nextCountdown.isUrgent -> NeuroFlowPaletteV2.PeakAmber
+        else -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("flow_reminders_strip"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
+        Surface(
+            onClick = { expanded = !expanded },
+            shape = RoundedCornerShape(14.dp),
+            color = NeuroFlowPaletteV2.SurfaceCard,
+            border = BorderStroke(
+                width = 0.85.dp,
+                color = pillAccent.copy(alpha = if (nextCountdown.isUrgent || nextCountdown.isPast) 0.50f else 0.30f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 16.dp)
+                .heightIn(min = 48.dp)
+                .testTag("flow_reminders_compact_pill")
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Default.NotificationsActive,
-                    contentDescription = null,
-                    tint = NeuroFlowPaletteV2.PeakAmber,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "UPCOMING REMINDERS",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.8.sp,
-                    color = NeuroFlowThemeV2Colors.TextSecondary
-                )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = NeuroFlowPaletteV2.SurfaceElevated
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsActive,
+                        contentDescription = null,
+                        tint = pillAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = pillAccent.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "${reminders.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = pillAccent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                     Text(
-                        text = "${reminders.size}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Bold,
+                        text = "${nextReminder.title} · ${nextCountdown.badgeText}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = NeuroFlowThemeV2Colors.TextPrimary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    IconButton(
+                        onClick = onAddReminderClick,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("flow_add_reminder_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add reminder",
+                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = if (expanded) "Hide" else "Show",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier.padding(end = 10.dp)
                     )
                 }
             }
-
-            TextButton(
-                onClick = onAddReminderClick,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("flow_add_reminder_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add reminder",
-                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(modifier = Modifier.width(3.dp))
-                Text(
-                    text = "Add",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                )
-            }
         }
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(reminders, key = { it.id }) { reminder ->
-                val countdown = remember(reminder, nowMillis) {
-                    reminder.formatCountdown(nowMillis = nowMillis)
-                }
-                val categoryAccent = reminderCategoryAccent(reminder.category)
-                val badgeAccent = when {
-                    countdown.isPast -> NeuroFlowThemeV2Colors.RoseCoral
-                    countdown.isUrgent -> NeuroFlowPaletteV2.PeakAmber
-                    else -> categoryAccent
-                }
+        androidx.compose.animation.AnimatedVisibility(visible = expanded) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(reminders, key = { it.id }) { reminder ->
+                    val countdown = remember(reminder, nowMillis) {
+                        reminder.formatCountdown(nowMillis = nowMillis)
+                    }
+                    val categoryAccent = reminderCategoryAccent(reminder.category)
+                    val badgeAccent = when {
+                        countdown.isPast -> NeuroFlowThemeV2Colors.RoseCoral
+                        countdown.isUrgent -> NeuroFlowPaletteV2.PeakAmber
+                        else -> categoryAccent
+                    }
 
-                Surface(
-                    onClick = { onReminderClick(reminder) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = NeuroFlowPaletteV2.SurfaceCard,
-                    border = BorderStroke(
-                        width = 0.85.dp,
-                        color = badgeAccent.copy(alpha = if (countdown.isUrgent) 0.55f else 0.28f)
-                    ),
-                    modifier = Modifier
-                        .widthIn(min = 176.dp, max = 232.dp)
-                        .heightIn(min = 66.dp)
-                        .testTag("flow_reminder_card_${reminder.id}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        onClick = { onReminderClick(reminder) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = NeuroFlowPaletteV2.SurfaceCard,
+                        border = BorderStroke(
+                            width = 0.85.dp,
+                            color = badgeAccent.copy(alpha = if (countdown.isUrgent) 0.55f else 0.28f)
+                        ),
+                        modifier = Modifier
+                            .widthIn(min = 176.dp, max = 232.dp)
+                            .heightIn(min = 66.dp)
+                            .testTag("flow_reminder_card_${reminder.id}")
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = reminderCategoryIcon(reminder.category),
-                                    contentDescription = reminder.category.displayName,
-                                    tint = categoryAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = reminder.category.shortLabel.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = categoryAccent,
-                                    letterSpacing = 0.4.sp
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = reminderCategoryIcon(reminder.category),
+                                        contentDescription = reminder.category.displayName,
+                                        tint = categoryAccent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = reminder.category.shortLabel.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = categoryAccent,
+                                        letterSpacing = 0.4.sp
+                                    )
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = badgeAccent.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = countdown.badgeText,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = badgeAccent,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = badgeAccent.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = countdown.badgeText,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = badgeAccent,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = reminder.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NeuroFlowThemeV2Colors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Text(
+                                text = countdown.detailText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeuroFlowThemeV2Colors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-
-                        Text(
-                            text = reminder.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NeuroFlowThemeV2Colors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        Text(
-                            text = countdown.detailText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeuroFlowThemeV2Colors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }

@@ -71,10 +71,12 @@ fun FocusHyperFocusShieldChip(
     feedbackMessage: String?,
     onToggleShield: () -> Unit,
     onOpenRules: () -> Unit,
+    isStrictLockActive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val accentColor by animateColorAsState(
         targetValue = when {
+            isActive && isStrictLockActive -> NeuroFlowThemeV2Colors.RoseCoral
             isActive -> NeuroFlowPaletteV2.OptimalEmerald
             !isBlockerEnabled -> NeuroFlowThemeV2Colors.WarmAmber
             else -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
@@ -84,6 +86,7 @@ fun FocusHyperFocusShieldChip(
     )
     val containerColor by animateColorAsState(
         targetValue = when {
+            isActive && isStrictLockActive -> NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f)
             isActive -> NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.14f)
             !isBlockerEnabled -> NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.10f)
             else -> NeuroFlowThemeV2Colors.SlateSurfaceAlt.copy(alpha = 0.90f)
@@ -93,6 +96,7 @@ fun FocusHyperFocusShieldChip(
     )
     val borderColor by animateColorAsState(
         targetValue = when {
+            isActive && isStrictLockActive -> NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.55f)
             isActive -> NeuroFlowPaletteV2.OptimalEmerald.copy(alpha = 0.55f)
             !isBlockerEnabled -> NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.40f)
             else -> NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.70f)
@@ -104,7 +108,7 @@ fun FocusHyperFocusShieldChip(
     val labelText = buildString {
         when {
             isActive -> {
-                append("HyperFocus On")
+                append(if (isStrictLockActive) "Strict Lock" else "HyperFocus On")
                 if (remainingSeconds != null && remainingSeconds > 0L) {
                     append(" · ")
                     append(formatHyperFocusCountdown(remainingSeconds))
@@ -143,7 +147,11 @@ fun FocusHyperFocusShieldChip(
                         .clip(RoundedCornerShape(topStart = 50.dp, bottomStart = 50.dp))
                         .clickable(
                             role = Role.Switch,
-                            onClickLabel = if (isActive) "Turn off HyperFocus shield" else "Turn on HyperFocus shield",
+                            onClickLabel = when {
+                                isActive && isStrictLockActive -> "Strict Lock active"
+                                isActive -> "Turn off HyperFocus shield"
+                                else -> "Turn on HyperFocus shield"
+                            },
                             onClick = onToggleShield
                         )
                         .heightIn(min = 48.dp)
@@ -220,7 +228,9 @@ fun FocusHyperFocusSetupSheet(
     onAutoBlockAndStart: () -> Unit,
     onStartAnyway: () -> Unit,
     onOpenRules: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    strictLockSelected: Boolean = true,
+    onSelectStrictLock: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -371,6 +381,88 @@ fun FocusHyperFocusSetupSheet(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+                }
+            }
+
+            // Strict Lock vs Standard selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = { onSelectStrictLock(true) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (strictLockSelected) {
+                        NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.14f)
+                    } else {
+                        NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                    },
+                    border = BorderStroke(
+                        width = if (strictLockSelected) 1.5.dp else 1.dp,
+                        color = if (strictLockSelected) {
+                            NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.65f)
+                        } else {
+                            NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("focus_hf_mode_strict")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Strict Lock",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (strictLockSelected) NeuroFlowThemeV2Colors.RoseCoral else NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                        Text(
+                            text = "No early exit · Freezes apps & Settings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { onSelectStrictLock(false) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (!strictLockSelected) {
+                        NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.16f)
+                    } else {
+                        NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                    },
+                    border = BorderStroke(
+                        width = if (!strictLockSelected) 1.5.dp else 1.dp,
+                        color = if (!strictLockSelected) {
+                            NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.7f)
+                        } else {
+                            NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("focus_hf_mode_standard")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Standard",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (!strictLockSelected) NeuroFlowThemeV2Colors.ElectricIndigoGlow else NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                        Text(
+                            text = "Flexible · Turn off anytime",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
                     }
                 }
             }

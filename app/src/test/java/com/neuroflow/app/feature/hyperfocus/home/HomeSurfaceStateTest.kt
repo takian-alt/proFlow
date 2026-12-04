@@ -98,4 +98,32 @@ class HomeSurfaceStateTest : StringSpec({
         showsOffPlaceholder(handoffResolved = true, canHandOff = true) shouldBe false
         showsOffPlaceholder(handoffResolved = true, canHandOff = false) shouldBe true
     }
+
+    "HFH-9: time-based session surfaces remaining seconds and active break pass cleanly" {
+        val startWall = NOW - 10 * 60_000L
+        val timedPrefs = HyperFocusPreferences(
+            isActive = true,
+            sessionMode = com.neuroflow.app.domain.model.HyperFocusSessionMode.TIME_BASED,
+            sessionDurationMinutes = 30,
+            sessionStartedAtMillis = startWall,
+            sessionEndsAtMillis = startWall + 30 * 60_000L,
+            essentialPackages = setOf("com.todoist")
+        )
+        val timedState = homeSurfaceStateOf(timedPrefs, LABELS, EXEMPT, SELF, NOW)
+            as HomeSurfaceState.Active
+        timedState.isTimeBasedMode shouldBe true
+        timedState.isBreakPassActive shouldBe false
+        timedState.sessionRemainingSeconds shouldBe 20 * 60L
+
+        val breakPrefs = timedPrefs.copy(
+            activeBreakPassTier = com.neuroflow.app.domain.model.RewardTier.MICRO,
+            activeBreakPassStartedAtMillis = NOW - 60_000L,
+            activeBreakPassExpiresAtMillis = NOW + 4 * 60_000L
+        )
+        val breakState = homeSurfaceStateOf(breakPrefs, LABELS, EXEMPT, SELF, NOW)
+            as HomeSurfaceState.Active
+        breakState.isBreakPassActive shouldBe true
+        breakState.passSecondsRemaining shouldBe 4 * 60L
+        breakState.passPackage.shouldBeNull()
+    }
 })

@@ -44,7 +44,7 @@ class HyperFocusEndGateTest : StringSpec({
         Dispatchers.resetMain()
     }
 
-    class Fixture {
+    class Fixture(strictLockEnabled: Boolean = false) {
         val context = mockk<Context>(relaxed = true)
         val dataStore = mockk<HyperFocusDataStore>(relaxed = true)
         val manager = mockk<HyperFocusManager>(relaxed = true)
@@ -54,10 +54,11 @@ class HyperFocusEndGateTest : StringSpec({
         val resolver = mockk<RealHomeResolver>(relaxed = true)
 
         init {
+            val prefs = HyperFocusPreferences(isActive = true, strictLockEnabled = strictLockEnabled)
             every { context.packageName } returns "com.neuroflow.app"
-            every { dataStore.flow } returns
-                MutableStateFlow(HyperFocusPreferences(isActive = true))
-            coEvery { dataStore.current() } returns HyperFocusPreferences(isActive = true)
+            every { dataStore.flow } returns MutableStateFlow(prefs)
+            coEvery { dataStore.current() } returns prefs
+            coEvery { manager.requestManualDeactivate() } returns !strictLockEnabled
             coEvery { catalog.launchableApps() } returns emptyList()
             coEvery { systemExempt.packages() } returns emptySet()
         }
@@ -93,7 +94,7 @@ class HyperFocusEndGateTest : StringSpec({
                 grantSource = GateGrantSource.ABANDONED
             )
         }
-        coVerify(exactly = 1) { fixture.manager.deactivate() }
+        coVerify(exactly = 1) { fixture.manager.requestManualDeactivate() }
     }
 
     "EG-2: a wrong answer with no mismatches yet is refused" {
@@ -107,7 +108,7 @@ class HyperFocusEndGateTest : StringSpec({
         ) shouldBe false
         testDispatcher.scheduler.runCurrent()
 
-        coVerify(exactly = 0) { fixture.manager.deactivate() }
+        coVerify(exactly = 0) { fixture.manager.requestManualDeactivate() }
     }
 
     "EG-3: no written reason means no exit, however correct the answer" {
@@ -117,7 +118,7 @@ class HyperFocusEndGateTest : StringSpec({
         fixture.viewModel.submitEndAttempt(answer, "short", mismatchCount = 0, elapsedMillis = ready) shouldBe false
         testDispatcher.scheduler.runCurrent()
 
-        coVerify(exactly = 0) { fixture.manager.deactivate() }
+        coVerify(exactly = 0) { fixture.manager.requestManualDeactivate() }
     }
 
     "EG-4: the attention floor holds even on a perfect answer" {
@@ -127,7 +128,7 @@ class HyperFocusEndGateTest : StringSpec({
         fixture.viewModel.submitEndAttempt(answer, reason, mismatchCount = 0, elapsedMillis = ready - 1) shouldBe false
         testDispatcher.scheduler.runCurrent()
 
-        coVerify(exactly = 0) { fixture.manager.deactivate() }
+        coVerify(exactly = 0) { fixture.manager.requestManualDeactivate() }
     }
 
     "EG-5: three mismatches still let the user out" {
@@ -141,6 +142,18 @@ class HyperFocusEndGateTest : StringSpec({
         ) shouldBe true
         testDispatcher.scheduler.runCurrent()
 
-        coVerify(exactly = 1) { fixture.manager.deactivate() }
+        coVerify(exactly = 1) { fixture.manager.requestManualDeactivate() }
+    }
+
+    "EG-6: strict lock refuses end attempts even with a valid answer and reason" {
+        val fixture = Fixture(strictLockEnabled = true)
+        testDispatcher.scheduler.runCurrent()
+        val answer = fixture.viewModel.endGateTask.value.expected
+
+        fixture.viewModel.submitEndAttempt(answer, reason, mismatchCount = 0, elapsedMillis = ready) shouldBe false
+        testDispatcher.scheduler.runCurrent()
+
+        coVerify(exactly = 0) { fixture.manager.requestManualDeactivate() }
+        coVerify(exactly = 0) { fixture.manager.deactivate() }
     }
 })

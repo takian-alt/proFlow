@@ -70,17 +70,38 @@ class HyperFocusViewModel @Inject constructor(
         }
     }
 
+    private fun currentElapsedRealtimeOrNull(): Long? =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
+
+    val ultradianProgress: StateFlow<com.neuroflow.app.feature.hyperfocus.domain.UltradianProgressSnapshot> =
+        combine(tickerFlow, hyperFocusDataStore.flow) { _, prefs ->
+            com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.evaluateSnapshot(
+                prefs = prefs,
+                nowWallMillis = System.currentTimeMillis(),
+                nowElapsedRealtimeMillis = currentElapsedRealtimeOrNull()
+            )
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.evaluateSnapshot(
+                prefs = HyperFocusPreferences(),
+                nowWallMillis = 0L,
+                nowElapsedRealtimeMillis = null
+            )
+        )
+
     val progress: StateFlow<HyperFocusProgress> = combine(
         hyperFocusDataStore.flow,
-        taskRepository.observeCompletedTasks()
-    ) { prefs, completedTasks ->
+        taskRepository.observeCompletedTasks(),
+        ultradianProgress
+    ) { prefs, completedTasks, ultradian ->
         if (prefs.sessionMode == HyperFocusSessionMode.TIME_BASED) {
             return@combine HyperFocusProgress(
-                completedSinceActivation = 0,
-                totalTarget = 0,
-                currentTier = RewardTier.NONE,
-                fraction = 0f,
-                tasksToNextTier = 0
+                completedSinceActivation = ultradian.pureFocusMinutes,
+                totalTarget = ultradian.sessionDurationMinutes,
+                currentTier = ultradian.highestEarnedTier,
+                fraction = ultradian.progressFraction,
+                tasksToNextTier = ultradian.minutesToNextMilestone
             )
         }
 
@@ -118,11 +139,11 @@ class HyperFocusViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val sessionSecondsRemaining: StateFlow<Long?> = combine(tickerFlow, hyperFocusDataStore.flow) { _, prefs ->
-        if (!prefs.isActive || prefs.sessionMode != HyperFocusSessionMode.TIME_BASED) {
-            return@combine null
-        }
-        val endsAt = prefs.sessionEndsAtMillis ?: return@combine null
-        ((endsAt - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+        com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.computeRemainingSessionSeconds(
+            prefs = prefs,
+            nowWallMillis = System.currentTimeMillis(),
+            nowElapsedRealtimeMillis = currentElapsedRealtimeOrNull()
+        )
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -152,17 +173,43 @@ class HyperFocusViewModel @Inject constructor(
 
         viewModelScope.launch {
             hyperFocusDataStore.flow
-                .map { prefs -> Triple(prefs.isActive, prefs.sessionMode, prefs.sessionEndsAtMillis) }
+                .map { prefs ->
+                    Triple(
+                        prefs.isActive && prefs.sessionMode == HyperFocusSessionMode.TIME_BASED,
+                        prefs.sessionEndsAtMillis,
+                        prefs.activeBreakPassExpiresAtMillis
+                    )
+                }
                 .distinctUntilChanged()
-                .collectLatest { (isActive, mode, endsAt) ->
-                    if (!isActive || mode != HyperFocusSessionMode.TIME_BASED || endsAt == null) {
-                        return@collectLatest
+                .collectLatest { (isTimedActive, _, _) ->
+                    if (!isTimedActive) return@collectLatest
+                    while (true) {
+                        val prefs = hyperFocusDataStore.current()
+                        val now = System.currentTimeMillis()
+                        val elapsedRealtime = currentElapsedRealtimeOrNull()
+                        if (!prefs.isActive || prefs.sessionMode != HyperFocusSessionMode.TIME_BASED) break
+                        if (prefs.activeBreakPassExpiresAtMillis != null &&
+                            !com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isBreakPassActive(prefs, now)
+                        ) {
+                            hyperFocusManager.expirePassIfDue(now)
+                        }
+                        if (com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine.isSessionExpired(
+                                prefs = prefs,
+                                nowWallMillis = now,
+                                nowElapsedRealtimeMillis = elapsedRealtime
+                            )
+                        ) {
+                            hyperFocusManager.deactivate()
+                            break
+                        }
+                        val remainingSeconds = com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine
+                            .computeRemainingSessionSeconds(prefs, now, elapsedRealtime)
+                            ?: break
+                        val breakLeft = com.neuroflow.app.feature.hyperfocus.domain.UltradianTimeRewardEngine
+                            .breakPassSecondsRemaining(prefs, now)
+                        val waitSeconds = minOf(remainingSeconds.coerceAtLeast(1L), (breakLeft ?: remainingSeconds).coerceAtLeast(1L))
+                        delay(minOf(waitSeconds, 30L) * 1_000L)
                     }
-                    val remainingMillis = (endsAt - System.currentTimeMillis()).coerceAtLeast(0L)
-                    if (remainingMillis > 0L) {
-                        delay(remainingMillis)
-                    }
-                    hyperFocusManager.deactivate()
                 }
         }
     }
@@ -324,8 +371,19 @@ class HyperFocusViewModel @Inject constructor(
         _activationMessage.value = null
     }
 
+    fun setPreferredStrictLock(strictLock: Boolean) {
+        viewModelScope.launch {
+            hyperFocusDataStore.update { it.copy(preferredStrictLock = strictLock) }
+        }
+    }
+
     fun saveAllowlist(essential: Set<String>, allowed: Set<String>) {
         viewModelScope.launch {
+            val current = hyperFocusDataStore.current()
+            if (!com.neuroflow.app.feature.hyperfocus.domain.HyperFocusStrictLockPolicy.canEditAllowlist(current)) {
+                _activationMessage.value = "App allowlist is frozen while Strict Lock is active."
+                return@launch
+            }
             hyperFocusDataStore.update { applyDraft(it, AllowlistDraft(essential, allowed)) }
             if (hyperFocusDataStore.current().isActive) {
                 hyperFocusManager.resyncSuspension(true)
@@ -343,8 +401,12 @@ class HyperFocusViewModel @Inject constructor(
 
     fun deactivateSession() {
         viewModelScope.launch {
-            hyperFocusManager.deactivate()
-            _activationMessage.value = null
+            val didDeactivate = hyperFocusManager.requestManualDeactivate()
+            if (didDeactivate) {
+                _activationMessage.value = null
+            } else {
+                _activationMessage.value = "Strict Lock is active — unlocks automatically when finished."
+            }
         }
     }
 
@@ -364,7 +426,7 @@ class HyperFocusViewModel @Inject constructor(
         ActivationRejection.EmptySurface -> "Keep at least one app allowed before starting HyperFocus."
     }
 
-    fun activate(selectedTaskIds: Set<String>) {
+    fun activate(selectedTaskIds: Set<String>, strictLock: Boolean = hyperFocusPrefs.value.preferredStrictLock) {
         viewModelScope.launch {
             // Before the guard, not after: an install whose tiers were never derived would otherwise
             // be refused with "pin at least one app as essential" on a screen that has nothing to pin.
@@ -380,7 +442,8 @@ class HyperFocusViewModel @Inject constructor(
                     } else {
                         hyperFocusManager.activate(
                             dailyTaskTarget = normalized.size,
-                            lockedTaskIds = normalized
+                            lockedTaskIds = normalized,
+                            strictLock = strictLock
                         )
                     }
                 }
@@ -388,13 +451,13 @@ class HyperFocusViewModel @Inject constructor(
         }
     }
 
-    fun activateTimed(durationMinutes: Int) {
+    fun activateTimed(durationMinutes: Int, strictLock: Boolean = hyperFocusPrefs.value.preferredStrictLock) {
         viewModelScope.launch {
             allowlistMigrationRunner.runIfNeeded()
             val prefs = hyperFocusDataStore.current()
             when (val decision = decideActivation(prefs, SystemExempt.STATIC, selfPackage)) {
                 is ActivationDecision.Rejected -> _activationMessage.value = rejectionText(decision.reason)
-                ActivationDecision.Allowed -> hyperFocusManager.activateTimed(durationMinutes)
+                ActivationDecision.Allowed -> hyperFocusManager.activateTimed(durationMinutes, strictLock = strictLock)
             }
         }
     }
@@ -405,10 +468,19 @@ class HyperFocusViewModel @Inject constructor(
         }
     }
 
+    fun resumeFromBreakPassEarly() {
+        viewModelScope.launch {
+            hyperFocusManager.resumeFromBreakPassEarly()
+        }
+    }
+
     fun claimRewardForTier(tier: RewardTier) {
         viewModelScope.launch {
             val prefs = hyperFocusDataStore.current()
-            if (prefs.sessionMode == HyperFocusSessionMode.TIME_BASED) return@launch
+            if (prefs.sessionMode == HyperFocusSessionMode.TIME_BASED) {
+                hyperFocusManager.claimTimeBasedBreakPass(tier)
+                return@launch
+            }
             val sessionId = prefs.sessionId ?: return@launch
             val currentProgress = progress.value
 

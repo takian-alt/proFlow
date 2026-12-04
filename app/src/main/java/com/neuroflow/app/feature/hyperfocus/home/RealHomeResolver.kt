@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,18 +18,44 @@ import javax.inject.Singleton
 class RealHomeResolver @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    @Volatile
+    private var cachedCandidates: List<ComponentName> = emptyList()
+
+    @Volatile
+    private var cachedAtElapsedMs: Long = 0L
+
     fun candidates(): List<ComponentName> {
+        val now = SystemClock.elapsedRealtime()
+        val warm = cachedCandidates
+        if (warm.isNotEmpty() && (now - cachedAtElapsedMs) < CANDIDATE_CACHE_TTL_MS) {
+            return warm
+        }
+        return queryFreshCandidates()
+    }
+
+    fun queryFreshCandidates(): List<ComponentName> {
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val flags = PackageManager.MATCH_ALL
         val queried = context.packageManager.queryIntentActivities(home, flags)
             .ifEmpty { context.packageManager.queryIntentActivities(home, 0) }
-        return queried
+        val resolved = queried
             .mapNotNull { info ->
                 info.activityInfo?.let { ComponentName(it.packageName, it.name) }
             }
             .distinctBy { it.packageName }
+        cachedCandidates = resolved
+        cachedAtElapsedMs = SystemClock.elapsedRealtime()
+        return resolved
     }
 
     fun handoff(storedKey: String?): ComponentName? =
         pickHandoff(candidates(), storedKey, context.packageName)
+
+    fun invalidateCache() {
+        cachedAtElapsedMs = 0L
+    }
+
+    companion object {
+        private const val CANDIDATE_CACHE_TTL_MS = 30_000L
+    }
 }
