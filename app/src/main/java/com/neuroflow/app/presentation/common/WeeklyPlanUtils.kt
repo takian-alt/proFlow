@@ -10,7 +10,7 @@ import com.neuroflow.app.data.local.entity.resolveDeadlineEpochMillis
 import com.neuroflow.app.domain.model.ProtectedTimeSlot
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.scheduler.ProtectedSlotClock
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowColors
 import java.util.Calendar
 
 fun getWeekDays(referenceMillis: Long = System.currentTimeMillis()): List<Long> {
@@ -66,21 +66,23 @@ fun isProtectedSlotOnDay(slot: ProtectedTimeSlot, dayMillis: Long): Boolean {
 
 @Composable
 fun getQuadrantBgColor(quadrant: Quadrant): Color {
+    val colors = LocalNeuroFlowColors.current
     return when (quadrant) {
-        Quadrant.DO_FIRST  -> NeuroFlowColors.DoFirstBg
-        Quadrant.SCHEDULE  -> NeuroFlowColors.ScheduleBg
-        Quadrant.DELEGATE  -> NeuroFlowColors.DelegateBg
-        Quadrant.ELIMINATE -> NeuroFlowColors.EliminateBg
+        Quadrant.DO_FIRST  -> colors.energyLowContainer
+        Quadrant.SCHEDULE  -> colors.energyPeakContainer
+        Quadrant.DELEGATE  -> colors.energyModerateContainer
+        Quadrant.ELIMINATE -> colors.surfaceElevated
     }
 }
 
 @Composable
 fun getQuadrantTextColor(quadrant: Quadrant): Color {
+    val colors = LocalNeuroFlowColors.current
     return when (quadrant) {
-        Quadrant.DO_FIRST  -> NeuroFlowColors.DoFirstText
-        Quadrant.SCHEDULE  -> NeuroFlowColors.ScheduleText
-        Quadrant.DELEGATE  -> NeuroFlowColors.DelegateText
-        Quadrant.ELIMINATE -> NeuroFlowColors.EliminateText
+        Quadrant.DO_FIRST  -> colors.energyLow
+        Quadrant.SCHEDULE  -> colors.energyPeak
+        Quadrant.DELEGATE  -> colors.energyModerate
+        Quadrant.ELIMINATE -> colors.textSecondary
     }
 }
 

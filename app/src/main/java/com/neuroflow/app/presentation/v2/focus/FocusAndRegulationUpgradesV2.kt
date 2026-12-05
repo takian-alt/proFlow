@@ -127,7 +127,7 @@ fun ZenMicroStepSpotlightCard(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -510,7 +510,7 @@ fun UpgradedWoopPromptSheet(
             },
             colors = ButtonDefaults.buttonColors(
                 containerColor = NeuroFlowPaletteV2.ReboundCyan,
-                contentColor = Color.White
+                contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.ReboundCyan)
             ),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier

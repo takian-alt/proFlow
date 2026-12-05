@@ -1,8 +1,11 @@
 package com.neuroflow.app.presentation.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -12,7 +15,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -22,10 +27,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuroflow.app.BuildConfig
 import com.neuroflow.app.data.calendar.AvailableCalendar
 import com.neuroflow.app.data.local.UserPreferences
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.presentation.common.TaskTagViewModel
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowPalette
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.resolveThemePalettes
 
 @Composable
 internal fun SettingsSmartAssistantSubPage(
@@ -50,14 +57,110 @@ internal fun SettingsSmartAssistantSubPage(
 internal fun SettingsAppearanceAndIdentitySubPage(
     prefs: UserPreferences,
     onSetTheme: (AppTheme) -> Unit,
+    onSetColorScheme: (AppColorScheme) -> Unit,
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Appearance
         SettingsSection(
             title = "Appearance & Theme",
-            subtitle = "Choose your preferred color mode and OLED dark surface"
+            subtitle = "Choose your color scheme, theme mode, and OLED dark surface"
         ) {
+            Text(
+                text = "Color Scheme",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = NeuroFlowThemeV2Colors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            val isDarkMode = LocalNeuroFlowPalette.current.isDark
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppColorScheme.entries.forEach { scheme ->
+                    val isSelected = prefs.colorScheme == scheme
+                    val (previewPalette, _) = resolveThemePalettes(
+                        colorScheme = scheme,
+                        darkTheme = isDarkMode,
+                        amoledDark = prefs.amoledDarkEnabled
+                    )
+                    val swatches = listOf(
+                        previewPalette.background,
+                        previewPalette.surface,
+                        previewPalette.primaryIndigo,
+                        previewPalette.energyPeakMint
+                    )
+                    Surface(
+                        selected = isSelected,
+                        onClick = { onSetColorScheme(scheme) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("color_scheme_${scheme.name}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.14f)
+                        } else {
+                            NeuroFlowThemeV2Colors.SlateSurfaceAlt.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                NeuroFlowThemeV2Colors.ElectricIndigo
+                            } else {
+                                NeuroFlowThemeV2Colors.SlateBorder
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                swatches.forEach { swatchColor ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor)
+                                            .border(1.dp, previewPalette.border, CircleShape)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = scheme.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = scheme.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = NeuroFlowThemeV2Colors.ElectricIndigo,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = "Theme Mode",
                 style = MaterialTheme.typography.bodyMedium,
@@ -578,8 +681,8 @@ internal fun SettingsDataAndAboutSubPage(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowColors.TrackingRed),
-                border = BorderStroke(1.dp, NeuroFlowColors.TrackingRed.copy(alpha = 0.55f))
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.RoseCoral),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.55f))
             ) {
                 Icon(Icons.Filled.DeleteForever, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))

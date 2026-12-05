@@ -280,7 +280,7 @@ fun FocusScreenV2(
                             },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = NeuroFlowThemeV2Colors.OnPrimary,
                                 containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
                                 labelColor = NeuroFlowThemeV2Colors.TextSecondary
                             ),
@@ -401,7 +401,7 @@ fun FocusScreenV2(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = NeuroFlowThemeV2Colors.SageGreenDark.copy(alpha = 0.22f),
+                        color = NeuroFlowThemeV2Colors.BioMint.copy(alpha = 0.22f),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
@@ -422,7 +422,7 @@ fun FocusScreenV2(
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                contentColor = Color.White
+                                contentColor = NeuroFlowThemeV2Colors.OnPrimary
                             ),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                         ) {
@@ -480,6 +480,11 @@ fun FocusScreenV2(
                             }
 
                             // Play / Pause Core Button (72dp)
+                            val playPauseContainerColor = if (state.isPaused) {
+                                NeuroFlowThemeV2Colors.WarmAmber
+                            } else {
+                                NeuroFlowThemeV2Colors.ElectricIndigo
+                            }
                             Button(
                                 onClick = {
                                     if (state.isPaused) {
@@ -496,8 +501,8 @@ fun FocusScreenV2(
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(0.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (state.isPaused) NeuroFlowThemeV2Colors.WarmAmber else NeuroFlowThemeV2Colors.ElectricIndigo,
-                                    contentColor = Color.White
+                                    containerColor = playPauseContainerColor,
+                                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(playPauseContainerColor)
                                 )
                             ) {
                                 Icon(
@@ -508,6 +513,7 @@ fun FocusScreenV2(
                             }
 
                             // Complete Task Button (touch target >= 48dp)
+                            val completeContainerColor = NeuroFlowThemeV2Colors.BioMint
                             Button(
                                 onClick = {
                                     if (state.task?.isFrog == true) showFrogConfetti = true
@@ -517,8 +523,8 @@ fun FocusScreenV2(
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = NeuroFlowThemeV2Colors.SageGreenDark,
-                                    contentColor = Color.White
+                                    containerColor = completeContainerColor,
+                                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(completeContainerColor)
                                 )
                             ) {
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -883,7 +889,7 @@ fun FocusScreenV2(
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                    selectedLabelColor = Color.White,
+                                    selectedLabelColor = NeuroFlowThemeV2Colors.OnPrimary,
                                     containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
                                     labelColor = NeuroFlowThemeV2Colors.TextSecondary
                                 ),
@@ -1347,7 +1353,7 @@ fun FocusScreenV2(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
@@ -1426,7 +1432,7 @@ fun FocusScreenV2(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
                         ),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
@@ -1440,7 +1446,7 @@ fun FocusScreenV2(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
                         ),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
@@ -1512,7 +1518,7 @@ fun FocusScreenV2(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.WarmAmber,
-                        contentColor = Color(0xFF0A0B0E)
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowThemeV2Colors.WarmAmber)
                     )
                 ) {
                     Text("Park Thought & Resume Flow", fontWeight = FontWeight.Bold)
@@ -2008,7 +2014,7 @@ fun HeroTaskCard(
                 if (task.isFrog) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = NeuroFlowThemeV2Colors.SageGreenDark.copy(alpha = 0.25f),
+                        color = NeuroFlowThemeV2Colors.BioMint.copy(alpha = 0.25f),
                         border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.65f))
                     ) {
                         Row(
@@ -2159,10 +2165,10 @@ fun SprintCompletionSheet(
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                contentColor = Color.White
+                contentColor = NeuroFlowThemeV2Colors.OnPrimary
             )
         ) {
-            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = NeuroFlowThemeV2Colors.OnPrimary)
             Spacer(modifier = Modifier.width(8.dp))
             val keepGoingText = if (isMicroStart) {
                 "Keep Going (+25m Pomodoro)"
@@ -2172,11 +2178,13 @@ fun SprintCompletionSheet(
             Text(
                 keepGoingText,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = NeuroFlowThemeV2Colors.OnPrimary
             )
         }
 
         // Action 2: Decompress (Rest)
+        val restContainerColor = NeuroFlowThemeV2Colors.BioMint
+        val restContentColor = NeuroFlowPaletteV2.onAccentColorForTheme(restContainerColor)
         Button(
             onClick = onDecompress,
             modifier = Modifier
@@ -2184,16 +2192,16 @@ fun SprintCompletionSheet(
                 .heightIn(min = 52.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = NeuroFlowThemeV2Colors.SageGreenDark,
-                contentColor = Color.White
+                containerColor = restContainerColor,
+                contentColor = restContentColor
             )
         ) {
-            Icon(Icons.Default.Psychology, contentDescription = null, tint = Color.White)
+            Icon(Icons.Default.Psychology, contentDescription = null, tint = restContentColor)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 "3-Minute Rest (Decompression)",
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = restContentColor
             )
         }
 
@@ -2311,7 +2319,7 @@ private fun DndPermissionNoticeCard(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.WarmAmber,
-                        contentColor = Color(0xFF0A0B0E)
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowThemeV2Colors.WarmAmber)
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
@@ -2446,7 +2454,7 @@ private fun BodyDoublingCheckInCard(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = emerald,
-                        contentColor = Color(0xFF042F2E)
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(emerald)
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier

@@ -5,14 +5,21 @@ import com.neuroflow.app.data.local.DatabaseCleaner
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.entity.SleepLogEntity
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.domain.repository.EnergyMetricsRepository
 import com.neuroflow.app.domain.repository.SleepPressureRepository
+import com.neuroflow.app.worker.FocusWidgetUpdateWorker
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -110,5 +117,59 @@ class SettingsViewModelPreferencePersistenceTest : StringSpec({
         stored.autoSchedulingEnabled shouldBe true
         stored.isAutoScheduleToggleOn shouldBe true
         stored.theme shouldBe AppTheme.DARK
+    }
+
+    "setColorScheme updates colorScheme via updatePreferences without reverting unobserved fields" {
+        val stored = UserPreferences(
+            colorScheme = AppColorScheme.NORDIC_INK,
+            theme = AppTheme.DARK,
+            autoSchedulingEnabled = false,
+            wakeUpHour = 6
+        )
+        val state = MutableStateFlow(stored)
+        val unobservedFlow = MutableSharedFlow<UserPreferences>()
+        val preferencesDataStore = mockk<UserPreferencesDataStore>().apply {
+            every { preferencesFlow } returns unobservedFlow
+            coEvery { updatePreferences(any()) } coAnswers {
+                val update = firstArg<(UserPreferences) -> UserPreferences>()
+                state.value = update(state.value)
+            }
+        }
+
+        viewModel(preferencesDataStore).setColorScheme(AppColorScheme.EUCALYPTUS_STONE)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        state.value.colorScheme shouldBe AppColorScheme.EUCALYPTUS_STONE
+        state.value.theme shouldBe AppTheme.DARK
+        state.value.autoSchedulingEnabled shouldBe false
+        state.value.wakeUpHour shouldBe 6
+    }
+
+    "setColorScheme, setTheme, and amoledDarkEnabled updates enqueue widget refresh when changed" {
+        val state = MutableStateFlow(UserPreferences())
+        val preferencesDataStore = mockk<UserPreferencesDataStore>().apply {
+            every { preferencesFlow } returns state
+            coEvery { updatePreferences(any()) } coAnswers {
+                val update = firstArg<(UserPreferences) -> UserPreferences>()
+                state.value = update(state.value)
+            }
+        }
+
+        mockkObject(FocusWidgetUpdateWorker.Companion)
+        every { FocusWidgetUpdateWorker.enqueueImmediateUpdate(any()) } just Runs
+        try {
+            val vm = viewModel(preferencesDataStore)
+            vm.setColorScheme(AppColorScheme.EUCALYPTUS_STONE)
+            vm.setTheme(AppTheme.DARK)
+            vm.updatePreferences { it.copy(amoledDarkEnabled = true) }
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            state.value.colorScheme shouldBe AppColorScheme.EUCALYPTUS_STONE
+            state.value.theme shouldBe AppTheme.DARK
+            state.value.amoledDarkEnabled shouldBe true
+            verify(exactly = 3) { FocusWidgetUpdateWorker.enqueueImmediateUpdate(any()) }
+        } finally {
+            unmockkObject(FocusWidgetUpdateWorker.Companion)
+        }
     }
 })

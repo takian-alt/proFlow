@@ -14,13 +14,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuroflow.app.feature.hyperfocus.HyperFocusViewModel
 import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
 import com.neuroflow.app.feature.hyperfocus.screens.CodeEntrySection
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 
 /**
  * The gateway: everything the home screen hides, listed once per ViewModel rather than once per
@@ -46,69 +47,74 @@ fun GatewayScreen(
     val prefs by viewModel.hyperFocusPrefs.collectAsStateWithLifecycle()
     val activePackage = prefs.activePassPackage
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = NeuroFlowThemeV2Colors.Obsidian
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Apps behind the gate",
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-            TextButton(
-                onClick = onBack,
-                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF80CBC4))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Home", fontSize = 14.sp)
-            }
-        }
-
-        Text(
-            text = gatewayBudgetLabel(budgetSeconds),
-            color = Color(0xFFAAAAAA),
-            fontSize = 12.sp
-        )
-
-        if (hiddenApps.isEmpty()) {
-            Text(
-                text = "Nothing is hidden. Every app you can launch is on the home screen.",
-                color = Color(0xFFAAAAAA),
-                fontSize = 14.sp
-            )
-        } else {
-            hiddenApps.forEach { entry ->
-                GatewayRow(
-                    entry = entry,
-                    isActive = entry.packageName == activePackage,
-                    onOpen = {
-                        viewModel.grantPassFor(entry.packageName) { onLaunch(entry.packageName) }
-                    }
+                Text(
+                    text = "Apps behind the gate",
+                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
                 )
+                TextButton(
+                    onClick = onBack,
+                    colors = ButtonDefaults.textButtonColors(contentColor = NeuroFlowThemeV2Colors.ElectricIndigo)
+                ) {
+                    Text("Home", fontSize = 14.sp)
+                }
             }
+
+            Text(
+                text = gatewayBudgetLabel(budgetSeconds),
+                color = NeuroFlowThemeV2Colors.TextSecondary,
+                fontSize = 12.sp
+            )
+
+            if (hiddenApps.isEmpty()) {
+                Text(
+                    text = "Nothing is hidden. Every app you can launch is on the home screen.",
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    fontSize = 14.sp
+                )
+            } else {
+                hiddenApps.forEach { entry ->
+                    GatewayRow(
+                        entry = entry,
+                        isActive = entry.packageName == activePackage,
+                        onOpen = {
+                            viewModel.grantPassFor(entry.packageName) { onLaunch(entry.packageName) }
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = "Enter a reward code",
+                color = NeuroFlowThemeV2Colors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            CodeEntrySection(
+                viewModel = viewModel,
+                onCodeAccepted = {},
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-            text = "Enter a reward code",
-            color = Color.White,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        CodeEntrySection(
-            viewModel = viewModel,
-            onCodeAccepted = {},
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
@@ -128,7 +134,7 @@ private fun GatewayRow(
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                color = if (isActive) Color(0xFF69F0AE) else Color(0xFF333333),
+                color = if (isActive) NeuroFlowThemeV2Colors.BioMint else NeuroFlowThemeV2Colors.SlateBorder,
                 shape = RoundedCornerShape(12.dp)
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -136,18 +142,18 @@ private fun GatewayRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = entry.label, color = Color.White, fontSize = 15.sp)
+            Text(text = entry.label, color = NeuroFlowThemeV2Colors.TextPrimary, fontSize = 15.sp)
             Text(
                 text = if (isActive) "Pass granted from here" else "Spends the budget above",
-                color = Color(0xFFAAAAAA),
+                color = NeuroFlowThemeV2Colors.TextSecondary,
                 fontSize = 11.sp
             )
         }
         Button(
             onClick = onOpen,
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF80CBC4),
-                contentColor = Color.Black
+                containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                contentColor = NeuroFlowThemeV2Colors.OnPrimary
             )
         ) {
             Text(if (isActive) "Again" else "Open")

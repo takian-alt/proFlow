@@ -39,6 +39,12 @@ enum class AppTheme {
     SYSTEM
 }
 
+enum class AppColorScheme(val displayName: String, val subtitle: String) {
+    NORDIC_INK("Nordic Ink", "Crisp graphite & cobalt ink"),
+    EUCALYPTUS_STONE("Eucalyptus & Stone", "Calm forest charcoal & sage"),
+    CLASSIC("Classic", "Original indigo & bioluminescent mint")
+}
+
 // Circadian rhythm task type — used to match task to optimal time of day
 // ANALYTICAL: deep work, problem solving, writing (best in peak hours)
 // CREATIVE: brainstorming, design, ideation (best mid-morning or late afternoon)

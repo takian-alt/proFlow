@@ -122,7 +122,7 @@ fun DopamineSafeBlockingGateCard(
                 onClick = onStartTwoMinuteStepClick,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                    contentColor = Color(0xFF0A0B0E)
+                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                 ),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -214,7 +214,7 @@ fun QuickNoteAiSynthesizerCard(
                 Text(
                     text = "+ Add Task",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = Color.White,
+                    color = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.ReboundCyan),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }

@@ -64,6 +64,9 @@ import androidx.core.graphics.drawable.toBitmap
 import com.neuroflow.app.data.badge.toBadgeString
 import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
 import com.neuroflow.app.feature.hyperfocus.screens.EmergencyControl
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.onAccentColorForTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -205,8 +208,8 @@ private fun ActiveSurface(
                     Button(
                         onClick = onOpenGate,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF23252C),
-                            contentColor = Color.White
+                            containerColor = NeuroFlowPaletteV2.SurfaceElevated,
+                            contentColor = NeuroFlowThemeV2Colors.TextPrimary
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -276,15 +279,15 @@ private fun Header(
             Text(
                 text = if (hiddenCount == 0) "No app is hidden right now."
                 else "$hiddenCount app${if (hiddenCount == 1) "" else "s"} behind the gate.",
-                color = Color(0xFFAAAAAA),
+                color = NeuroFlowThemeV2Colors.TextSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.weight(1f)
             )
             Surface(
                 onClick = onOpenNeuroFlow,
                 shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF1A1D26),
-                border = BorderStroke(1.dp, Color(0xFF2D3342)),
+                color = NeuroFlowPaletteV2.SurfaceCard,
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
                 modifier = Modifier
                     .heightIn(min = 40.dp)
                     .testTag("home_open_neuroflow_btn")
@@ -296,14 +299,14 @@ private fun Header(
                 ) {
                     Text(
                         text = "Tasks",
-                        color = Color.White,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = "Open neuroFlow tasks",
-                        tint = Color(0xFF8C9EFF),
+                        tint = NeuroFlowThemeV2Colors.ElectricIndigo,
                         modifier = Modifier.size(14.dp)
                     )
                 }
@@ -312,7 +315,7 @@ private fun Header(
         if (isStrictLockActive) {
             Text(
                 text = "Strict Lock active — session unlocks automatically on completion.",
-                color = Color(0xFFFF8A80),
+                color = NeuroFlowThemeV2Colors.RoseCoral,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 8.dp)
@@ -324,7 +327,7 @@ private fun Header(
             ) {
                 OutlinedButton(
                     onClick = onDeactivate,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFAAAAAA)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.TextSecondary),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("home_end_session_btn")
@@ -388,25 +391,26 @@ private fun HomeTileView(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(56.dp)
-                        .background(Color(0xFF1A1A1A), RoundedCornerShape(14.dp))
+                        .background(NeuroFlowPaletteV2.SurfaceElevated, RoundedCornerShape(14.dp))
                 ) {
                     Text(
                         text = tile.label.take(1).uppercase(),
-                        color = Color.White,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
                         style = MaterialTheme.typography.titleLarge
                     )
                 }
             }
             if (badgeCount > 0) {
+                val badgeBg = NeuroFlowThemeV2Colors.RoseCoral
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .background(Color(0xFFE53935), RoundedCornerShape(10.dp))
+                        .background(badgeBg, RoundedCornerShape(10.dp))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
                     Text(
                         text = badgeCount.toBadgeString(),
-                        color = Color.White,
+                        color = onAccentColorForTheme(badgeBg),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -416,7 +420,7 @@ private fun HomeTileView(
         Spacer(Modifier.height(6.dp))
         Text(
             text = tile.label,
-            color = Color.White,
+            color = NeuroFlowThemeV2Colors.TextPrimary,
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
             maxLines = 2,
@@ -446,13 +450,13 @@ private fun OffPlaceholder(
         ) {
             Text(
                 text = "HyperFocus is off",
-                color = Color.White,
+                color = NeuroFlowThemeV2Colors.TextPrimary,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
             Text(
                 text = "No other home app on this device could be found. Choose your system home app, or open neuroFlow to start a focus session.",
-                color = Color(0xFFAAAAAA),
+                color = NeuroFlowThemeV2Colors.TextSecondary,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -463,7 +467,7 @@ private fun OffPlaceholder(
             ) {
                 OutlinedButton(
                     onClick = onOpenHomeAppSettings,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.TextPrimary),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Set home app")
@@ -471,8 +475,8 @@ private fun OffPlaceholder(
                 Button(
                     onClick = onOpenNeuroFlow,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2E3554),
-                        contentColor = Color.White
+                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
@@ -482,7 +486,7 @@ private fun OffPlaceholder(
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onOpenAllowlistEditor,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFAAAAAA)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.TextSecondary),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text("Edit allowlist")

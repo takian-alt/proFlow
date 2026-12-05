@@ -59,6 +59,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.presentation.analytics.AnalyticsScreen
 import com.neuroflow.app.presentation.common.HyperFocusAllowlistRoute
@@ -89,7 +90,9 @@ import com.neuroflow.app.presentation.v2.plan.PlanViewModelV2
 import com.neuroflow.app.presentation.v2.theme.MiniFocusSessionBar
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import com.neuroflow.app.presentation.v2.theme.PhaseAmbientScreenContainer
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +109,8 @@ fun NeuroFlowAppV2(
     onInitialScheduleConsumed: () -> Unit = {},
     darkTheme: Boolean = true,
     amoledDark: Boolean = false,
-    dynamicColor: Boolean = false
+    dynamicColor: Boolean = false,
+    colorScheme: AppColorScheme = AppColorScheme.NORDIC_INK
 ) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -216,7 +220,12 @@ fun NeuroFlowAppV2(
     val showMiniFocusBar = session != null && !currentRoute.startsWith("focus_v2") && !currentRoute.startsWith("focus/")
     var showToolsSheet by remember { mutableStateOf(false) }
 
-    NeuroFlowThemeV2(darkTheme = darkTheme, amoledDark = isAmoled, dynamicColor = dynamicColor) {
+    NeuroFlowThemeV2(
+        darkTheme = darkTheme,
+        amoledDark = isAmoled,
+        dynamicColor = dynamicColor,
+        colorScheme = colorScheme
+    ) {
         val flowViewModel: FlowViewModelV2 = hiltViewModel()
         val planViewModel: PlanViewModelV2 = hiltViewModel()
         val smartAssistantViewModel: SmartAssistantViewModel = hiltViewModel()
@@ -724,21 +733,20 @@ fun ToolsSheet(
     onDismiss: () -> Unit,
     onNavigate: (String) -> Unit
 ) {
-    val tools = remember {
-        listOf(
-            ToolHubEntry("notes", "Notes", Icons.AutoMirrored.Filled.Notes, Color(0xFF38BDF8)),
-            ToolHubEntry("weekly_schedule", "Weekly Plan", Icons.Default.DateRange, Color(0xFF10B981)),
-            ToolHubEntry("sleep_logs", "Sleep Logs", Icons.Default.Bedtime, Color(0xFFA78BFA)),
-            ToolHubEntry("meq_quiz", "Chronotype", Icons.Default.WbSunny, Color(0xFFF59E0B)),
-            ToolHubEntry("analytics", "Analytics", Icons.Default.Analytics, Color(0xFF06B6D4)),
-            ToolHubEntry("history", "History", Icons.Default.History, Color(0xFF34D399)),
-            ToolHubEntry("log_time", "Log Time", Icons.Default.Schedule, Color(0xFF60A5FA)),
-            ToolHubEntry("identity", "Objectives", Icons.Default.Flag, Color(0xFFFBBF24)),
-            ToolHubEntry("hyperfocus_allowlist", "HyperFocus", Icons.Default.Shield, Color(0xFFE11D48)),
-            ToolHubEntry("app_guide", "App Guide", Icons.Default.MenuBook, Color(0xFF94A3B8)),
-            ToolHubEntry("settings", "Settings", Icons.Default.Settings, Color(0xFFCBD5E1))
-        )
-    }
+    val surgeAccent = phaseAccentColor(EnergyPhase.SURGE)
+    val tools = listOf(
+        ToolHubEntry("notes", "Notes", Icons.AutoMirrored.Filled.Notes, NeuroFlowThemeV2Colors.ElectricIndigoGlow),
+        ToolHubEntry("weekly_schedule", "Weekly Plan", Icons.Default.DateRange, NeuroFlowThemeV2Colors.BioMint),
+        ToolHubEntry("sleep_logs", "Sleep Logs", Icons.Default.Bedtime, NeuroFlowThemeV2Colors.DeepViolet),
+        ToolHubEntry("meq_quiz", "Chronotype", Icons.Default.WbSunny, NeuroFlowThemeV2Colors.SolarAmber),
+        ToolHubEntry("analytics", "Analytics", Icons.Default.Analytics, surgeAccent),
+        ToolHubEntry("history", "History", Icons.Default.History, NeuroFlowThemeV2Colors.BioMint),
+        ToolHubEntry("log_time", "Log Time", Icons.Default.Schedule, NeuroFlowThemeV2Colors.ElectricIndigo),
+        ToolHubEntry("identity", "Objectives", Icons.Default.Flag, NeuroFlowThemeV2Colors.SolarAmber),
+        ToolHubEntry("hyperfocus_allowlist", "HyperFocus", Icons.Default.Shield, NeuroFlowThemeV2Colors.PulseCoral),
+        ToolHubEntry("app_guide", "App Guide", Icons.Default.MenuBook, NeuroFlowThemeV2Colors.TextSecondary),
+        ToolHubEntry("settings", "Settings", Icons.Default.Settings, NeuroFlowThemeV2Colors.TextPrimary)
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

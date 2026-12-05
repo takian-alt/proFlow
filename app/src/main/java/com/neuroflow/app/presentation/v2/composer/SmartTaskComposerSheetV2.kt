@@ -67,6 +67,7 @@ import com.neuroflow.app.domain.ml.TaskTimeWindowResolver
 import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.DailyCircadianSummary
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -1151,6 +1152,11 @@ fun SmartTaskComposerSheetV2(
                         }
                     }
 
+                    val saveContainerColor = if (entryKind == ComposerEntryKind.REMINDER) {
+                        reminderCategoryAccent(effectiveReminderCategory)
+                    } else {
+                        NeuroFlowThemeV2Colors.ElectricIndigo
+                    }
                     Button(
                         onClick = {
                             if (!isSaving) {
@@ -1168,11 +1174,8 @@ fun SmartTaskComposerSheetV2(
                             .testTag("composer_save_button"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (entryKind == ComposerEntryKind.REMINDER) {
-                                reminderCategoryAccent(effectiveReminderCategory)
-                            } else {
-                                NeuroFlowThemeV2Colors.ElectricIndigo
-                            }
+                            containerColor = saveContainerColor,
+                            contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(saveContainerColor)
                         )
                     ) {
                         val icon = when {

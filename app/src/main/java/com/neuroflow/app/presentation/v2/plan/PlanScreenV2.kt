@@ -193,7 +193,7 @@ fun PlanScreenV2(
                     .shadow(8.dp, CircleShape)
                     .clip(CircleShape)
                     .background(NeuroFlowThemeV2Colors.ElectricIndigo)
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .border(1.dp, NeuroFlowThemeV2Colors.OnPrimary.copy(alpha = 0.25f), CircleShape)
                     .clickable {
                         composerInitialTimeOffset = null
                         showComposer = true
@@ -203,7 +203,7 @@ fun PlanScreenV2(
                 Icon(
                     Icons.Default.Add,
                     contentDescription = "Add Task",
-                    tint = Color.White,
+                    tint = NeuroFlowThemeV2Colors.OnPrimary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -288,7 +288,7 @@ fun PlanScreenV2(
                         enabled = !state.isAutoScheduling && !state.isBlueprintLoading,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White,
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary,
                             disabledContainerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
                             disabledContentColor = NeuroFlowThemeV2Colors.TextSecondary
                         ),
@@ -302,7 +302,7 @@ fun PlanScreenV2(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(15.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = NeuroFlowThemeV2Colors.OnPrimary
                             )
                         } else {
                             Icon(
@@ -872,7 +872,7 @@ fun DateCarouselStrip(
             val date = today.plusDays(offset.toLong())
             val load = (loadDistribution[date] ?: 0f).coerceIn(0f, 2.0f)
             val loadDotColor = when {
-                isSelected -> Color.White.copy(alpha = 0.9f)
+                isSelected -> NeuroFlowThemeV2Colors.OnPrimary.copy(alpha = 0.9f)
                 load > 1.0f -> NeuroFlowThemeV2Colors.PulseCoral
                 load > 0.8f -> NeuroFlowThemeV2Colors.WarmAmber
                 load > 0.0f -> NeuroFlowThemeV2Colors.BioMint
@@ -902,14 +902,14 @@ fun DateCarouselStrip(
                     Text(
                         text = dayName,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) Color.White.copy(alpha = 0.88f) else NeuroFlowThemeV2Colors.TextSecondary,
+                        color = if (isSelected) NeuroFlowThemeV2Colors.OnPrimary.copy(alpha = 0.88f) else NeuroFlowThemeV2Colors.TextSecondary,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                     )
                     Text(
                         text = dayNum,
                         style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
-                        color = if (isSelected) Color.White else NeuroFlowThemeV2Colors.TextPrimary
+                        color = if (isSelected) NeuroFlowThemeV2Colors.OnPrimary else NeuroFlowThemeV2Colors.TextPrimary
                     )
                     Box(
                         modifier = Modifier
@@ -2349,11 +2349,11 @@ fun AutopilotConfigView(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
                         )
                     ) {
                         if (state.isAutoScheduling) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = NeuroFlowThemeV2Colors.OnPrimary)
                         } else {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
@@ -2568,15 +2568,7 @@ fun CircadianHorizonMiniBar(
                 .background(
                     Brush.horizontalGradient(
                         colors = timeline.map { snap ->
-                            when (snap.phase) {
-                                com.neuroflow.app.domain.service.EnergyPhase.SURGE -> Color(0xFF06B6D4)
-                                com.neuroflow.app.domain.service.EnergyPhase.PEAK,
-                                com.neuroflow.app.domain.service.EnergyPhase.MORNING_RAMP -> NeuroFlowPaletteV2.OptimalEmerald
-                                com.neuroflow.app.domain.service.EnergyPhase.REBOUND -> Color(0xFF6366F1)
-                                com.neuroflow.app.domain.service.EnergyPhase.DIP -> Color(0xFFF59E0B)
-                                com.neuroflow.app.domain.service.EnergyPhase.WIND_DOWN -> Color(0xFFD97706)
-                                else -> Color(0xFF1E293B)
-                            }
+                            NeuroFlowPaletteV2.accentForPhase(snap.phase)
                         }
                     )
                 )
@@ -2732,7 +2724,7 @@ fun InboxSweepBottomSheet(
                     onClick = onAutoPlanWeek,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier

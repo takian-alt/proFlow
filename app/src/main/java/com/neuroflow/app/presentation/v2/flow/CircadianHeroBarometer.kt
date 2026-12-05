@@ -462,7 +462,7 @@ fun CircadianHeroBarometer(
                             checked = isOvertimeActive,
                             onCheckedChange = null,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = NeuroFlowPaletteV2.onAccentColor(overtimeAccent),
+                                checkedThumbColor = NeuroFlowPaletteV2.onAccentColorForTheme(overtimeAccent),
                                 checkedTrackColor = overtimeAccent,
                                 uncheckedThumbColor = NeuroFlowPaletteV2.TextSecondary,
                                 uncheckedTrackColor = NeuroFlowPaletteV2.SurfaceCard,
@@ -1853,7 +1853,7 @@ fun SimulationTray(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accent,
-                        contentColor = NeuroFlowPaletteV2.onAccentColor(accent)
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(accent)
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
@@ -2000,7 +2000,7 @@ private fun EnergyBoosterCoachingStrip(
     onStartTimer: ((Int) -> Unit)?
 ) {
     val emerald = NeuroFlowPaletteV2.OptimalEmerald
-    val cyan = Color(0xFF06B6D4)
+    val cyan = phaseAccentColor(EnergyPhase.SURGE)
 
     Column(
         modifier = Modifier
@@ -2158,7 +2158,7 @@ private fun EnergyBoosterCoachingStrip(
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = emerald,
-                                    contentColor = Color(0xFF042F2E)
+                                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(emerald)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier

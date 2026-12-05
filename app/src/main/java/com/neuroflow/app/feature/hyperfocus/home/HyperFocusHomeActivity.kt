@@ -16,14 +16,22 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.feature.hyperfocus.HyperFocusActivity
 import com.neuroflow.app.kiosk.DeviceOwnerKioskManager
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @AndroidEntryPoint
 class HyperFocusHomeActivity : ComponentActivity() {
+
+    @Inject lateinit var preferencesDataStore: UserPreferencesDataStore
 
     // A field, not a call inside onResume: hiltViewModel() needs the activity's
     // LocalViewModelStoreOwner and has none when invoked from a lifecycle callback body.
@@ -40,6 +48,16 @@ class HyperFocusHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         viewModel.resolveHandoff()
         setContent {
+            val preferencesFlow = remember(preferencesDataStore) {
+                preferencesDataStore.preferencesFlow.distinctUntilChanged { old, new ->
+                    old.theme == new.theme &&
+                        old.amoledDarkEnabled == new.amoledDarkEnabled &&
+                        old.colorScheme == new.colorScheme
+                }
+            }
+            val preferences by preferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+            val colorScheme = preferences?.colorScheme ?: AppColorScheme.NORDIC_INK
+
             val state by viewModel.state.collectAsStateWithLifecycle()
             val target by viewModel.handoffTarget.collectAsStateWithLifecycle()
             val resolved by viewModel.handoffResolved.collectAsStateWithLifecycle()
@@ -65,37 +83,39 @@ class HyperFocusHomeActivity : ComponentActivity() {
                 }
             }
 
-            if (endDialogVisible && !isStrictLockActive) {
-                EndSessionGateScreen(
-                    task = endTask,
-                    onSubmit = { answers, reason, mismatches, elapsed ->
-                        val ended = viewModel.submitEndAttempt(answers, reason, mismatches, elapsed)
-                        if (ended) {
-                            showEndConfirmation.value = false
-                            finishWithoutAnimation()
-                        }
-                        ended
-                    },
-                    onCancel = { showEndConfirmation.value = false }
-                )
-            } else {
-                HyperFocusHomeScreen(
-                    state = state,
-                    canHandOff = target != null,
-                    handoffResolved = resolved,
-                    hiddenApps = hiddenApps,
-                    emergencyAvailable = emergencyAvailable,
-                    onOpenEssential = viewModel::open,
-                    onOpenNeuroFlow = viewModel::openNeuroFlow,
-                    onOpenGate = { openHyperFocus(HyperFocusActivity.DESTINATION_GATE) },
-                    onEmergencyOpen = viewModel::emergencyOpen,
-                    onDeactivate = { if (!isStrictLockActive) showEndConfirmation.value = true },
-                    onOpenAllowlistEditor = { openHyperFocus(HyperFocusActivity.DESTINATION_SETUP) },
-                    onOpenHomeAppSettings = viewModel::openHomeAppSettings,
-                    badgeCounts = badgeCounts,
-                    isStrictLockActive = isStrictLockActive,
-                    homePressSignal = scrollSignal
-                )
+            NeuroFlowThemeV2(darkTheme = true, amoledDark = true, colorScheme = colorScheme) {
+                if (endDialogVisible && !isStrictLockActive) {
+                    EndSessionGateScreen(
+                        task = endTask,
+                        onSubmit = { answers, reason, mismatches, elapsed ->
+                            val ended = viewModel.submitEndAttempt(answers, reason, mismatches, elapsed)
+                            if (ended) {
+                                showEndConfirmation.value = false
+                                finishWithoutAnimation()
+                            }
+                            ended
+                        },
+                        onCancel = { showEndConfirmation.value = false }
+                    )
+                } else {
+                    HyperFocusHomeScreen(
+                        state = state,
+                        canHandOff = target != null,
+                        handoffResolved = resolved,
+                        hiddenApps = hiddenApps,
+                        emergencyAvailable = emergencyAvailable,
+                        onOpenEssential = viewModel::open,
+                        onOpenNeuroFlow = viewModel::openNeuroFlow,
+                        onOpenGate = { openHyperFocus(HyperFocusActivity.DESTINATION_GATE) },
+                        onEmergencyOpen = viewModel::emergencyOpen,
+                        onDeactivate = { if (!isStrictLockActive) showEndConfirmation.value = true },
+                        onOpenAllowlistEditor = { openHyperFocus(HyperFocusActivity.DESTINATION_SETUP) },
+                        onOpenHomeAppSettings = viewModel::openHomeAppSettings,
+                        badgeCounts = badgeCounts,
+                        isStrictLockActive = isStrictLockActive,
+                        homePressSignal = scrollSignal
+                    )
+                }
             }
         }
     }

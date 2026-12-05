@@ -40,7 +40,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuroflow.app.BuildConfig
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.domain.model.AppTheme
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import com.neuroflow.app.worker.NotificationCategory
 import com.neuroflow.app.worker.NotificationSoundManager
@@ -229,6 +228,7 @@ fun SettingsScreen(
                         SettingsSubPage.APPEARANCE_AND_IDENTITY -> SettingsAppearanceAndIdentitySubPage(
                             prefs = prefs,
                             onSetTheme = { viewModel.setTheme(it) },
+                            onSetColorScheme = { viewModel.setColorScheme(it) },
                             onUpdatePreferences = { viewModel.updatePreferences(it) }
                         )
 
@@ -288,7 +288,7 @@ fun SettingsScreen(
                 TextButton(onClick = {
                     viewModel.clearAllData()
                     showClearDialog = false
-                }) { Text("Delete", color = NeuroFlowColors.TrackingRed) }
+                }) { Text("Delete", color = NeuroFlowThemeV2Colors.RoseCoral) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
@@ -307,12 +307,27 @@ fun SettingsScreen(
                 TextButton(onClick = {
                     viewModel.clearEnergyTelemetry()
                     showClearTelemetryDialog = false
-                }) { Text("Clear", color = NeuroFlowColors.TrackingRed) }
+                }) { Text("Clear", color = NeuroFlowThemeV2Colors.RoseCoral) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearTelemetryDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+internal fun formatAppearanceSubtitle(prefs: UserPreferences): String {
+    val themeLabel = when (prefs.theme) {
+        AppTheme.SYSTEM -> "System"
+        AppTheme.LIGHT -> "Light"
+        AppTheme.DARK -> "Dark"
+    }
+    return buildString {
+        append(prefs.colorScheme.displayName)
+        append(" · ")
+        append("$themeLabel theme")
+        if (prefs.amoledDarkEnabled) append(" · AMOLED")
+        if (prefs.identityLabel.isNotBlank()) append(" · ${prefs.identityLabel}")
     }
 }
 
@@ -352,16 +367,7 @@ private fun SettingsHubContent(
     val focusSubtitle = "${prefs.defaultPomodoroMinutes}m sprint · $focusBudgetText budget · " +
         if (prefs.dndEnabled) "DND on" else "DND off"
 
-    val themeLabel = when (prefs.theme) {
-        AppTheme.SYSTEM -> "System"
-        AppTheme.LIGHT -> "Light"
-        AppTheme.DARK -> "Dark"
-    }
-    val appearanceSubtitle = buildString {
-        append("$themeLabel theme")
-        if (prefs.amoledDarkEnabled) append(" · AMOLED")
-        if (prefs.identityLabel.isNotBlank()) append(" · ${prefs.identityLabel}")
-    }
+    val appearanceSubtitle = formatAppearanceSubtitle(prefs)
 
     val aiLabel = if (prefs.geminiAiEnabled && prefs.geminiApiKey.isNotBlank()) {
         "Gemini BYOK active"

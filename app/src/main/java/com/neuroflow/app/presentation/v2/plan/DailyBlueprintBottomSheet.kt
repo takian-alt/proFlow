@@ -769,7 +769,7 @@ fun DailyBlueprintBottomSheet(
                     enabled = includedTaskIds.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier

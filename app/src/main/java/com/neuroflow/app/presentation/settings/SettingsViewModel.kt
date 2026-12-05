@@ -11,6 +11,7 @@ import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.entity.SleepLogEntity
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
 import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.domain.repository.EnergyMetricsRepository
 import com.neuroflow.app.domain.service.CircadianEnergyService
@@ -19,6 +20,7 @@ import com.neuroflow.app.domain.service.DefaultCircadianEnergyService
 import com.neuroflow.app.domain.repository.SleepPressureRepository
 import com.neuroflow.app.data.calendar.AvailableCalendar
 import com.neuroflow.app.data.calendar.CalendarSyncRepository
+import com.neuroflow.app.worker.FocusWidgetUpdateWorker
 import com.neuroflow.app.worker.NotificationCategory
 import com.neuroflow.app.worker.NotificationSoundManager
 import com.neuroflow.app.worker.NotificationSoundProfile
@@ -354,6 +356,15 @@ class SettingsViewModel @Inject constructor(
             if (before.deadlineReminderNotificationsEnabled && !after.deadlineReminderNotificationsEnabled) {
                 WorkManager.getInstance(context).cancelAllWorkByTag("task_reminder_all")
             }
+
+            val appearanceChanged =
+                before.colorScheme != after.colorScheme ||
+                    before.theme != after.theme ||
+                    before.amoledDarkEnabled != after.amoledDarkEnabled
+
+            if (appearanceChanged) {
+                runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
+            }
         }
     }
 
@@ -406,6 +417,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setTheme(theme: AppTheme) {
         updatePreferences { it.copy(theme = theme) }
+    }
+
+    fun setColorScheme(scheme: AppColorScheme) {
+        updatePreferences { it.copy(colorScheme = scheme) }
     }
 
     fun refreshSleepPressureNow() {

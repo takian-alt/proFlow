@@ -361,7 +361,7 @@ fun FocusHyperFocusSetupSheet(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NeuroFlowThemeV2Colors.WarmAmber,
-                                contentColor = Color(0xFF1A1405)
+                                contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowThemeV2Colors.WarmAmber)
                             ),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             modifier = Modifier
@@ -498,7 +498,7 @@ fun FocusHyperFocusSetupSheet(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -523,7 +523,7 @@ fun FocusHyperFocusSetupSheet(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                        contentColor = Color(0xFF042116)
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

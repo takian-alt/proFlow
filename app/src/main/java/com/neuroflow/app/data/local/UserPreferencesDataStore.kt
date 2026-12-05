@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.neuroflow.app.domain.service.BehavioralSupportService
 import com.neuroflow.app.domain.scheduler.TaskTagSchedulingProfile
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.domain.model.ProtectedTimeSlot
 import com.neuroflow.app.domain.model.PtsCategory
@@ -61,6 +62,7 @@ data class UserPreferences(
     val enjoymentForecastBias: Float = 0f,
     val onboardingCompleted: Boolean = false,
     val theme: AppTheme = AppTheme.SYSTEM,
+    val colorScheme: AppColorScheme = AppColorScheme.NORDIC_INK,
     val weeklyIntent: String = "",
     val weeklyIntentIsoWeek: Int = 0,
     val weeklyIntentIsoYear: Int = 0,
@@ -180,7 +182,7 @@ data class UserPreferences(
     val manualPeakWindow2Amplitude: Float = 0.8f,
     val manualPeakWindow3Amplitude: Float = 0.6f,
     val protectedTimeSlots: List<ProtectedTimeSlot> = emptyList(),
-    val dynamicColorEnabled: Boolean = true,
+    val dynamicColorEnabled: Boolean = false,
     val amoledDarkEnabled: Boolean = false,
     val dndEnabled: Boolean = true,
     val useV2Ui: Boolean = true,
@@ -274,6 +276,7 @@ class UserPreferencesDataStore @Inject constructor(
         val ENJOYMENT_FORECAST_BIAS = floatPreferencesKey("enjoyment_forecast_bias")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val THEME = stringPreferencesKey("theme")
+        val COLOR_SCHEME = stringPreferencesKey("color_scheme")
         val WEEKLY_INTENT = stringPreferencesKey("weekly_intent")
         val WEEKLY_INTENT_ISO_WEEK = intPreferencesKey("weekly_intent_iso_week")
         val WEEKLY_INTENT_ISO_YEAR = intPreferencesKey("weekly_intent_iso_year")
@@ -440,6 +443,7 @@ class UserPreferencesDataStore @Inject constructor(
             theme = try {
                 AppTheme.valueOf(prefs[Keys.THEME] ?: AppTheme.SYSTEM.name)
             } catch (_: Exception) { AppTheme.SYSTEM },
+            colorScheme = parseColorScheme(prefs[Keys.COLOR_SCHEME]),
             weeklyIntent = prefs[Keys.WEEKLY_INTENT] ?: "",
             weeklyIntentIsoWeek = prefs[Keys.WEEKLY_INTENT_ISO_WEEK] ?: 0,
             weeklyIntentIsoYear = prefs[Keys.WEEKLY_INTENT_ISO_YEAR] ?: 0,
@@ -542,7 +546,7 @@ class UserPreferencesDataStore @Inject constructor(
             manualPeakWindow2Amplitude = prefs[Keys.MANUAL_PEAK_WINDOW_2_AMPLITUDE] ?: 0.8f,
             manualPeakWindow3Amplitude = prefs[Keys.MANUAL_PEAK_WINDOW_3_AMPLITUDE] ?: 0.6f,
             protectedTimeSlots = parseProtectedTimeSlots(prefs[Keys.PROTECTED_TIME_SLOTS]),
-            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
+            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: false,
             amoledDarkEnabled = prefs[Keys.AMOLED_DARK_ENABLED] ?: false,
             dndEnabled = prefs[Keys.DND_ENABLED] ?: true,
             useV2Ui = prefs[Keys.USE_V2_UI] ?: true,
@@ -589,6 +593,11 @@ class UserPreferencesDataStore @Inject constructor(
     companion object {
         private val jsonStringListCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
         private val protectedSlotsCache = java.util.concurrent.ConcurrentHashMap<String, List<ProtectedTimeSlot>>()
+
+        internal fun parseColorScheme(raw: String?): AppColorScheme =
+            runCatching {
+                AppColorScheme.valueOf(raw ?: AppColorScheme.NORDIC_INK.name)
+            }.getOrDefault(AppColorScheme.NORDIC_INK)
 
         internal fun parseAffirmations(json: String?): List<String> {
             if (json.isNullOrBlank()) return emptyList()
@@ -696,6 +705,7 @@ class UserPreferencesDataStore @Inject constructor(
                 theme = try {
                     AppTheme.valueOf(prefs[Keys.THEME] ?: AppTheme.SYSTEM.name)
                 } catch (_: Exception) { AppTheme.SYSTEM },
+                colorScheme = parseColorScheme(prefs[Keys.COLOR_SCHEME]),
                 weeklyIntent = prefs[Keys.WEEKLY_INTENT] ?: "",
                 weeklyIntentIsoWeek = prefs[Keys.WEEKLY_INTENT_ISO_WEEK] ?: 0,
                 weeklyIntentIsoYear = prefs[Keys.WEEKLY_INTENT_ISO_YEAR] ?: 0,
@@ -798,7 +808,7 @@ class UserPreferencesDataStore @Inject constructor(
                 manualPeakWindow2Amplitude = prefs[Keys.MANUAL_PEAK_WINDOW_2_AMPLITUDE] ?: 0.8f,
                 manualPeakWindow3Amplitude = prefs[Keys.MANUAL_PEAK_WINDOW_3_AMPLITUDE] ?: 0.6f,
                 protectedTimeSlots = parseProtectedTimeSlots(prefs[Keys.PROTECTED_TIME_SLOTS]),
-                dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
+                dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: false,
                 amoledDarkEnabled = prefs[Keys.AMOLED_DARK_ENABLED] ?: false,
                 dndEnabled = prefs[Keys.DND_ENABLED] ?: true,
                 useV2Ui = prefs[Keys.USE_V2_UI] ?: true,
@@ -876,6 +886,7 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.ENJOYMENT_FORECAST_BIAS] = updated.enjoymentForecastBias
             prefs[Keys.ONBOARDING_COMPLETED] = updated.onboardingCompleted
             prefs[Keys.THEME] = updated.theme.name
+            prefs[Keys.COLOR_SCHEME] = updated.colorScheme.name
             prefs[Keys.WEEKLY_INTENT] = updated.weeklyIntent
             prefs[Keys.WEEKLY_INTENT_ISO_WEEK] = updated.weeklyIntentIsoWeek
             prefs[Keys.WEEKLY_INTENT_ISO_YEAR] = updated.weeklyIntentIsoYear
@@ -1090,6 +1101,16 @@ class UserPreferencesDataStore @Inject constructor(
         updatePreferences { prefs ->
             prefs.copy(useV2Ui = enabled)
         }
+    }
+
+    suspend fun setColorScheme(scheme: AppColorScheme) {
+        updatePreferences { prefs ->
+            prefs.copy(colorScheme = scheme)
+        }
+    }
+
+    internal suspend fun editRawPreferencesForTest(block: (MutablePreferences) -> Unit) {
+        context.dataStore.edit(block)
     }
 
     suspend fun setLastYearlyGoalHandledYear(year: Int) {

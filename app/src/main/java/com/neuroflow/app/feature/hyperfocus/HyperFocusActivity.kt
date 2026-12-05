@@ -3,6 +3,7 @@ package com.neuroflow.app.feature.hyperfocus
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
@@ -13,10 +14,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Surface
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.domain.model.AppColorScheme
+import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.kiosk.DeviceOwnerKioskManager
 import com.neuroflow.app.feature.hyperfocus.gate.GateTaskScreen
 import com.neuroflow.app.feature.hyperfocus.gate.GatewayScreen
@@ -25,11 +30,23 @@ import com.neuroflow.app.feature.hyperfocus.screens.BlockingOverlayScreen
 import com.neuroflow.app.feature.hyperfocus.screens.HyperFocusActivationSheet
 import com.neuroflow.app.feature.hyperfocus.screens.PlanningPromptScreen
 import com.neuroflow.app.feature.hyperfocus.screens.RewardsScreen
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2
 import dagger.hilt.android.AndroidEntryPoint
 import androidx.hilt.navigation.compose.hiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+internal fun resolveHyperFocusHostDarkTheme(theme: AppTheme?, systemIsDark: Boolean): Boolean =
+    when (theme) {
+        AppTheme.DARK -> true
+        AppTheme.LIGHT -> false
+        AppTheme.SYSTEM, null -> systemIsDark
+    }
 
 @AndroidEntryPoint
 class HyperFocusActivity : ComponentActivity() {
+
+    @Inject lateinit var preferencesDataStore: UserPreferencesDataStore
 
     private var navController: NavHostController? = null
 
@@ -77,6 +94,18 @@ class HyperFocusActivity : ComponentActivity() {
         })
 
         setContent {
+            val preferencesFlow = remember(preferencesDataStore) {
+                preferencesDataStore.preferencesFlow.distinctUntilChanged { old, new ->
+                    old.theme == new.theme &&
+                        old.amoledDarkEnabled == new.amoledDarkEnabled &&
+                        old.colorScheme == new.colorScheme
+                }
+            }
+            val preferences by preferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+            val isDark = resolveHyperFocusHostDarkTheme(preferences?.theme, isSystemInDarkTheme())
+            val amoledDark = preferences?.amoledDarkEnabled ?: false
+            val colorScheme = preferences?.colorScheme ?: AppColorScheme.NORDIC_INK
+
             val controller = rememberNavController().also { navController = it }
             val startDestination =
                 intent.getStringExtra(EXTRA_START_DESTINATION) ?: DESTINATION_OVERLAY
@@ -94,31 +123,39 @@ class HyperFocusActivity : ComponentActivity() {
 
             NavHost(navController = controller, startDestination = startDestination) {
                 composable(DESTINATION_OVERLAY) {
-                    BlockingOverlayScreen(blockedPackage, viewModel, controller)
+                    NeuroFlowThemeV2(darkTheme = true, amoledDark = amoledDark, colorScheme = colorScheme) {
+                        BlockingOverlayScreen(blockedPackage, viewModel, controller)
+                    }
                 }
                 composable(DESTINATION_PLANNING) {
-                    PlanningPromptScreen(
-                        viewModel = viewModel,
-                        onDismiss = {
-                            controller.popBackStack()
-                        }
-                    )
+                    NeuroFlowThemeV2(darkTheme = isDark, amoledDark = amoledDark, colorScheme = colorScheme) {
+                        PlanningPromptScreen(
+                            viewModel = viewModel,
+                            onDismiss = {
+                                controller.popBackStack()
+                            }
+                        )
+                    }
                 }
                 composable(DESTINATION_GATE) {
-                    GateTaskScreen(
-                        viewModel = viewModel,
-                        onPassed = { controller.navigate(DESTINATION_GATEWAY) },
-                        onBack = { finish() }
-                    )
+                    NeuroFlowThemeV2(darkTheme = true, amoledDark = amoledDark, colorScheme = colorScheme) {
+                        GateTaskScreen(
+                            viewModel = viewModel,
+                            onPassed = { controller.navigate(DESTINATION_GATEWAY) },
+                            onBack = { finish() }
+                        )
+                    }
                 }
                 composable(DESTINATION_GATEWAY) {
-                    GatewayScreen(
-                        viewModel = viewModel,
-                        // Straight into the app: the route would need a field to carry the package the
-                        // gateway chose, and launchApp already finishes this activity.
-                        onLaunch = { packageName -> launchApp(packageName) },
-                        onBack = { finish() }
-                    )
+                    NeuroFlowThemeV2(darkTheme = true, amoledDark = amoledDark, colorScheme = colorScheme) {
+                        GatewayScreen(
+                            viewModel = viewModel,
+                            // Straight into the app: the route would need a field to carry the package the
+                            // gateway chose, and launchApp already finishes this activity.
+                            onLaunch = { packageName -> launchApp(packageName) },
+                            onBack = { finish() }
+                        )
+                    }
                 }
                 composable(DESTINATION_LAUNCH) {
                     // Transparent screen — immediately launches the granted app and finishes
@@ -133,24 +170,30 @@ class HyperFocusActivity : ComponentActivity() {
                 // off to — the state where it is the only useful thing on the screen. Back is finish():
                 // the gesture callback above already eats the system back.
                 composable(DESTINATION_SETUP) {
-                    AllowlistSettingsScreen(
-                        viewModel = viewModel,
-                        onNavigateBack = { finish() },
-                        onStartSession = { showActivationSheet = true }
-                    )
+                    NeuroFlowThemeV2(darkTheme = isDark, amoledDark = amoledDark, colorScheme = colorScheme) {
+                        AllowlistSettingsScreen(
+                            viewModel = viewModel,
+                            onNavigateBack = { finish() },
+                            onStartSession = { showActivationSheet = true }
+                        )
+                    }
                 }
                 composable(DESTINATION_REWARDS) {
-                    RewardsScreen(
-                        onNavigateBack = { controller.popBackStack() },
-                        viewModel = viewModel
-                    )
+                    NeuroFlowThemeV2(darkTheme = isDark, amoledDark = amoledDark, colorScheme = colorScheme) {
+                        RewardsScreen(
+                            onNavigateBack = { controller.popBackStack() },
+                            viewModel = viewModel
+                        )
+                    }
                 }
             }
             if (showActivationSheet) {
-                HyperFocusActivationSheet(
-                    viewModel = viewModel,
-                    onDismiss = { showActivationSheet = false }
-                )
+                NeuroFlowThemeV2(darkTheme = isDark, amoledDark = amoledDark, colorScheme = colorScheme) {
+                    HyperFocusActivationSheet(
+                        viewModel = viewModel,
+                        onDismiss = { showActivationSheet = false }
+                    )
+                }
             }
         }
     }

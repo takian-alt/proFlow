@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,7 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.feature.hyperfocus.gate.GateTask
 import com.neuroflow.app.feature.hyperfocus.gate.GateTaskEngine
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlinx.coroutines.delay
 
 /**
@@ -73,126 +75,131 @@ fun EndSessionGateScreen(
 
     val holdSeconds = ((GateTaskEngine.MIN_ELAPSED_MILLIS - elapsed) / 1000).coerceAtLeast(0L)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = NeuroFlowThemeV2Colors.Obsidian
     ) {
-        Text(
-            text = "Before you end it",
-            color = Color.White,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Ending the session lifts every block on this device, now and for the rest of " +
-                "the time you set aside.",
-            color = Color(0xFFAAAAAA),
-            fontSize = 13.sp
-        )
-
-        Text(
-            text = task.prompt,
-            color = Color.White,
-            fontSize = 16.sp,
-            fontFamily = FontFamily.Monospace,
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, Color(0xFF444444), RoundedCornerShape(12.dp))
-                .padding(16.dp)
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            task.expected.forEachIndexed { index, _ ->
-                OutlinedTextField(
-                    value = answers.getOrElse(index) { "" },
-                    onValueChange = { value ->
-                        answers = answers.mapIndexed { i, old -> if (i == index) value else old }
-                    },
-                    label = { Text("${index + 1}") },
-                    singleLine = task.expected.size > 1,
-                    keyboardOptions = KeyboardOptions(
-                        imeAction = if (index == task.expected.lastIndex) ImeAction.Done else ImeAction.Next
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (reasonValid(reason) && elapsed >= GateTaskEngine.MIN_ELAPSED_MILLIS) {
-                                if (!onSubmit(answers, reason, mismatches, elapsed)) mismatches += 1
+            Text(
+                text = "Before you end it",
+                color = NeuroFlowThemeV2Colors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Ending the session lifts every block on this device, now and for the rest of " +
+                    "the time you set aside.",
+                color = NeuroFlowThemeV2Colors.TextSecondary,
+                fontSize = 13.sp
+            )
+
+            Text(
+                text = task.prompt,
+                color = NeuroFlowThemeV2Colors.TextPrimary,
+                fontSize = 16.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, NeuroFlowThemeV2Colors.SlateBorder, RoundedCornerShape(12.dp))
+                    .padding(16.dp)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                task.expected.forEachIndexed { index, _ ->
+                    OutlinedTextField(
+                        value = answers.getOrElse(index) { "" },
+                        onValueChange = { value ->
+                            answers = answers.mapIndexed { i, old -> if (i == index) value else old }
+                        },
+                        label = { Text("${index + 1}") },
+                        singleLine = task.expected.size > 1,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = if (index == task.expected.lastIndex) ImeAction.Done else ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (reasonValid(reason) && elapsed >= GateTaskEngine.MIN_ELAPSED_MILLIS) {
+                                    if (!onSubmit(answers, reason, mismatches, elapsed)) mismatches += 1
+                                }
                             }
-                        }
-                    ),
-                    modifier = Modifier.weight(1f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it },
+                label = { Text("Why are you ending the session?") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(120.dp),
+                maxLines = 4
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Mismatches: $mismatches/${GateTaskEngine.MAX_MISMATCHES}",
+                    color = if (mismatches >= GateTaskEngine.MAX_MISMATCHES) NeuroFlowThemeV2Colors.SolarAmber else NeuroFlowThemeV2Colors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        holdSeconds > 0 -> "Hold for $holdSeconds more second${if (holdSeconds == 1L) "" else "s"}"
+                        !reasonValid(reason) -> "Write a reason to continue"
+                        else -> "Ready"
+                    },
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        }
 
-        OutlinedTextField(
-            value = reason,
-            onValueChange = { reason = it },
-            label = { Text("Why are you ending the session?") },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(120.dp),
-            maxLines = 4
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Mismatches: $mismatches/${GateTaskEngine.MAX_MISMATCHES}",
-                color = if (mismatches >= GateTaskEngine.MAX_MISMATCHES) Color(0xFFFFB74D) else Color(0xFFAAAAAA),
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = when {
-                    holdSeconds > 0 -> "Hold for $holdSeconds more second${if (holdSeconds == 1L) "" else "s"}"
-                    !reasonValid(reason) -> "Write a reason to continue"
-                    else -> "Ready"
+            Button(
+                onClick = {
+                    if (!onSubmit(answers, reason, mismatches, elapsed)) mismatches += 1
                 },
-                color = Color(0xFFAAAAAA),
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f, fill = false),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+                enabled = reasonValid(reason) && elapsed >= GateTaskEngine.MIN_ELAPSED_MILLIS,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                    contentColor = NeuroFlowThemeV2Colors.OnPrimary,
+                    disabledContainerColor = NeuroFlowPaletteV2.SurfaceElevated,
+                    disabledContentColor = NeuroFlowThemeV2Colors.TextTertiary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("End the session")
+            }
 
-        Button(
-            onClick = {
-                if (!onSubmit(answers, reason, mismatches, elapsed)) mismatches += 1
-            },
-            enabled = reasonValid(reason) && elapsed >= GateTaskEngine.MIN_ELAPSED_MILLIS,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF80CBC4),
-                contentColor = Color.Black,
-                disabledContainerColor = Color(0xFF333333),
-                disabledContentColor = Color(0xFF777777)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("End the session")
-        }
+            OutlinedButton(
+                onClick = onCancel,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.TextSecondary),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Keep it running")
+            }
 
-        OutlinedButton(
-            onClick = onCancel,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFAAAAAA)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Keep it running")
+            Spacer(modifier = Modifier.height(8.dp))
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 

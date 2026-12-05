@@ -2,6 +2,7 @@ package com.neuroflow.app.presentation.common.theme
 
 import androidx.compose.ui.graphics.Color
 
+@Deprecated("Use NeuroFlowThemeV2Colors, NeuroFlowPaletteV2, or LocalNeuroFlowColors instead.")
 object NeuroFlowColors {
     // Primary
     val Purple          = Color(0xFF5C5FA8)

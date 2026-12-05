@@ -64,6 +64,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 import androidx.compose.ui.graphics.Brush
 import kotlin.math.roundToInt
 
@@ -280,7 +281,7 @@ fun BoostEnergyPopupContent(
             ) {
                 contextSignals.forEach { signal ->
                     val dotColor = when {
-                        signal.contains("bedtime", ignoreCase = true) -> Color(0xFFA78BFA)
+                        signal.contains("bedtime", ignoreCase = true) -> phaseAccentColor(EnergyPhase.INERTIA)
                         signal.contains("crash", ignoreCase = true) || signal.contains("debt", ignoreCase = true) -> amber
                         signal.contains("deep work", ignoreCase = true) -> cyan
                         else -> emerald
@@ -483,7 +484,7 @@ fun BoostEnergyPopupContent(
             ) { currentHero ->
                 val isPreviewing = previewedBoosterId == currentHero.id
                 val isWindDown = currentHero.type == EnergyBoosterType.SLEEP_WIND_DOWN
-                val heroAccent = if (isWindDown) Color(0xFFA78BFA) else emerald
+                val heroAccent = if (isWindDown) phaseAccentColor(EnergyPhase.INERTIA) else emerald
 
                 Surface(
                     modifier = Modifier
@@ -578,7 +579,7 @@ fun BoostEnergyPopupContent(
                                         text = currentHero.whyNowTag,
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isWindDown) Color(0xFFC4B5FD) else cyan,
+                                        color = if (isWindDown) NeuroFlowThemeV2Colors.ElectricIndigoGlow else cyan,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -662,7 +663,7 @@ fun BoostEnergyPopupContent(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = heroAccent,
-                                    contentColor = if (isWindDown) Color(0xFF1E1B4B) else Color(0xFF042F2E)
+                                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(heroAccent)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
@@ -1929,7 +1930,7 @@ fun SimulateLeversPopupContent(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = accent,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(accent)
+                            contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(accent)
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier

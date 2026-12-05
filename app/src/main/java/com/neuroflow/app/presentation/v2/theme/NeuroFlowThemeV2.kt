@@ -1,6 +1,5 @@
 package com.neuroflow.app.presentation.v2.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -9,15 +8,18 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.R
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.presentation.common.theme.LocalIsDarkTheme
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 
 @Immutable
 data class NeuroFlowSemanticPalette(
@@ -33,8 +35,21 @@ data class NeuroFlowSemanticPalette(
     val energyPeakMint: Color,
     val energyModerateAmber: Color,
     val energyLowCoral: Color,
-    val hyperFocusViolet: Color
+    val hyperFocusViolet: Color,
+    val onPrimary: Color = Color.White,
+    val ambientTopAlphaDark: Float = 0.16f,
+    val ambientTopAlphaLight: Float = 0.09f,
+    val ambientMidAlphaDark: Float = 0.05f,
+    val ambientMidAlphaLight: Float = 0.025f,
+    val useSpecularBorders: Boolean = true,
+    val surgeAccent: Color = Color(0xFF06B6D4),
+    val windDownAccent: Color = Color(0xFFD97706),
+    val crashAccent: Color = Color(0xFFEA580C),
 )
+
+// =========================================================================
+// Preset 3: CLASSIC (Original Indigo & Bioluminescent Mint)
+// =========================================================================
 
 val DarkSemanticPalette = NeuroFlowSemanticPalette(
     isDark = true,
@@ -79,7 +94,147 @@ val LightSemanticPalette = NeuroFlowSemanticPalette(
     hyperFocusViolet = Color(0xFF7C3AED)
 )
 
-val LocalNeuroFlowPalette = staticCompositionLocalOf { DarkSemanticPalette }
+// =========================================================================
+// Preset 1: NORDIC_INK (Default — Crisp Graphite & Cobalt Ink)
+// =========================================================================
+
+val NordicDarkSemanticPalette = NeuroFlowSemanticPalette(
+    isDark = true,
+    background = Color(0xFF101215),
+    surface = Color(0xFF171A1F),
+    surfaceElevated = Color(0xFF20242B),
+    border = Color(0xFF2E343E),
+    textPrimary = Color(0xFFF2F4F7),
+    textSecondary = Color(0xFF9AA2AE),
+    textTertiary = Color(0xFF67707D),
+    primaryIndigo = Color(0xFF6B98F8),
+    energyPeakMint = Color(0xFF42A37C),
+    energyModerateAmber = Color(0xFFDBA03B),
+    energyLowCoral = Color(0xFFE0615A),
+    hyperFocusViolet = Color(0xFF8B7BE8),
+    onPrimary = Color(0xFF0B1220),
+    ambientTopAlphaDark = 0.045f,
+    ambientTopAlphaLight = 0.03f,
+    ambientMidAlphaDark = 0.015f,
+    ambientMidAlphaLight = 0.01f,
+    useSpecularBorders = false,
+    surgeAccent = Color(0xFF3CA7B8),
+    windDownAccent = Color(0xFFC28438),
+    crashAccent = Color(0xFFD96B43),
+)
+
+val NordicAmoledSemanticPalette = NordicDarkSemanticPalette.copy(
+    background = Color(0xFF000000),
+    surface = Color(0xFF0B0D10),
+    surfaceElevated = Color(0xFF15181D),
+    border = Color(0xFF252A33),
+    textPrimary = Color(0xFFF2F4F7),
+    textSecondary = Color(0xFF9AA2AE),
+    textTertiary = Color(0xFF747E8C),
+    primaryIndigo = Color(0xFF7AA4FA),
+    onPrimary = Color(0xFF09101C),
+    energyPeakMint = Color(0xFF4BB289),
+    energyModerateAmber = Color(0xFFE3AA46),
+    energyLowCoral = Color(0xFFE66C65),
+    hyperFocusViolet = Color(0xFF9B8CF0),
+)
+
+val NordicLightSemanticPalette = NeuroFlowSemanticPalette(
+    isDark = false,
+    background = Color(0xFFF7F8FA),
+    surface = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFEEF0F4),
+    border = Color(0xFFDBE0E7),
+    textPrimary = Color(0xFF12151A),
+    textSecondary = Color(0xFF57606D),
+    textTertiary = Color(0xFF828B98),
+    primaryIndigo = Color(0xFF2356D8),
+    energyPeakMint = Color(0xFF1E7B56),
+    energyModerateAmber = Color(0xFFB47610),
+    energyLowCoral = Color(0xFFC83B35),
+    hyperFocusViolet = Color(0xFF6250C9),
+    onPrimary = Color(0xFFFFFFFF),
+    ambientTopAlphaDark = 0.045f,
+    ambientTopAlphaLight = 0.03f,
+    ambientMidAlphaDark = 0.015f,
+    ambientMidAlphaLight = 0.01f,
+    useSpecularBorders = false,
+    surgeAccent = Color(0xFF257D8F),
+    windDownAccent = Color(0xFFC28438),
+    crashAccent = Color(0xFFD96B43),
+)
+
+// =========================================================================
+// Preset 2: EUCALYPTUS_STONE (Calm Forest Charcoal & Sage)
+// =========================================================================
+
+val EucalyptusDarkSemanticPalette = NeuroFlowSemanticPalette(
+    isDark = true,
+    background = Color(0xFF101412),
+    surface = Color(0xFF181E1B),
+    surfaceElevated = Color(0xFF212925),
+    border = Color(0xFF2E3934),
+    textPrimary = Color(0xFFEFF3F0),
+    textSecondary = Color(0xFF9BA8A1),
+    textTertiary = Color(0xFF67756E),
+    primaryIndigo = Color(0xFF54A886),
+    energyPeakMint = Color(0xFF70B86E),
+    energyModerateAmber = Color(0xFFD49D42),
+    energyLowCoral = Color(0xFFCF6A60),
+    hyperFocusViolet = Color(0xFF7D8CC0),
+    onPrimary = Color(0xFF0A1A13),
+    ambientTopAlphaDark = 0.045f,
+    ambientTopAlphaLight = 0.03f,
+    ambientMidAlphaDark = 0.015f,
+    ambientMidAlphaLight = 0.01f,
+    useSpecularBorders = false,
+    surgeAccent = Color(0xFF54A89B),
+    windDownAccent = Color(0xFFBE883A),
+    crashAccent = Color(0xFFCA674B),
+)
+
+val EucalyptusAmoledSemanticPalette = EucalyptusDarkSemanticPalette.copy(
+    background = Color(0xFF000000),
+    surface = Color(0xFF0B0F0D),
+    surfaceElevated = Color(0xFF141A17),
+    border = Color(0xFF242E29),
+    textPrimary = Color(0xFFEFF3F0),
+    textSecondary = Color(0xFF9BA8A1),
+    textTertiary = Color(0xFF728079),
+    primaryIndigo = Color(0xFF5EB693),
+    onPrimary = Color(0xFF08150F),
+    energyPeakMint = Color(0xFF7BC379),
+    energyModerateAmber = Color(0xFFDEA84D),
+    energyLowCoral = Color(0xFFD8756B),
+    hyperFocusViolet = Color(0xFF8B9ACE),
+)
+
+val EucalyptusLightSemanticPalette = NeuroFlowSemanticPalette(
+    isDark = false,
+    background = Color(0xFFF3F4EE),
+    surface = Color(0xFFFCFDF9),
+    surfaceElevated = Color(0xFFE8ECE2),
+    border = Color(0xFFD3D9CB),
+    textPrimary = Color(0xFF171C19),
+    textSecondary = Color(0xFF546059),
+    textTertiary = Color(0xFF7E8B83),
+    primaryIndigo = Color(0xFF2A7B5B),
+    energyPeakMint = Color(0xFF3B823B),
+    energyModerateAmber = Color(0xFFB07817),
+    energyLowCoral = Color(0xFFBA483E),
+    hyperFocusViolet = Color(0xFF566598),
+    onPrimary = Color(0xFFFFFFFF),
+    ambientTopAlphaDark = 0.045f,
+    ambientTopAlphaLight = 0.03f,
+    ambientMidAlphaDark = 0.015f,
+    ambientMidAlphaLight = 0.01f,
+    useSpecularBorders = false,
+    surgeAccent = Color(0xFF2D7C70),
+    windDownAccent = Color(0xFFBE883A),
+    crashAccent = Color(0xFFCA674B),
+)
+
+val LocalNeuroFlowPalette = staticCompositionLocalOf { NordicDarkSemanticPalette }
 
 /**
  * Extended semantic color tokens for ADR-008 UI/UX components.
@@ -148,25 +303,286 @@ val LightExtendedColors = NeuroFlowExtendedColors(
     glowColor = Color(0x1A059669),
 )
 
-val LocalNeuroFlowColors = staticCompositionLocalOf { DarkExtendedColors }
+val NordicDarkExtendedColors = NeuroFlowExtendedColors(
+    surfaceElevated = Color(0xFF20242B),
+    surfaceSubtle = Color(0xFF171A1F),
+    borderMuted = Color(0xFF2E343E),
+    energyPeak = Color(0xFF42A37C),
+    energyPeakContainer = Color(0xFF132B22),
+    energyModerate = Color(0xFFDBA03B),
+    energyModerateContainer = Color(0xFF302410),
+    energyLow = Color(0xFFE0615A),
+    energyLowContainer = Color(0xFF331717),
+    energyRecovery = Color(0xFF5E92B8),
+    energyRecoveryContainer = Color(0xFF152533),
+    energyDepleted = Color(0xFF67707D),
+    textPrimary = Color(0xFFF2F4F7),
+    textSecondary = Color(0xFF9AA2AE),
+    textTertiary = Color(0xFF67707D),
+    glowColor = Color(0x1A42A37C),
+)
 
-fun phaseAccentColor(phase: EnergyPhase, colors: NeuroFlowExtendedColors): Color = when (phase) {
-    EnergyPhase.SURGE -> Color(0xFF06B6D4)
+val NordicAmoledExtendedColors = NordicDarkExtendedColors.copy(
+    surfaceElevated = Color(0xFF15181D),
+    surfaceSubtle = Color(0xFF000000),
+    borderMuted = Color(0xFF252A33),
+    energyPeak = Color(0xFF4BB289),
+    energyPeakContainer = Color(0xFF10261D),
+    energyModerate = Color(0xFFE3AA46),
+    energyModerateContainer = Color(0xFF2B200D),
+    energyLow = Color(0xFFE66C65),
+    energyLowContainer = Color(0xFF2E1313),
+    energyRecovery = Color(0xFF6BA0C7),
+    energyRecoveryContainer = Color(0xFF111F2B),
+    energyDepleted = Color(0xFF6E7785),
+    textTertiary = Color(0xFF747E8C),
+    glowColor = Color(0x1A4BB289),
+)
+
+val NordicLightExtendedColors = NeuroFlowExtendedColors(
+    surfaceElevated = Color(0xFFEEF0F4),
+    surfaceSubtle = Color(0xFFFFFFFF),
+    borderMuted = Color(0xFFDBE0E7),
+    energyPeak = Color(0xFF1E7B56),
+    energyPeakContainer = Color(0xFFE0F2EA),
+    energyModerate = Color(0xFFB47610),
+    energyModerateContainer = Color(0xFFFAF0DC),
+    energyLow = Color(0xFFC83B35),
+    energyLowContainer = Color(0xFFFBE5E4),
+    energyRecovery = Color(0xFF3A6F96),
+    energyRecoveryContainer = Color(0xFFE4EFF7),
+    energyDepleted = Color(0xFF9CA3AF),
+    textPrimary = Color(0xFF12151A),
+    textSecondary = Color(0xFF57606D),
+    textTertiary = Color(0xFF828B98),
+    glowColor = Color(0x141E7B56),
+)
+
+val EucalyptusDarkExtendedColors = NeuroFlowExtendedColors(
+    surfaceElevated = Color(0xFF212925),
+    surfaceSubtle = Color(0xFF181E1B),
+    borderMuted = Color(0xFF2E3934),
+    energyPeak = Color(0xFF70B86E),
+    energyPeakContainer = Color(0xFF172B19),
+    energyModerate = Color(0xFFD49D42),
+    energyModerateContainer = Color(0xFF302411),
+    energyLow = Color(0xFFCF6A60),
+    energyLowContainer = Color(0xFF321917),
+    energyRecovery = Color(0xFF4E9A96),
+    energyRecoveryContainer = Color(0xFF132828),
+    energyDepleted = Color(0xFF67756E),
+    textPrimary = Color(0xFFEFF3F0),
+    textSecondary = Color(0xFF9BA8A1),
+    textTertiary = Color(0xFF67756E),
+    glowColor = Color(0x1A70B86E),
+)
+
+val EucalyptusAmoledExtendedColors = EucalyptusDarkExtendedColors.copy(
+    surfaceElevated = Color(0xFF141A17),
+    surfaceSubtle = Color(0xFF000000),
+    borderMuted = Color(0xFF242E29),
+    energyPeak = Color(0xFF7BC379),
+    energyPeakContainer = Color(0xFF132615),
+    energyModerate = Color(0xFFDEA84D),
+    energyModerateContainer = Color(0xFF2B200E),
+    energyLow = Color(0xFFD8756B),
+    energyLowContainer = Color(0xFF2D1513),
+    energyRecovery = Color(0xFF58A8A4),
+    energyRecoveryContainer = Color(0xFF102323),
+    energyDepleted = Color(0xFF707E77),
+    textTertiary = Color(0xFF728079),
+    glowColor = Color(0x1A7BC379),
+)
+
+val EucalyptusLightExtendedColors = NeuroFlowExtendedColors(
+    surfaceElevated = Color(0xFFE8ECE2),
+    surfaceSubtle = Color(0xFFFCFDF9),
+    borderMuted = Color(0xFFD3D9CB),
+    energyPeak = Color(0xFF3B823B),
+    energyPeakContainer = Color(0xFFE4F0E3),
+    energyModerate = Color(0xFFB07817),
+    energyModerateContainer = Color(0xFFF8EEDC),
+    energyLow = Color(0xFFBA483E),
+    energyLowContainer = Color(0xFFF9E6E4),
+    energyRecovery = Color(0xFF2D7470),
+    energyRecoveryContainer = Color(0xFFE2F0EF),
+    energyDepleted = Color(0xFF96A19B),
+    textPrimary = Color(0xFF171C19),
+    textSecondary = Color(0xFF546059),
+    textTertiary = Color(0xFF7E8B83),
+    glowColor = Color(0x143B823B),
+)
+
+val LocalNeuroFlowColors = staticCompositionLocalOf { NordicDarkExtendedColors }
+
+internal fun wcagRelativeLuminance(color: Color): Double {
+    fun linearize(channel: Float): Double {
+        val c = channel.toDouble().coerceIn(0.0, 1.0)
+        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * linearize(color.red) +
+        0.7152 * linearize(color.green) +
+        0.0722 * linearize(color.blue)
+}
+
+internal fun wcagContrastRatio(foreground: Color, background: Color): Double {
+    val l1 = wcagRelativeLuminance(foreground)
+    val l2 = wcagRelativeLuminance(background)
+    val brighter = max(l1, l2)
+    val darker = min(l1, l2)
+    return (brighter + 0.05) / (darker + 0.05)
+}
+
+internal fun resolveOnAccentColor(accent: Color, darkInk: Color): Color {
+    val whiteContrast = wcagContrastRatio(Color.White, accent)
+    val darkContrast = wcagContrastRatio(darkInk, accent)
+    return if (whiteContrast >= darkContrast) Color.White else darkInk
+}
+
+fun resolveThemePalettes(
+    colorScheme: AppColorScheme,
+    darkTheme: Boolean,
+    amoledDark: Boolean,
+): Pair<NeuroFlowSemanticPalette, NeuroFlowExtendedColors> {
+    val effectiveAmoled = darkTheme && amoledDark
+    return when (colorScheme) {
+        AppColorScheme.NORDIC_INK -> when {
+            !darkTheme -> NordicLightSemanticPalette to NordicLightExtendedColors
+            effectiveAmoled -> NordicAmoledSemanticPalette to NordicAmoledExtendedColors
+            else -> NordicDarkSemanticPalette to NordicDarkExtendedColors
+        }
+        AppColorScheme.EUCALYPTUS_STONE -> when {
+            !darkTheme -> EucalyptusLightSemanticPalette to EucalyptusLightExtendedColors
+            effectiveAmoled -> EucalyptusAmoledSemanticPalette to EucalyptusAmoledExtendedColors
+            else -> EucalyptusDarkSemanticPalette to EucalyptusDarkExtendedColors
+        }
+        AppColorScheme.CLASSIC -> when {
+            !darkTheme -> LightSemanticPalette to LightExtendedColors
+            effectiveAmoled -> AmoledSemanticPalette to AmoledExtendedColors
+            else -> DarkSemanticPalette to DarkExtendedColors
+        }
+    }
+}
+
+fun buildMaterialColorScheme(
+    colorScheme: AppColorScheme,
+    darkTheme: Boolean,
+    amoledDark: Boolean,
+): ColorScheme {
+    val (palette, extendedColors) = resolveThemePalettes(colorScheme, darkTheme, amoledDark)
+    val darkInk = if (palette.isDark) palette.background else palette.textPrimary
+    val onSecondary = resolveOnAccentColor(palette.energyPeakMint, darkInk)
+    val onTertiary = resolveOnAccentColor(palette.energyModerateAmber, darkInk)
+    val onError = resolveOnAccentColor(palette.energyLowCoral, darkInk)
+    val onSecondaryContainer =
+        if (wcagContrastRatio(extendedColors.energyPeak, extendedColors.energyPeakContainer) >= 4.5) {
+            extendedColors.energyPeak
+        } else {
+            palette.textPrimary
+        }
+    val onTertiaryContainer =
+        if (wcagContrastRatio(extendedColors.energyModerate, extendedColors.energyModerateContainer) >= 4.5) {
+            extendedColors.energyModerate
+        } else {
+            palette.textPrimary
+        }
+    val onErrorContainer =
+        if (wcagContrastRatio(extendedColors.energyLow, extendedColors.energyLowContainer) >= 4.5) {
+            extendedColors.energyLow
+        } else {
+            palette.textPrimary
+        }
+
+    return if (darkTheme) {
+        darkColorScheme(
+            primary = palette.primaryIndigo,
+            onPrimary = palette.onPrimary,
+            primaryContainer = palette.surfaceElevated,
+            onPrimaryContainer = palette.textPrimary,
+            secondary = palette.energyPeakMint,
+            onSecondary = onSecondary,
+            secondaryContainer = extendedColors.energyPeakContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = palette.energyModerateAmber,
+            onTertiary = onTertiary,
+            tertiaryContainer = extendedColors.energyModerateContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+            outlineVariant = extendedColors.borderMuted,
+            error = palette.energyLowCoral,
+            onError = onError,
+            errorContainer = extendedColors.energyLowContainer,
+            onErrorContainer = onErrorContainer,
+        )
+    } else {
+        val onPrimaryContainer =
+            if (wcagContrastRatio(palette.primaryIndigo, palette.surfaceElevated) >= 4.5) {
+                palette.primaryIndigo
+            } else {
+                palette.textPrimary
+            }
+        lightColorScheme(
+            primary = palette.primaryIndigo,
+            onPrimary = palette.onPrimary,
+            primaryContainer = palette.surfaceElevated,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = palette.energyPeakMint,
+            onSecondary = onSecondary,
+            secondaryContainer = extendedColors.energyPeakContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = palette.energyModerateAmber,
+            onTertiary = onTertiary,
+            tertiaryContainer = extendedColors.energyModerateContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+            outlineVariant = extendedColors.borderMuted,
+            error = palette.energyLowCoral,
+            onError = onError,
+            errorContainer = extendedColors.energyLowContainer,
+            onErrorContainer = onErrorContainer,
+        )
+    }
+}
+
+fun phaseAccentColor(
+    phase: EnergyPhase,
+    palette: NeuroFlowSemanticPalette,
+    colors: NeuroFlowExtendedColors,
+): Color = when (phase) {
+    EnergyPhase.SURGE -> palette.surgeAccent
     EnergyPhase.PEAK -> colors.energyPeak
     EnergyPhase.MORNING_RAMP -> colors.energyPeak
-    EnergyPhase.REBOUND -> colors.energyPeak.copy(alpha = 0.85f)
+    EnergyPhase.REBOUND -> palette.primaryIndigo
     EnergyPhase.DIP -> colors.energyModerate
-    EnergyPhase.WIND_DOWN -> colors.energyDepleted
-    EnergyPhase.TROUGH -> Color(0xFF1E293B)
-    EnergyPhase.RECOVERY -> Color(0xFF14B8A6)
-    EnergyPhase.RECOVERY_NEEDED -> colors.energyRecovery
-    EnergyPhase.INERTIA -> Color(0xFFA78BFA)
-    EnergyPhase.CRASH -> Color(0xFFEA580C)
+    EnergyPhase.WIND_DOWN -> palette.windDownAccent
+    EnergyPhase.TROUGH -> if (palette.isDark) palette.surfaceElevated else colors.energyDepleted
+    EnergyPhase.RECOVERY -> colors.energyRecovery
+    EnergyPhase.RECOVERY_NEEDED -> colors.energyLow
+    EnergyPhase.INERTIA -> palette.hyperFocusViolet
+    EnergyPhase.CRASH -> palette.crashAccent
 }
 
 @Composable
 @ReadOnlyComposable
-fun phaseAccentColor(phase: EnergyPhase): Color = phaseAccentColor(phase, LocalNeuroFlowColors.current)
+fun phaseAccentColor(phase: EnergyPhase, colors: NeuroFlowExtendedColors): Color =
+    phaseAccentColor(phase, LocalNeuroFlowPalette.current, colors)
+
+@Composable
+@ReadOnlyComposable
+fun phaseAccentColor(phase: EnergyPhase): Color =
+    phaseAccentColor(phase, LocalNeuroFlowPalette.current, LocalNeuroFlowColors.current)
 
 val SpaceGroteskFontFamily = FontFamily(
     Font(R.font.space_grotesk, FontWeight.Normal)
@@ -294,6 +710,8 @@ object NeuroFlowThemeV2Colors {
     // Bioluminescent Accents
     val ElectricIndigo: Color
         @Composable @ReadOnlyComposable get() = current.primaryIndigo
+    val OnPrimary: Color
+        @Composable @ReadOnlyComposable get() = current.onPrimary
     val ElectricIndigoDark = Color(0xFF4F46E5)
     val ElectricIndigoGlow: Color
         @Composable @ReadOnlyComposable get() = LocalNeuroFlowColors.current.energyRecovery
@@ -333,82 +751,25 @@ object NeuroFlowThemeV2Colors {
         @Composable @ReadOnlyComposable get() = current.textTertiary
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun NeuroFlowThemeV2(
     darkTheme: Boolean = isSystemInDarkTheme(),
     amoledDark: Boolean = false,
     dynamicColor: Boolean = false,
+    colorScheme: AppColorScheme = AppColorScheme.NORDIC_INK,
     content: @Composable () -> Unit
 ) {
-    val context = LocalContext.current
-    val dynamicSupported = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-    val palette = when {
-        !darkTheme -> LightSemanticPalette
-        amoledDark -> AmoledSemanticPalette
-        else -> DarkSemanticPalette
-    }
-
-    val extendedColors = when {
-        !darkTheme -> LightExtendedColors
-        amoledDark -> AmoledExtendedColors
-        else -> DarkExtendedColors
-    }
-
-    val defaultDark = darkColorScheme(
-        primary = palette.primaryIndigo,
-        onPrimary = Color.White,
-        primaryContainer = palette.surfaceElevated,
-        onPrimaryContainer = palette.textPrimary,
-        secondary = palette.energyPeakMint,
-        onSecondary = Color.Black,
-        secondaryContainer = if (amoledDark) Color(0xFF042F2E) else Color(0xFF064E3B),
-        onSecondaryContainer = Color(0xFF6EE7B7),
-        tertiary = palette.energyModerateAmber,
-        onTertiary = Color.Black,
-        tertiaryContainer = Color(0xFF78350F),
-        onTertiaryContainer = Color(0xFFFDE68A),
-        background = palette.background,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = palette.textSecondary,
-        outline = palette.border,
-        error = palette.energyLowCoral,
-        onError = Color.White
+    val (palette, extendedColors) = resolveThemePalettes(
+        colorScheme = colorScheme,
+        darkTheme = darkTheme,
+        amoledDark = amoledDark
     )
-
-    val defaultLight = lightColorScheme(
-        primary = palette.primaryIndigo,
-        onPrimary = Color.White,
-        primaryContainer = palette.surfaceElevated,
-        onPrimaryContainer = palette.primaryIndigo,
-        secondary = palette.energyPeakMint,
-        onSecondary = Color.White,
-        secondaryContainer = Color(0xFFD1FAE5),
-        onSecondaryContainer = Color(0xFF065F46),
-        tertiary = palette.energyModerateAmber,
-        onTertiary = Color.White,
-        tertiaryContainer = Color(0xFFFEF3C7),
-        onTertiaryContainer = Color(0xFF92400E),
-        background = palette.background,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = palette.textSecondary,
-        outline = palette.border,
-        error = palette.energyLowCoral,
-        onError = Color.White
+    val materialColorScheme = buildMaterialColorScheme(
+        colorScheme = colorScheme,
+        darkTheme = darkTheme,
+        amoledDark = amoledDark
     )
-
-    val colorScheme = when {
-        dynamicSupported && darkTheme -> dynamicDarkColorScheme(context)
-        dynamicSupported && !darkTheme -> dynamicLightColorScheme(context)
-        darkTheme -> defaultDark
-        else -> defaultLight
-    }
 
     CompositionLocalProvider(
         LocalNeuroFlowPalette provides palette,
@@ -416,7 +777,7 @@ fun NeuroFlowThemeV2(
         LocalIsDarkTheme provides darkTheme // LocalIsDarkTheme provides true
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = materialColorScheme,
             typography = NeuroFlowTypographyV2,
             content = content
         )

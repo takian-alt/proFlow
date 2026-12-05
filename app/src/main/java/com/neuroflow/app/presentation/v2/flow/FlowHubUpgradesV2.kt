@@ -219,7 +219,7 @@ fun FlowSpotlightHeroCard(
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                                contentColor = NeuroFlowPaletteV2.onAccentColor(NeuroFlowPaletteV2.OptimalEmerald)
+                                contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -355,7 +355,7 @@ fun FlowSpotlightHeroCard(
                                 onClick = { onShutdownClick() },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = phaseAccent,
-                                    contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
+                                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(phaseAccent)
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -728,7 +728,7 @@ fun FlowSpotlightHeroCard(
                         onClick = { onStartFocusClick(topTaskId) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = heroAccent,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(heroAccent)
+                            contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(heroAccent)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
@@ -761,7 +761,7 @@ fun FlowSpotlightHeroCard(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(NeuroFlowPaletteV2.OptimalEmerald)
+                            contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
@@ -936,7 +936,7 @@ fun FlowSpotlightHeroCard(
                         onClick = { onStartFocusClick(topTaskId) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = heroAccent,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(heroAccent)
+                            contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(heroAccent)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp),
@@ -1236,7 +1236,7 @@ fun EasyWinPickerSheet(
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                                    contentColor = NeuroFlowPaletteV2.onAccentColor(NeuroFlowPaletteV2.OptimalEmerald)
+                                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -1337,7 +1337,7 @@ fun FreeFlowHeroCard(
                         onClick = onPlanMyDay,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
@@ -1390,7 +1390,7 @@ fun FreeFlowHeroCard(
                     onClick = onStartFocus,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accentColor,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(accentColor)
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1496,6 +1496,7 @@ fun FreshStartRecoveryBanner(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onApplyEmergencyReset() }
                     ) {
+                        val resetContentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.ReboundCyan)
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1503,14 +1504,14 @@ fun FreshStartRecoveryBanner(
                             Icon(
                                 imageVector = Icons.Default.AutoFixHigh,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = resetContentColor,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Reset",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = Color.White
+                                color = resetContentColor
                             )
                         }
                     }
