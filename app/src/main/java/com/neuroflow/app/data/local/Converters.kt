@@ -10,6 +10,7 @@ import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.RewardTier
+import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.domain.model.HyperFocusState
 
@@ -127,4 +128,15 @@ class Converters {
                 ReminderCategory.PERSONAL
             }
         } ?: ReminderCategory.PERSONAL
+
+    @TypeConverter fun fromTaskTimeWindow(value: TaskTimeWindow): String = value.name
+    @TypeConverter fun toTaskTimeWindow(value: String?): TaskTimeWindow =
+        value?.let {
+            try {
+                TaskTimeWindow.valueOf(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unknown TaskTimeWindow: '$it', defaulting to ANYTIME", e)
+                TaskTimeWindow.ANYTIME
+            }
+        } ?: TaskTimeWindow.ANYTIME
 }

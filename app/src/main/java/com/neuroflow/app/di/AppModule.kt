@@ -33,6 +33,7 @@ import com.neuroflow.app.data.local.MIGRATION_25_26
 import com.neuroflow.app.data.local.MIGRATION_26_27
 import com.neuroflow.app.data.local.MIGRATION_27_28
 import com.neuroflow.app.data.local.MIGRATION_28_29
+import com.neuroflow.app.data.local.MIGRATION_29_30
 import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
@@ -103,7 +104,8 @@ object AppModule {
                 MIGRATION_25_26,
                 MIGRATION_26_27,
                 MIGRATION_27_28,
-                MIGRATION_28_29
+                MIGRATION_28_29,
+                MIGRATION_29_30
             )
             .addCallback(object : androidx.room.RoomDatabase.Callback() {
                 override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {

@@ -221,7 +221,9 @@ data class UserPreferences(
     val bodyDoublingEnabled: Boolean = false,
     val bodyDoublingIntervalMinutes: Int = 5,
     val bodyDoublingSoundEnabled: Boolean = true,
-    val bodyDoublingHaloOnly: Boolean = false
+    val bodyDoublingHaloOnly: Boolean = false,
+    val nextUpMlStateJson: String = "",
+    val dailyWillpowerMoodJson: String = ""
 )
 
 @Singleton
@@ -396,6 +398,8 @@ class UserPreferencesDataStore @Inject constructor(
         val BODY_DOUBLING_INTERVAL_MINUTES = intPreferencesKey("body_doubling_interval_minutes")
         val BODY_DOUBLING_SOUND_ENABLED = booleanPreferencesKey("body_doubling_sound_enabled")
         val BODY_DOUBLING_HALO_ONLY = booleanPreferencesKey("body_doubling_halo_only")
+        val NEXT_UP_ML_STATE_JSON = stringPreferencesKey("next_up_ml_state_json")
+        val DAILY_WILLPOWER_MOOD_JSON = stringPreferencesKey("daily_willpower_mood_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -573,7 +577,9 @@ class UserPreferencesDataStore @Inject constructor(
             bodyDoublingEnabled = prefs[Keys.BODY_DOUBLING_ENABLED] ?: false,
             bodyDoublingIntervalMinutes = (prefs[Keys.BODY_DOUBLING_INTERVAL_MINUTES] ?: 5).coerceIn(1, 30),
             bodyDoublingSoundEnabled = prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] ?: true,
-            bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false
+            bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false,
+            nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
+            dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: ""
         )
     }
 
@@ -826,7 +832,9 @@ class UserPreferencesDataStore @Inject constructor(
                 bodyDoublingEnabled = prefs[Keys.BODY_DOUBLING_ENABLED] ?: false,
                 bodyDoublingIntervalMinutes = (prefs[Keys.BODY_DOUBLING_INTERVAL_MINUTES] ?: 5).coerceIn(1, 30),
                 bodyDoublingSoundEnabled = prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] ?: true,
-                bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false
+                bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false,
+                nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
+                dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: ""
             )
             val updated = update(current)
             val nextWakeHour = if (updated.wakeTimeHour != current.wakeTimeHour && updated.wakeUpHour == current.wakeUpHour) {
@@ -1012,6 +1020,8 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.BODY_DOUBLING_INTERVAL_MINUTES] = updated.bodyDoublingIntervalMinutes.coerceIn(1, 30)
             prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] = updated.bodyDoublingSoundEnabled
             prefs[Keys.BODY_DOUBLING_HALO_ONLY] = updated.bodyDoublingHaloOnly
+            prefs[Keys.NEXT_UP_ML_STATE_JSON] = updated.nextUpMlStateJson
+            prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] = updated.dailyWillpowerMoodJson
         }
     }
 
@@ -1840,6 +1850,24 @@ class UserPreferencesDataStore @Inject constructor(
                 nextRestCheckInAllowedAtMillis = nowMillis + safeFollowUp * 60_000L,
                 lastWellnessNudgeDismissedAtMillis = maxOf(prefs.lastWellnessNudgeDismissedAtMillis, nowMillis)
             )
+        }
+    }
+
+    suspend fun saveNextUpMlStateJson(json: String) {
+        updatePreferences { prefs ->
+            prefs.copy(nextUpMlStateJson = json)
+        }
+    }
+
+    suspend fun saveDailyWillpowerMoodJson(json: String) {
+        updatePreferences { prefs ->
+            prefs.copy(dailyWillpowerMoodJson = json)
+        }
+    }
+
+    suspend fun resetNextUpMlState() {
+        updatePreferences { prefs ->
+            prefs.copy(nextUpMlStateJson = "")
         }
     }
 

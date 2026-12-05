@@ -45,6 +45,7 @@ import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskStatus
+import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
@@ -815,7 +816,9 @@ fun ComposerManualOptionsSection(
     onWaitingForChange: (String) -> Unit,
     onIfThenPlanChange: (String) -> Unit,
     onToggleAnxietyTask: (Boolean) -> Unit,
-    onTogglePublicCommitment: (Boolean) -> Unit
+    onTogglePublicCommitment: (Boolean) -> Unit,
+    effectiveTimeWindow: TaskTimeWindow = TaskTimeWindow.ANYTIME,
+    onSelectTimeWindow: (TaskTimeWindow) -> Unit = {}
 ) {
     var showTagCatalogGuide by remember { mutableStateOf(false) }
 
@@ -957,6 +960,30 @@ fun ComposerManualOptionsSection(
                                     modifier = Modifier.size(40.dp)
                                 ) { Text("+", fontWeight = FontWeight.Bold) }
                             }
+                        }
+                    }
+
+                    Text(
+                        text = "Best Time Window",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TaskTimeWindow.entries.forEach { win ->
+                            FilterChip(
+                                selected = effectiveTimeWindow == win,
+                                onClick = { onSelectTimeWindow(win) },
+                                label = { Text(win.shortLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("composer_time_window_${win.name.lowercase()}")
+                            )
                         }
                     }
 

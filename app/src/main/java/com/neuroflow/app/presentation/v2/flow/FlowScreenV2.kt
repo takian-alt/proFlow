@@ -49,6 +49,7 @@ import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.ml.WillpowerMood
 import com.neuroflow.app.domain.scheduler.ProtectedSlotClock
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.domain.service.EnergyPhase
@@ -98,6 +99,7 @@ fun FlowScreenV2(
     var editingReminder by remember { mutableStateOf<EventReminderEntity?>(null) }
     var selectedReminder by remember { mutableStateOf<EventReminderEntity?>(null) }
     var inspectingScoreTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var skippingHeroTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showShutdownSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
     var showFrogConfetti by remember { mutableStateOf(false) }
@@ -129,6 +131,7 @@ fun FlowScreenV2(
         if (!msg.isNullOrBlank()) {
             val canUndo = msg.startsWith("Completed") ||
                 msg.startsWith("Deferred") ||
+                msg.startsWith("Skipped") ||
                 msg.startsWith("Stimulant logged:") ||
                 msg.startsWith("Bio-event logged:")
             val result = snackbarHostState.showSnackbar(
@@ -143,6 +146,7 @@ fun FlowScreenV2(
                         viewModel.undoCompleteTask()
                     }
                     msg.startsWith("Deferred") -> viewModel.undoDeferTask()
+                    msg.startsWith("Skipped") -> viewModel.undoSkipNextUpTask()
                     msg.startsWith("Stimulant logged:") -> viewModel.undoLogStimulant()
                     msg.startsWith("Bio-event logged:") -> viewModel.undoLogPhysiologicalEvent()
                 }
@@ -334,6 +338,14 @@ fun FlowScreenV2(
                 onClick = { activeQuickSheet = FlowQuickSheet.ENERGY }
             )
 
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowWillpowerMoodBar(
+                selectedMoodToday = state.psychologicalState.manualMoodToday,
+                effectiveMood = state.psychologicalState.effectiveMood,
+                isLowMotivationMode = state.psychologicalState.isLowMotivationMode,
+                onSelectMood = { mood -> viewModel.setDailyMood(mood) }
+            )
+
             // Flow Spotlight Hero Card (Takeover or Top Action)
             val activeTakeoverSlot = remember(state.preferences.protectedTimeSlots, nowMinute) {
                 ProtectedSlotClock.takeoverOf(state.preferences.protectedTimeSlots, nowMillis)
@@ -348,7 +360,15 @@ fun FlowScreenV2(
                 state.activeTasks.map { it.id }.toSet() - locallyCompletedIds
             }
 
-            val topTask = remember(state.recommendedTask, state.filteredTasks, state.selectedTag, completedIds, activeIds, currentPhase) {
+            val topTask = remember(
+                state.recommendedTask,
+                state.filteredTasks,
+                state.selectedTag,
+                state.activeFocusSession,
+                state.mlEvaluationsByTaskId,
+                completedIds,
+                activeIds
+            ) {
                 fun isTaskActionable(task: TaskEntity): Boolean {
                     val isActionableStatus = task.id !in completedIds &&
                         task.id in activeIds &&
@@ -387,27 +407,18 @@ fun FlowScreenV2(
                     return isActionableStatus && task.waitingFor.isBlank() && dependenciesMet && !isPartBlocked
                 }
 
-                val actionableFiltered = state.filteredTasks.filter { isTaskActionable(it) }
-                if (currentPhase == EnergyPhase.WIND_DOWN) {
-                    // Option 2C: When in WIND_DOWN, prioritize low-energy / non-deep tasks; subdue frogs
-                    val lowStress = actionableFiltered.filter { task ->
-                        task.energyLevel == EnergyLevel.LOW || (
-                            task.energyLevel != EnergyLevel.HIGH &&
-                            !task.isFrog &&
-                            task.taskType != TaskType.ANALYTICAL &&
-                            !task.tags.contains("deepwork", ignoreCase = true) &&
-                            !task.contextTag.equals("deepwork", ignoreCase = true)
-                        )
-                    }
-                    state.recommendedTask?.takeIf { isTaskActionable(it) }
-                        ?: lowStress.firstOrNull { it.energyLevel == EnergyLevel.LOW }
-                        ?: lowStress.firstOrNull()
-                } else if (state.selectedTag.isNullOrBlank() || state.selectedTag.equals("All", ignoreCase = true)) {
-                    state.recommendedTask?.takeIf { isTaskActionable(it) } ?: actionableFiltered.firstOrNull { it.isFrog } ?: actionableFiltered.firstOrNull()
+                val pinnedSessionId = state.activeFocusSession?.taskId
+                val vmRecommended = state.recommendedTask?.takeIf { rec ->
+                    val isNotLocallyCompleted = rec.id !in completedIds && rec.id in activeIds && rec.status == TaskStatus.ACTIVE
+                    val isFocusPinned = pinnedSessionId != null && rec.id == pinnedSessionId
+                    isNotLocallyCompleted && (isFocusPinned || isTaskActionable(rec))
+                }
+                if (vmRecommended != null) {
+                    vmRecommended
                 } else {
-                    state.filteredTasks.firstOrNull { it.id == state.recommendedTask?.id && isTaskActionable(it) }
-                        ?: actionableFiltered.firstOrNull { it.isFrog }
-                        ?: actionableFiltered.firstOrNull()
+                    state.filteredTasks.firstOrNull {
+                        isTaskActionable(it) && state.mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown != true
+                    }
                 }
             }
             val easyWinTasks = remember(state.activeTasks, topTask?.id, completedIds) {
@@ -483,7 +494,10 @@ fun FlowScreenV2(
                         onToggleMicroStep = { stepIndex ->
                             topTask?.let { viewModel.toggleMicroStep(it.id, stepIndex) }
                         },
-                        onDoorway2mStart = { taskId -> (onStartDoorwayFocus ?: onStartFocus)(taskId) },
+                        onDoorway2mStart = { taskId ->
+                            topTask?.takeIf { it.id == taskId }?.let { viewModel.recordDoorway2mStart(it) }
+                            (onStartDoorwayFocus ?: onStartFocus)(taskId)
+                        },
                         onEasyWinClick = if (easyWinTasks.isNotEmpty() || battery < 45) {
                             { showEasyWinSheet = true }
                         } else null,
@@ -502,7 +516,36 @@ fun FlowScreenV2(
                             }
                         },
                         topTaskPriorityScore = topTask?.let { state.priorityScoresByTaskId[it.id] },
-                        onInspectTopTaskScore = topTask?.let { t -> { inspectingScoreTask = t } }
+                        onInspectTopTaskScore = topTask?.let { t -> { inspectingScoreTask = t } },
+                        heroSyncStatus = when {
+                            topTask == null -> FlowHeroSyncStatus.UNIFIED_RANK
+                            state.activeFocusSession?.taskId == topTask.id ->
+                                if (state.activeFocusSession?.isPaused == true) FlowHeroSyncStatus.FOCUS_PAUSED else FlowHeroSyncStatus.IN_FOCUS
+                            topTask.id == state.recommendedTask?.id -> state.heroSyncStatus
+                            FlowCurrentTaskPolicy.resolveActiveScheduledWindow(topTask, nowMillis) != null ->
+                                FlowHeroSyncStatus.SCHEDULED_NOW
+                            else -> FlowHeroSyncStatus.UNIFIED_RANK
+                        },
+                        heroScheduledWindowLabel = when {
+                            topTask == null -> null
+                            topTask.id == state.recommendedTask?.id -> state.heroScheduledWindowLabel
+                            else -> FlowCurrentTaskPolicy.resolveActiveScheduledWindow(topTask, nowMillis)?.formattedRange
+                        },
+                        activeFocusRemainingSeconds = state.activeFocusSession
+                            ?.takeIf { it.taskId == topTask?.id }
+                            ?.remainingSeconds,
+                        onSkipTask = topTask?.let { t ->
+                            { skippingHeroTask = t }
+                        },
+                        is2mStarterRecommended = topTask?.let {
+                            state.mlEvaluationsByTaskId[it.id]?.recommend2mStarter == true
+                        } ?: false,
+                        heroTimeWindowBadge = topTask?.let {
+                            state.mlEvaluationsByTaskId[it.id]?.timeWindowResolution?.statusBadge
+                        },
+                        heroMlReasonSummary = topTask?.let {
+                            state.mlEvaluationsByTaskId[it.id]?.reasonSummary
+                        }
                     )
                 }
             } else {
@@ -1065,7 +1108,34 @@ fun FlowScreenV2(
         TaskScoreBreakdownSheet(
             task = task,
             breakdown = breakdown,
+            onResetMl = if (state.mlSignalCount > 0) {
+                {
+                    inspectingScoreTask = null
+                    viewModel.resetNextUpMlModel()
+                }
+            } else null,
             onDismiss = { inspectingScoreTask = null }
+        )
+    }
+
+    skippingHeroTask?.let { task ->
+        FlowQuickSkipSheet(
+            task = task,
+            mlSignalCount = state.mlSignalCount,
+            mlConfidencePercent = state.mlConfidencePercent,
+            onSelectReason = { reason, autoBreakDown ->
+                skippingHeroTask = null
+                viewModel.skipNextUpTask(task = task, reason = reason, autoBreakDown = autoBreakDown)
+            },
+            onDoorway2mStart = { targetTask ->
+                viewModel.recordDoorway2mStart(targetTask)
+                (onStartDoorwayFocus ?: onStartFocus)(targetTask.id)
+            },
+            onResetMl = {
+                skippingHeroTask = null
+                viewModel.resetNextUpMlModel()
+            },
+            onDismiss = { skippingHeroTask = null }
         )
     }
 
@@ -1643,4 +1713,63 @@ private fun SlimCircadianEnergyPill(
         }
     }
 }
+
+@Composable
+private fun FlowWillpowerMoodBar(
+    selectedMoodToday: WillpowerMood?,
+    effectiveMood: WillpowerMood,
+    isLowMotivationMode: Boolean,
+    onSelectMood: (WillpowerMood) -> Unit
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("flow_mood_bar"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items(WillpowerMood.entries) { mood ->
+            val isManualSelected = selectedMoodToday == mood
+            val isAutoEffective = selectedMoodToday == null && isLowMotivationMode && effectiveMood == mood
+            val chipAccent = when (mood) {
+                WillpowerMood.SHARP -> NeuroFlowPaletteV2.OptimalEmerald
+                WillpowerMood.STEADY -> NeuroFlowPaletteV2.ReboundCyan
+                WillpowerMood.LOW_WILL -> NeuroFlowPaletteV2.PeakAmber
+                WillpowerMood.STRESSED -> NeuroFlowPaletteV2.RecoveryRose
+            }
+            Surface(
+                onClick = { onSelectMood(mood) },
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    isManualSelected -> chipAccent.copy(alpha = 0.22f)
+                    isAutoEffective -> chipAccent.copy(alpha = 0.12f)
+                    else -> NeuroFlowPaletteV2.SurfaceCard
+                },
+                border = BorderStroke(
+                    width = if (isManualSelected || isAutoEffective) 1.dp else 0.75.dp,
+                    color = when {
+                        isManualSelected -> chipAccent
+                        isAutoEffective -> chipAccent.copy(alpha = 0.55f)
+                        else -> NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f)
+                    }
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("flow_mood_chip_${mood.name.lowercase()}")
+            ) {
+                Text(
+                    text = if (isAutoEffective) "${mood.shortBadge} · Auto" else mood.shortBadge,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isManualSelected || isAutoEffective) FontWeight.ExtraBold else FontWeight.SemiBold
+                    ),
+                    color = if (isManualSelected || isAutoEffective) chipAccent else NeuroFlowThemeV2Colors.TextSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+}
+
 

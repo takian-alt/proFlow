@@ -8,6 +8,7 @@ import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskStatus
+import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
 import java.util.UUID
 
@@ -121,7 +122,10 @@ data class TaskEntity(
     val lastStabilizedAt: Long? = null,
 
     // Persistent manual rank within a Goal workspace
-    val goalSortOrder: Int = 0
+    val goalSortOrder: Int = 0,
+
+    // Preferred / real-world time-of-day window for smart Next Up ranking & rescheduling
+    val timeWindow: TaskTimeWindow = TaskTimeWindow.ANYTIME
 ) {
     fun isSyntheticFocusTask(): Boolean = id == TASK_UNTRACKED_FOCUS
 

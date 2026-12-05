@@ -10,8 +10,11 @@ import com.neuroflow.app.data.local.entity.startOfPreviousLocalDay
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
+import com.neuroflow.app.domain.ml.NextUpMlEngine
+import com.neuroflow.app.domain.ml.PositiveFeedbackSignal
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
+import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.presentation.v2.focus.FocusTimerModeV2
 import com.neuroflow.app.worker.FocusWidgetUpdateWorker
 import com.neuroflow.app.worker.TaskReminderWorker
@@ -200,6 +203,13 @@ class FocusSessionFinalizer private constructor(
                             )
                         }
                     }
+                    if (task.id != TaskEntity.TASK_UNTRACKED_FOCUS && creditedDurationMins >= 5f) {
+                        recordPositiveMlSafe(
+                            task = resultTask ?: task,
+                            signal = PositiveFeedbackSignal.FOCUS_DWELL_DEEP,
+                            nowMillis = now
+                        )
+                    }
                 }
                 if (context != null) {
                     runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
@@ -311,6 +321,11 @@ class FocusSessionFinalizer private constructor(
                         )
                     }
                 }
+                recordPositiveMlSafe(
+                    task = finalSnapshot,
+                    signal = PositiveFeedbackSignal.TASK_COMPLETED,
+                    nowMillis = now
+                )
                 if (context != null) {
                     runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
                 }
@@ -361,6 +376,48 @@ class FocusSessionFinalizer private constructor(
                     didCreditSession = didCreditSession,
                     didCompleteTask = didComplete
                 )
+            }
+        }
+    }
+
+    private suspend fun recordPositiveMlSafe(
+        task: TaskEntity,
+        signal: PositiveFeedbackSignal,
+        nowMillis: Long
+    ) {
+        if (task.id == TaskEntity.TASK_UNTRACKED_FOCUS) return
+        runCatching {
+            val hour = java.time.Instant.ofEpochMilli(nowMillis)
+                .atZone(java.time.ZoneId.systemDefault())
+                .hour
+            val phase = when (hour) {
+                in 8..12 -> EnergyPhase.PEAK
+                in 13..15 -> EnergyPhase.TROUGH
+                in 16..18 -> EnergyPhase.REBOUND
+                in 19..23, in 0..4 -> EnergyPhase.WIND_DOWN
+                else -> EnergyPhase.MORNING_RAMP
+            }
+            val approxEnergy = when (phase) {
+                EnergyPhase.PEAK, EnergyPhase.SURGE -> 78
+                EnergyPhase.REBOUND, EnergyPhase.RECOVERY -> 64
+                EnergyPhase.MORNING_RAMP -> 58
+                EnergyPhase.TROUGH, EnergyPhase.DIP -> 42
+                EnergyPhase.WIND_DOWN, EnergyPhase.INERTIA -> 32
+                EnergyPhase.CRASH, EnergyPhase.RECOVERY_NEEDED -> 25
+            }
+            preferencesDataStore.updatePreferences { prefs ->
+                val state = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+                val updated = NextUpMlEngine.recordPositive(
+                    mlState = state,
+                    task = task,
+                    signal = signal,
+                    availableEnergy = approxEnergy,
+                    phase = phase,
+                    moodJson = prefs.dailyWillpowerMoodJson,
+                    nowMillis = nowMillis,
+                    wakeHour = prefs.wakeUpHour
+                )
+                prefs.copy(nextUpMlStateJson = NextUpMlEngine.serializeState(updated))
             }
         }
     }

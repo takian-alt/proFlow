@@ -180,11 +180,15 @@ fun EnergyTimelineStream(
             }
 
             val sections: List<StreamSection> = if (groupingMode == FlowGroupingMode.PRIORITY_SCORE) {
-                val sorted = scheduledTasks.sortedWith(
-                    compareByDescending<TaskEntity> { fallbackPriorityScore(it) }
-                        .thenByDescending { it.isFrog }
-                        .thenBy { it.resolveScheduledEpochMillis() ?: Long.MAX_VALUE }
-                )
+                val sorted = if (priorityScoresByTaskId.isNotEmpty()) {
+                    scheduledTasks
+                } else {
+                    scheduledTasks.sortedWith(
+                        compareByDescending<TaskEntity> { fallbackPriorityScore(it) }
+                            .thenByDescending { it.isFrog }
+                            .thenBy { it.resolveScheduledEpochMillis() ?: Long.MAX_VALUE }
+                    )
+                }
                 listOf(
                     StreamSection(
                         title = "CRITICAL FOCUS",

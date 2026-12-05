@@ -23,9 +23,12 @@ import com.neuroflow.app.presentation.v2.focus.engine.FocusTimingCalculator
 import com.neuroflow.app.presentation.v2.focus.service.FocusService
 import com.neuroflow.app.data.local.entity.TaskMicroStepEntity
 import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
+import com.neuroflow.app.domain.ml.NextUpMlEngine
+import com.neuroflow.app.domain.ml.PositiveFeedbackSignal
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.domain.service.BehavioralSupportService
 import com.neuroflow.app.domain.service.DefaultBehavioralSupportService
+import com.neuroflow.app.domain.service.EnergyPhase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -161,6 +164,8 @@ class FocusViewModelV2 @Inject constructor(
     private var hyperFocusFeedbackJob: Job? = null
     private var hyperFocusArmedByFocusScreen: Boolean = false
     private var cachedEditableApps: List<AppCatalogRepository.AppEntry> = emptyList()
+    private var recordedPositiveMlForSessionId: String? = null
+    private var recordedAbandonMlForSessionId: String? = null
 
     val soundscapePlayer: NeuralSoundscapePlayer by lazy {
         NeuralSoundscapePlayer(context)
@@ -796,10 +801,18 @@ class FocusViewModelV2 @Inject constructor(
     fun onScreenExit() {
         autoTrackerJob?.cancel()
         autoTrackerJob = null
-        if (!_uiState.value.isSessionActive && _uiState.value.selectedSoundscape != SoundscapeType.NONE) {
+        val state = _uiState.value
+        if (!state.isCompleted && !state.isSprintCompleted && state.elapsedSeconds in 5L..119L) {
+            val sessionKey = state.activeSessionId ?: taskId
+            if (recordedAbandonMlForSessionId != sessionKey) {
+                recordedAbandonMlForSessionId = sessionKey
+                recordFocusMlSignalAsync(isPositive = false)
+            }
+        }
+        if (!state.isSessionActive && state.selectedSoundscape != SoundscapeType.NONE) {
             soundscapePlayer.pauseWithFadeOut()
         }
-        if (!_uiState.value.isSessionActive || _uiState.value.isCompleted) {
+        if (!state.isSessionActive || state.isCompleted) {
             disableDnd()
         }
     }
@@ -1068,6 +1081,17 @@ class FocusViewModelV2 @Inject constructor(
                             lastActiveDate = nowTs
                         )
                     }
+                }
+            }
+
+            val sessionKey = _uiState.value.activeSessionId ?: taskId
+            if (recordedPositiveMlForSessionId != sessionKey) {
+                if (_uiState.value.timerMode == FocusTimerModeV2.JUST_5_MIN && durationSec >= 120L) {
+                    recordedPositiveMlForSessionId = sessionKey
+                    recordFocusMlSignalAsync(isPositive = true, positiveSignal = PositiveFeedbackSignal.DOORWAY_2M_START)
+                } else if (focusSessionFinalizer == null && durationSec >= 300L) {
+                    recordedPositiveMlForSessionId = sessionKey
+                    recordFocusMlSignalAsync(isPositive = true, positiveSignal = PositiveFeedbackSignal.FOCUS_DWELL_DEEP)
                 }
             }
 
@@ -1387,6 +1411,9 @@ class FocusViewModelV2 @Inject constructor(
                         prefs.copy(totalTasksCompleted = newCompleted)
                     }
                 }
+                if (!isUntracked) {
+                    recordFocusMlSignalAsync(isPositive = true, positiveSignal = PositiveFeedbackSignal.TASK_COMPLETED)
+                }
             }
 
             val prefs = preferencesDataStore.preferencesFlow.first()
@@ -1578,6 +1605,63 @@ class FocusViewModelV2 @Inject constructor(
             taskRepository.deleteMicroStepsByTaskId(task.id)
             taskRepository.insertMicroSteps(microStepEntities)
             taskRepository.update(updated)
+        }
+    }
+
+    private fun recordFocusMlSignalAsync(
+        isPositive: Boolean,
+        positiveSignal: PositiveFeedbackSignal? = null
+    ) {
+        if (taskId == TaskEntity.TASK_UNTRACKED_FOCUS) return
+        val taskSnapshot = _uiState.value.task ?: return
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val nowMillis = System.currentTimeMillis()
+                val hour = java.time.Instant.ofEpochMilli(nowMillis)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .hour
+                val phase = when (hour) {
+                    in 8..12 -> EnergyPhase.PEAK
+                    in 13..15 -> EnergyPhase.TROUGH
+                    in 16..18 -> EnergyPhase.REBOUND
+                    in 19..23, in 0..4 -> EnergyPhase.WIND_DOWN
+                    else -> EnergyPhase.MORNING_RAMP
+                }
+                val approxEnergy = when (phase) {
+                    EnergyPhase.PEAK, EnergyPhase.SURGE -> 78
+                    EnergyPhase.REBOUND, EnergyPhase.RECOVERY -> 64
+                    EnergyPhase.MORNING_RAMP -> 58
+                    EnergyPhase.TROUGH, EnergyPhase.DIP -> 42
+                    EnergyPhase.WIND_DOWN, EnergyPhase.INERTIA -> 32
+                    EnergyPhase.CRASH, EnergyPhase.RECOVERY_NEEDED -> 25
+                }
+                preferencesDataStore.updatePreferences { prefs ->
+                    val state = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+                    val updated = if (isPositive && positiveSignal != null) {
+                        NextUpMlEngine.recordPositive(
+                            mlState = state,
+                            task = taskSnapshot,
+                            signal = positiveSignal,
+                            availableEnergy = approxEnergy,
+                            phase = phase,
+                            moodJson = prefs.dailyWillpowerMoodJson,
+                            nowMillis = nowMillis,
+                            wakeHour = prefs.wakeUpHour
+                        )
+                    } else {
+                        NextUpMlEngine.recordEarlyAbandon(
+                            mlState = state,
+                            task = taskSnapshot,
+                            availableEnergy = approxEnergy,
+                            phase = phase,
+                            moodJson = prefs.dailyWillpowerMoodJson,
+                            nowMillis = nowMillis,
+                            wakeHour = prefs.wakeUpHour
+                        )
+                    }
+                    prefs.copy(nextUpMlStateJson = NextUpMlEngine.serializeState(updated))
+                }
+            }
         }
     }
 
