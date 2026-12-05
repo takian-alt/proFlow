@@ -1637,6 +1637,9 @@ class FocusViewModelV2 @Inject constructor(
                 }
                 preferencesDataStore.updatePreferences { prefs ->
                     val state = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+                    val ctxSnapshot = com.neuroflow.app.domain.ml.MlContextSnapshot(
+                        activeWorkContext = com.neuroflow.app.domain.ml.WorkContextPreset.fromName(prefs.activeWorkContextPreset)
+                    )
                     val updated = if (isPositive && positiveSignal != null) {
                         NextUpMlEngine.recordPositive(
                             mlState = state,
@@ -1646,7 +1649,8 @@ class FocusViewModelV2 @Inject constructor(
                             phase = phase,
                             moodJson = prefs.dailyWillpowerMoodJson,
                             nowMillis = nowMillis,
-                            wakeHour = prefs.wakeUpHour
+                            wakeHour = prefs.wakeUpHour,
+                            contextSnapshot = ctxSnapshot
                         )
                     } else {
                         NextUpMlEngine.recordEarlyAbandon(
@@ -1656,7 +1660,8 @@ class FocusViewModelV2 @Inject constructor(
                             phase = phase,
                             moodJson = prefs.dailyWillpowerMoodJson,
                             nowMillis = nowMillis,
-                            wakeHour = prefs.wakeUpHour
+                            wakeHour = prefs.wakeUpHour,
+                            contextSnapshot = ctxSnapshot
                         )
                     }
                     prefs.copy(nextUpMlStateJson = NextUpMlEngine.serializeState(updated))

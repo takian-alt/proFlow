@@ -308,4 +308,160 @@ class FlowViewModelV2RegressionTest {
         assertEquals("task-hero-1", afterUndoState.recommendedTask?.id)
         assertEquals(0, afterUndoState.mlSignalCount)
     }
+
+    @Test
+    fun `setWorkContextPreset updates active context hides mismatched tasks and toggles back to Anywhere`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val prefsFlow = MutableStateFlow(UserPreferences())
+
+        coEvery { prefsDataStore.saveActiveWorkContextPreset(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(activeWorkContextPreset = firstArg())
+        }
+        every { prefsDataStore.preferencesFlow } returns prefsFlow
+
+        val errandTask = TaskEntity(
+            id = "ctx-errand-vm",
+            title = "Pick up groceries at store",
+            isFrog = true,
+            priority = com.neuroflow.app.domain.model.Priority.HIGH,
+            status = TaskStatus.ACTIVE
+        )
+        val deskTask = TaskEntity(
+            id = "ctx-desk-vm",
+            title = "Code repository review",
+            priority = com.neuroflow.app.domain.model.Priority.MEDIUM,
+            status = TaskStatus.ACTIVE
+        )
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(listOf(errandTask, deskTask))
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+
+        val nowAt1100 = LocalDate.of(2026, 4, 15).atTime(11, 0)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { nowAt1100 }
+        )
+
+        val initialState = vm.uiState.filter { !it.isLoading }.first()
+        assertEquals(com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE, initialState.activeWorkContext)
+        assertEquals(0, initialState.hiddenByContextCount)
+
+        vm.setWorkContextPreset(com.neuroflow.app.domain.ml.WorkContextPreset.AT_DESK)
+        advanceUntilIdle()
+
+        val deskState = vm.uiState.filter {
+            !it.isLoading && it.activeWorkContext == com.neuroflow.app.domain.ml.WorkContextPreset.AT_DESK
+        }.first()
+        assertEquals(1, deskState.hiddenByContextCount)
+        assertEquals("ctx-desk-vm", deskState.recommendedTask?.id)
+
+        // Clicking active preset again toggles back to ANYWHERE
+        vm.setWorkContextPreset(com.neuroflow.app.domain.ml.WorkContextPreset.AT_DESK)
+        advanceUntilIdle()
+
+        val resetState = vm.uiState.filter {
+            !it.isLoading && it.activeWorkContext == com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE
+        }.first()
+        assertEquals(0, resetState.hiddenByContextCount)
+    }
+
+    @Test
+    fun `recordPickedInstead and logRestBreak booster wake TOO_DRAINING cooldown in FlowViewModelV2`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val prefsFlow = MutableStateFlow(UserPreferences())
+
+        coEvery { prefsDataStore.saveNextUpMlStateJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(nextUpMlStateJson = firstArg())
+        }
+        coEvery { prefsDataStore.saveDailyWillpowerMoodJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(dailyWillpowerMoodJson = firstArg())
+        }
+        coEvery { prefsDataStore.recordRestBreak(any(), any(), any()) } coAnswers {
+            val mins = firstArg<Int>()
+            val src = secondArg<com.neuroflow.app.domain.assistant.RestBreakSource>()
+            val at = thirdArg<Long>()
+            val log = com.neuroflow.app.domain.assistant.RestBreakLog(
+                id = "rest_${at}_$mins",
+                completedAtMillis = at,
+                durationMinutes = mins,
+                source = src
+            )
+            prefsFlow.value = prefsFlow.value.copy(
+                restBreakLogsJson = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.encodeRestBreakLogs(listOf(log)),
+                lastRestCheckInPromptAtMillis = at
+            )
+        }
+        every { prefsDataStore.preferencesFlow } returns prefsFlow
+
+        var clock = LocalDate.of(2026, 4, 15).atTime(10, 0)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+        val heroTask = TaskEntity(
+            id = "hero-drain",
+            title = "Complex system architecture audit",
+            isFrog = true,
+            priority = com.neuroflow.app.domain.model.Priority.HIGH,
+            energyLevel = com.neuroflow.app.domain.model.EnergyLevel.HIGH,
+            plannedBlockMinutes = 60,
+            status = TaskStatus.ACTIVE
+        )
+        val otherTask = TaskEntity(
+            id = "other-picked",
+            title = "Respond to team notes",
+            priority = com.neuroflow.app.domain.model.Priority.MEDIUM,
+            energyLevel = com.neuroflow.app.domain.model.EnergyLevel.LOW,
+            plannedBlockMinutes = 15,
+            status = TaskStatus.ACTIVE
+        )
+
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(listOf(heroTask, otherTask))
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { clock }
+        )
+
+        val initialState = vm.uiState.filter { !it.isLoading }.first()
+        assertEquals("hero-drain", initialState.recommendedTask?.id)
+
+        // Pairwise signal when user picks otherTask instead of heroTask
+        vm.recordPickedInstead(otherTask)
+        advanceUntilIdle()
+        val afterPicked = vm.uiState.filter { !it.isLoading && it.mlSignalCount >= 1 }.first()
+        val parsedAfterPicked = com.neuroflow.app.domain.ml.NextUpMlEngine.parseState(
+            afterPicked.preferences.nextUpMlStateJson,
+            clock
+        )
+        assertEquals(1, parsedAfterPicked.pairwiseUpdatesCount)
+        assertEquals("other-picked", parsedAfterPicked.pendingPairwiseChoice?.chosenTaskId)
+
+        // Skip hero as TOO_DRAINING, advance 15m, log a rest break, and verify cooldown wakes
+        vm.skipNextUpTask(heroTask, com.neuroflow.app.domain.ml.SkipReason.TOO_DRAINING)
+        advanceUntilIdle()
+        val afterSkip = vm.uiState.filter { !it.isLoading && it.lastSkippedTaskUndoAvailable }.first()
+        assertEquals("other-picked", afterSkip.recommendedTask?.id)
+
+        clock += 15 * 60_000L
+        vm.logRestBreak(20)
+        advanceUntilIdle()
+
+        val parsedAfterRest = com.neuroflow.app.domain.ml.NextUpMlEngine.parseState(
+            prefsFlow.value.nextUpMlStateJson,
+            clock
+        )
+        assertFalse(
+            "Rest break energy boost should wake TOO_DRAINING cooldown for hero-drain",
+            parsedAfterRest.taskCooldowns.containsKey("hero-drain")
+        )
+    }
 }

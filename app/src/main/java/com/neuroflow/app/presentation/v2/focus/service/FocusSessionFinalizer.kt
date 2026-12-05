@@ -407,6 +407,9 @@ class FocusSessionFinalizer private constructor(
             }
             preferencesDataStore.updatePreferences { prefs ->
                 val state = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+                val ctxSnapshot = com.neuroflow.app.domain.ml.MlContextSnapshot(
+                    activeWorkContext = com.neuroflow.app.domain.ml.WorkContextPreset.fromName(prefs.activeWorkContextPreset)
+                )
                 val updated = NextUpMlEngine.recordPositive(
                     mlState = state,
                     task = task,
@@ -415,7 +418,8 @@ class FocusSessionFinalizer private constructor(
                     phase = phase,
                     moodJson = prefs.dailyWillpowerMoodJson,
                     nowMillis = nowMillis,
-                    wakeHour = prefs.wakeUpHour
+                    wakeHour = prefs.wakeUpHour,
+                    contextSnapshot = ctxSnapshot
                 )
                 prefs.copy(nextUpMlStateJson = NextUpMlEngine.serializeState(updated))
             }

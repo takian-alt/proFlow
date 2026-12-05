@@ -2,6 +2,7 @@ package com.neuroflow.app.presentation.v2.flow
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -176,12 +178,16 @@ fun TaskScoreBreakdownSheet(
             }
 
             val mlDeltaRounded = breakdown.mlAdjustmentPoints.roundToInt()
+            val contextBadge = breakdown.mlContextBadge?.takeIf { it.isNotBlank() }
             val hasAdjustments = breakdown.fatigueAdjustment != 0.0 ||
                 breakdown.scheduleCommitmentDelta != 0.0 ||
-                mlDeltaRounded != 0
+                mlDeltaRounded != 0 ||
+                contextBadge != null
             if (hasAdjustments) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (breakdown.fatigueAdjustment != 0.0) {
@@ -207,10 +213,18 @@ fun TaskScoreBreakdownSheet(
                             accent = if (mlDeltaRounded >= 0) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.PeakAmber
                         )
                     }
+                    if (contextBadge != null) {
+                        AdjustmentChip(
+                            text = contextBadge,
+                            accent = NeuroFlowPaletteV2.ReboundCyan
+                        )
+                    }
                 }
             }
 
-            if (!breakdown.mlReasonSummary.isNullOrBlank()) {
+            val reasonSummary = breakdown.mlReasonSummary?.takeIf { it.isNotBlank() }
+            val crossSummary = breakdown.mlCrossSummary?.takeIf { it.isNotBlank() }
+            if (reasonSummary != null || crossSummary != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = NeuroFlowPaletteV2.SurfaceCard,
@@ -226,7 +240,10 @@ fun TaskScoreBreakdownSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
                                 text = "ADAPTIVE NEXT UP INSIGHT",
                                 style = MaterialTheme.typography.labelSmall.copy(
@@ -235,12 +252,21 @@ fun TaskScoreBreakdownSheet(
                                 ),
                                 color = NeuroFlowPaletteV2.ReboundCyan
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = breakdown.mlReasonSummary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = NeuroFlowThemeV2Colors.TextPrimary
-                            )
+                            if (reasonSummary != null) {
+                                Text(
+                                    text = reasonSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeuroFlowThemeV2Colors.TextPrimary
+                                )
+                            }
+                            if (crossSummary != null && crossSummary != reasonSummary) {
+                                Text(
+                                    text = "Pattern: $crossSummary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                                    modifier = Modifier.testTag("score_breakdown_ml_cross_summary")
+                                )
+                            }
                         }
                         if (onResetMl != null) {
                             TextButton(

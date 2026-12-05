@@ -5,6 +5,7 @@ import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskTimeWindow
+import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.EnergyPhase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -292,5 +293,332 @@ class NextUpMlEngineTest {
             "28-day stale Bayesian bonus (${evalAfter28Days.bayesianDeltaPoints}) should shrink below immediate bonus (${evalImmediate.bayesianDeltaPoints})",
             evalAfter28Days.bayesianDeltaPoints < evalImmediate.bayesianDeltaPoints
         )
+    }
+
+    @Test
+    fun `pairwise picked instead shifts ranking immediately and confirms on dwell or discards on early abandon`() {
+        val now = epochAt(2026, 4, 15, 10, 0)
+        val bypassedTask = TaskEntity(
+            id = "pair-bypassed",
+            title = "Write quarterly tax compliance brief",
+            energyLevel = EnergyLevel.HIGH,
+            plannedBlockMinutes = 90,
+            priority = Priority.HIGH,
+            contextTag = "finance"
+        )
+        val chosenTask = TaskEntity(
+            id = "pair-chosen",
+            title = "Ship bugfix PR",
+            energyLevel = EnergyLevel.LOW,
+            plannedBlockMinutes = 20,
+            ifThenPlan = "[ ] Reproduce\n[ ] Patch",
+            priority = Priority.MEDIUM,
+            contextTag = "coding"
+        )
+
+        var state = NextUpMlEngine.emptyState()
+        val psych = NextUpMlEngine.computePsychologicalState(state, "", now, zone)
+
+        // Pick chosenTask over bypassedTask 3 times across short intervals and confirm each with >=5m dwell
+        repeat(3) { idx ->
+            val ts = now + idx * 900_000L
+            state = NextUpMlEngine.recordPickedInstead(
+                mlState = state,
+                chosenTask = chosenTask,
+                bypassedTask = bypassedTask,
+                availableEnergy = 65,
+                phase = EnergyPhase.PEAK,
+                nowMillis = ts,
+                zoneId = zone
+            )
+            assertNotNull(state.pendingPairwiseChoice)
+            state = NextUpMlEngine.recordPositive(
+                mlState = state,
+                task = chosenTask,
+                signal = PositiveFeedbackSignal.FOCUS_DWELL_DEEP,
+                availableEnergy = 65,
+                phase = EnergyPhase.PEAK,
+                nowMillis = ts + 400_000L,
+                zoneId = zone
+            )
+            assertNull("Confirmed dwell must consume pending pairwise choice", state.pendingPairwiseChoice)
+        }
+
+        assertEquals(6, state.pairwiseUpdatesCount)
+
+        val evalChosen = NextUpMlEngine.evaluateTask(
+            task = chosenTask.copy(id = "pair-chosen-probe"),
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 3_600_000L,
+            zoneId = zone
+        )
+        val evalBypassed = NextUpMlEngine.evaluateTask(
+            task = bypassedTask.copy(id = "pair-bypassed-probe"),
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 3_600_000L,
+            zoneId = zone
+        )
+        assertTrue(
+            "Pairwise preference should rank chosen (${evalChosen.mlDeltaPoints}) above bypassed (${evalBypassed.mlDeltaPoints})",
+            evalChosen.mlDeltaPoints > evalBypassed.mlDeltaPoints
+        )
+
+        // Pending pairwise choice must be discarded if user abandons <2m
+        val pendingState = NextUpMlEngine.recordPickedInstead(
+            mlState = state,
+            chosenTask = chosenTask,
+            bypassedTask = bypassedTask,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 4_000_000L,
+            zoneId = zone
+        )
+        assertNotNull(pendingState.pendingPairwiseChoice)
+        val abandonedState = NextUpMlEngine.recordEarlyAbandon(
+            mlState = pendingState,
+            task = chosenTask,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 4_060_000L,
+            zoneId = zone
+        )
+        assertNull("Early abandon <2m must discard pending pairwise confirmation", abandonedState.pendingPairwiseChoice)
+    }
+
+    @Test
+    fun `too draining skip uses circadian rebound window and wakes early after booster`() {
+        val now = epochAt(2026, 4, 15, 13, 30)
+        val reboundTime = now + 2L * 3_600_000L
+        val timeline = listOf(
+            CircadianSnapshot(
+                timestampMillis = now,
+                usableEnergy = 42,
+                homeostaticPressureS = 0.55,
+                circadianAlertnessC = 0.45,
+                focusDepletionPenalty = 0.05,
+                phase = EnergyPhase.TROUGH
+            ),
+            CircadianSnapshot(
+                timestampMillis = reboundTime,
+                usableEnergy = 68,
+                homeostaticPressureS = 0.50,
+                circadianAlertnessC = 0.78,
+                focusDepletionPenalty = 0.02,
+                phase = EnergyPhase.REBOUND
+            )
+        )
+        val drainingTask = TaskEntity(
+            id = "drain-1",
+            title = "Deep kernel debugging",
+            energyLevel = EnergyLevel.HIGH,
+            plannedBlockMinutes = 60
+        )
+
+        val skippedState = NextUpMlEngine.recordSkip(
+            mlState = NextUpMlEngine.emptyState(),
+            task = drainingTask,
+            reason = SkipReason.TOO_DRAINING,
+            availableEnergy = 42,
+            phase = EnergyPhase.TROUGH,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = MlContextSnapshot(projectedTimeline = timeline)
+        )
+
+        val cooldown = skippedState.taskCooldowns["drain-1"]
+        assertNotNull(cooldown)
+        assertEquals(reboundTime, cooldown!!.resurfaceAtMillis)
+        assertNotNull(cooldown.resurfaceLabel)
+        assertTrue(cooldown.resurfaceLabel!!.contains("rebound", ignoreCase = true))
+        assertNotNull(cooldown.recoveryEnergyThreshold)
+
+        // Insufficient energy does not wake yet
+        val (_, notWoken) = NextUpMlEngine.refreshCooldownsAfterBooster(
+            mlState = skippedState,
+            newUsableEnergy = 48,
+            nowMillis = now + 15 * 60_000L
+        )
+        assertTrue(notWoken.isEmpty())
+
+        // Sufficient booster energy wakes task early
+        val (wokenState, wokenIds) = NextUpMlEngine.refreshCooldownsAfterBooster(
+            mlState = skippedState,
+            newUsableEnergy = 72,
+            nowMillis = now + 15 * 60_000L
+        )
+        assertEquals(listOf("drain-1"), wokenIds)
+        assertNull(wokenState.taskCooldowns["drain-1"])
+    }
+
+    @Test
+    fun `nonlinear feature crosses learn dur_sleep and cat_time patterns and round-trip in json`() {
+        val morning = epochAt(2026, 4, 15, 9, 30)
+        val shortAdmin = TaskEntity(
+            id = "cross-short",
+            title = "Quick inbox triage",
+            plannedBlockMinutes = 10,
+            energyLevel = EnergyLevel.LOW,
+            contextTag = "admin"
+        )
+        val longDeep = TaskEntity(
+            id = "cross-long",
+            title = "Write 10-page specification",
+            plannedBlockMinutes = 90,
+            energyLevel = EnergyLevel.HIGH,
+            contextTag = "deepwork"
+        )
+        val sleepDebtCtx = MlContextSnapshot(sleepDebtHours = 2.0)
+
+        var state = NextUpMlEngine.emptyState()
+        repeat(6) { idx ->
+            val ts = morning + idx * 60_000L
+            state = NextUpMlEngine.recordPositive(
+                mlState = state,
+                task = shortAdmin,
+                signal = PositiveFeedbackSignal.TASK_COMPLETED,
+                availableEnergy = 65,
+                phase = EnergyPhase.PEAK,
+                nowMillis = ts,
+                zoneId = zone,
+                contextSnapshot = sleepDebtCtx
+            )
+            state = NextUpMlEngine.recordSkip(
+                mlState = state,
+                task = longDeep,
+                reason = SkipReason.TOO_DRAINING,
+                availableEnergy = 65,
+                phase = EnergyPhase.PEAK,
+                nowMillis = ts + 10_000L,
+                zoneId = zone,
+                contextSnapshot = sleepDebtCtx
+            )
+        }
+
+        assertTrue("Sparse cross weights should be populated", state.crossWeights.isNotEmpty())
+        val psych = NextUpMlEngine.computePsychologicalState(state, "", morning + 3_600_000L, zone)
+        val evalShort = NextUpMlEngine.evaluateTask(
+            task = shortAdmin.copy(id = "cross-short-probe"),
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = morning + 3_600_000L,
+            zoneId = zone,
+            contextSnapshot = sleepDebtCtx
+        )
+        val evalLong = NextUpMlEngine.evaluateTask(
+            task = longDeep.copy(id = "cross-long-probe"),
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = morning + 3_600_000L,
+            zoneId = zone,
+            contextSnapshot = sleepDebtCtx
+        )
+        assertTrue(
+            "Cross delta should favor short task (${evalShort.crossDeltaPoints}) over long task (${evalLong.crossDeltaPoints}) under sleep debt",
+            evalShort.crossDeltaPoints > evalLong.crossDeltaPoints
+        )
+
+        val reparsed = NextUpMlEngine.parseState(NextUpMlEngine.serializeState(state), morning + 3_600_000L)
+        assertEquals(state.crossWeights.size, reparsed.crossWeights.size)
+        state.crossWeights.forEach { (key, entry) ->
+            assertEquals(entry.weight, reparsed.crossWeights[key]?.weight ?: Double.NaN, 0.001)
+        }
+    }
+
+    @Test
+    fun `work context presets filter mismatched tasks and learn wrong context skips`() {
+        val now = epochAt(2026, 4, 15, 11, 0)
+        val errandTask = TaskEntity(
+            id = "ctx-errand",
+            title = "Pick up groceries and pharmacy prescription"
+        )
+        val deskTask = TaskEntity(
+            id = "ctx-desk",
+            title = "Code Kotlin refactoring PR in IDE",
+            contextTag = "coding"
+        )
+        val quietTask = TaskEntity(
+            id = "ctx-quiet",
+            title = "Read research paper quietly"
+        )
+
+        val emptyState = NextUpMlEngine.emptyState()
+        val psych = NextUpMlEngine.computePsychologicalState(emptyState, "", now, zone)
+        val atDeskCtx = MlContextSnapshot(activeWorkContext = WorkContextPreset.AT_DESK)
+
+        val evalErrandAtDesk = NextUpMlEngine.evaluateTask(
+            task = errandTask,
+            mlState = emptyState,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = atDeskCtx
+        )
+        val evalDeskAtDesk = NextUpMlEngine.evaluateTask(
+            task = deskTask,
+            mlState = emptyState,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = atDeskCtx
+        )
+        val evalQuietAtDesk = NextUpMlEngine.evaluateTask(
+            task = quietTask,
+            mlState = emptyState,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = atDeskCtx
+        )
+
+        assertTrue("Errand should be hidden when At Desk", evalErrandAtDesk.isHiddenByContextPreset)
+        assertFalse("Desk task should be visible when At Desk", evalDeskAtDesk.isHiddenByContextPreset)
+        assertFalse("Low-noise task should be compatible when At Desk", evalQuietAtDesk.isHiddenByContextPreset)
+
+        // Train WRONG_CONTEXT skips under AT_DESK for a custom tagged task without explicit keywords
+        val taggedTask = TaskEntity(
+            id = "ctx-custom",
+            title = "Lab sample prep",
+            contextTag = "wetlab"
+        )
+        var trained = emptyState
+        repeat(3) { idx ->
+            trained = NextUpMlEngine.recordSkip(
+                mlState = trained,
+                task = taggedTask,
+                reason = SkipReason.WRONG_CONTEXT,
+                availableEnergy = 75,
+                phase = EnergyPhase.PEAK,
+                nowMillis = now + idx * 60_000L,
+                zoneId = zone,
+                contextSnapshot = atDeskCtx
+            )
+        }
+        val evalCustomAtDesk = NextUpMlEngine.evaluateTask(
+            task = taggedTask.copy(id = "ctx-custom-2"),
+            mlState = trained,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 4L * 3_600_000L,
+            zoneId = zone,
+            contextSnapshot = atDeskCtx
+        )
+        assertTrue("Repeated WRONG_CONTEXT skips under AT_DESK should learn incompatibility", evalCustomAtDesk.isHiddenByContextPreset)
     }
 }

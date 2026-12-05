@@ -10,11 +10,14 @@ import com.neuroflow.app.domain.model.StepByStepPlanCodec
 import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
+import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.EnergyPhase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -22,21 +25,32 @@ import kotlin.math.sqrt
 
 /**
  * On-device Next Up ML personalization engine combining:
- * 1) 18-feature L2-regularized AdaGrad Contextual Logistic Bandit
- * 2) Diagonal UCB exploration bonus (vanishes as confidence builds)
- * 3) Hierarchical Beta-Binomial Bayesian priors (14-day exponential half-life)
- * 4) Psychological friction / low-willpower detector + real-world time-window resolver
+ * 1) 18-feature L2-regularized AdaGrad Contextual Logistic Bandit + Pairwise BPR updates
+ * 2) Compact Sparse Nonlinear Feature Crosses (<=64 keys, AdaGrad + 14-day decay)
+ * 3) Diagonal UCB exploration bonus (vanishes as confidence builds)
+ * 4) Hierarchical Beta-Binomial Bayesian priors (14-day exponential half-life)
+ * 5) Energy-aware dynamic circadian cooldowns + booster early wake-up
+ * 6) Psychological friction detector + Real-world time-window & work-context resolvers
  */
 object NextUpMlEngine {
 
     const val FEATURE_COUNT = 18
     private const val LEARNING_RATE = 0.28
+    private const val CROSS_LEARNING_RATE = 0.24
     private const val L2_LAMBDA = 0.015
+    private const val CROSS_L2_LAMBDA = 0.02
+    private const val MAX_CROSS_KEYS = 64
     private const val EPS = 1e-6
     private const val HALF_LIFE_MILLIS = 14.0 * 86_400_000.0
     private const val PRUNE_CUTOFF_MILLIS = 42L * 86_400_000L
     private const val COOLDOWN_MAX_AGE_MILLIS = 48L * 3_600_000L
     private const val PSYCH_LOOKBACK_MILLIS = 3L * 3_600_000L
+    private const val PAIRWISE_PENDING_TTL_MILLIS = 2L * 3_600_000L
+    private const val PAIRWISE_IMMEDIATE_WEIGHT = 0.45
+    private const val PAIRWISE_CONFIRM_WEIGHT = 0.55
+    private const val DYNAMIC_COOLDOWN_MIN_MILLIS = 45L * 60_000L
+    private const val DYNAMIC_COOLDOWN_MAX_MILLIS = 5L * 3_600_000L
+    private val HHMM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
     private val FEATURE_NAMES = arrayOf(
         "Baseline preference",
@@ -57,6 +71,12 @@ object NextUpMlEngine {
         "Enjoyment vs dread",
         "Time-window fit",
         "Low-willpower x heavy task"
+    )
+
+    private data class DynamicResurfacePlan(
+        val resurfaceAtMillis: Long,
+        val label: String?,
+        val recoveryEnergyThreshold: Int?
     )
 
     fun emptyState(): NextUpMlState = NextUpMlState(
@@ -83,10 +103,10 @@ object NextUpMlEngine {
                 }
             }
 
+            val cutoff = nowMillis - PRUNE_CUTOFF_MILLIS
             val buckets = mutableMapOf<String, BetaBucket>()
             val bObj = root.optJSONObject("b")
             if (bObj != null) {
-                val cutoff = nowMillis - PRUNE_CUTOFF_MILLIS
                 for (key in bObj.keys()) {
                     val item = bObj.optJSONObject(key) ?: continue
                     val lu = item.optLong("lu", nowMillis)
@@ -94,6 +114,22 @@ object NextUpMlEngine {
                         buckets[key] = BetaBucket(
                             alpha = item.optDouble("a", 0.0).coerceAtLeast(0.0),
                             beta = item.optDouble("b", 0.0).coerceAtLeast(0.0),
+                            lastUpdatedMillis = lu
+                        )
+                    }
+                }
+            }
+
+            val crossWeights = mutableMapOf<String, CrossWeightEntry>()
+            val cwObj = root.optJSONObject("cw")
+            if (cwObj != null) {
+                for (key in cwObj.keys()) {
+                    val item = cwObj.optJSONObject(key) ?: continue
+                    val lu = item.optLong("lu", nowMillis)
+                    if (lu >= cutoff) {
+                        crossWeights[key] = CrossWeightEntry(
+                            weight = item.optDouble("w", 0.0).coerceIn(-2.5, 2.5),
+                            diagGradSq = item.optDouble("h", 1.0).coerceIn(1.0, 10_000.0),
                             lastUpdatedMillis = lu
                         )
                     }
@@ -110,12 +146,16 @@ object NextUpMlEngine {
                     val reason = runCatching {
                         SkipReason.valueOf(item.optString("r", SkipReason.QUICK_SKIP.name))
                     }.getOrDefault(SkipReason.QUICK_SKIP)
+                    val label = item.optString("lbl", "").takeIf { it.isNotBlank() }
+                    val threshold = if (item.has("eth")) item.optInt("eth", -1).takeIf { it in 1..100 } else null
                     if (resurfaceAt > nowMillis && (nowMillis - skippedAt) <= COOLDOWN_MAX_AGE_MILLIS) {
                         cooldowns[taskId] = TaskCooldownEntry(
                             taskId = taskId,
                             resurfaceAtMillis = resurfaceAt,
                             reason = reason,
-                            skippedAtMillis = skippedAt
+                            skippedAtMillis = skippedAt,
+                            resurfaceLabel = label,
+                            recoveryEnergyThreshold = threshold
                         )
                     }
                 }
@@ -158,6 +198,38 @@ object NextUpMlEngine {
                 }
             }
 
+            val pendingPair = root.optJSONObject("pp")?.let { pp ->
+                val createdAt = pp.optLong("ts", 0L)
+                if (createdAt > 0L && (nowMillis - createdAt) <= PAIRWISE_PENDING_TTL_MILLIS) {
+                    val diffArr = pp.optJSONArray("d")
+                    val diff = DoubleArray(FEATURE_COUNT) { 0.0 }
+                    if (diffArr != null) {
+                        for (i in 0 until minOf(FEATURE_COUNT, diffArr.length())) {
+                            diff[i] = diffArr.optDouble(i, 0.0)
+                        }
+                    }
+                    val chosenCross = buildList {
+                        val arr = pp.optJSONArray("cc")
+                        if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i, ""))
+                    }.filter { it.isNotBlank() }
+                    val bypassedCross = buildList {
+                        val arr = pp.optJSONArray("bc")
+                        if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i, ""))
+                    }.filter { it.isNotBlank() }
+                    PendingPairwiseChoice(
+                        chosenTaskId = pp.optString("cid", ""),
+                        bypassedTaskId = pp.optString("bid", ""),
+                        featureDiff = diff,
+                        chosenCrossKeys = chosenCross,
+                        bypassedCrossKeys = bypassedCross,
+                        chosenCategory = pp.optString("cat", "GENERAL"),
+                        chosenPrimaryTag = pp.optString("tag", ""),
+                        workContext = WorkContextPreset.fromName(pp.optString("ctx", "ANYWHERE")),
+                        createdAtMillis = createdAt
+                    ).takeIf { it.chosenTaskId.isNotBlank() && it.bypassedTaskId.isNotBlank() }
+                } else null
+            }
+
             NextUpMlState(
                 weights = weights,
                 diagGradSq = diag,
@@ -167,7 +239,10 @@ object NextUpMlEngine {
                 bayesianBuckets = buckets,
                 taskCooldowns = cooldowns,
                 skipEvents = skipEvents.takeLast(24),
-                earlyAbandonTimestamps = earlyAbandons.takeLast(16)
+                earlyAbandonTimestamps = earlyAbandons.takeLast(16),
+                crossWeights = pruneCrossWeights(crossWeights, nowMillis),
+                pendingPairwiseChoice = pendingPair,
+                pairwiseUpdatesCount = root.optInt("pw", 0).coerceAtLeast(0)
             )
         }.getOrElse { emptyState() }
     }
@@ -187,6 +262,7 @@ object NextUpMlEngine {
         root.put("n", state.totalSignals)
         root.put("pos", state.positiveSignals)
         root.put("skp", state.skipSignals)
+        root.put("pw", state.pairwiseUpdatesCount)
 
         val bObj = JSONObject()
         state.bayesianBuckets.forEach { (key, bucket) ->
@@ -201,6 +277,19 @@ object NextUpMlEngine {
         }
         root.put("b", bObj)
 
+        val cwObj = JSONObject()
+        state.crossWeights.forEach { (key, entry) ->
+            cwObj.put(
+                key,
+                JSONObject().apply {
+                    put("w", round4(entry.weight))
+                    put("h", round4(entry.diagGradSq.coerceAtLeast(1.0)))
+                    put("lu", entry.lastUpdatedMillis)
+                }
+            )
+        }
+        root.put("cw", cwObj)
+
         val cdObj = JSONObject()
         state.taskCooldowns.forEach { (taskId, entry) ->
             cdObj.put(
@@ -209,6 +298,8 @@ object NextUpMlEngine {
                     put("until", entry.resurfaceAtMillis)
                     put("at", entry.skippedAtMillis)
                     put("r", entry.reason.name)
+                    if (!entry.resurfaceLabel.isNullOrBlank()) put("lbl", entry.resurfaceLabel)
+                    if (entry.recoveryEnergyThreshold != null) put("eth", entry.recoveryEnergyThreshold)
                 }
             )
         }
@@ -231,6 +322,25 @@ object NextUpMlEngine {
         val eaArr = JSONArray()
         state.earlyAbandonTimestamps.takeLast(16).forEach { eaArr.put(it) }
         root.put("ea", eaArr)
+
+        state.pendingPairwiseChoice?.let { pp ->
+            root.put(
+                "pp",
+                JSONObject().apply {
+                    put("cid", pp.chosenTaskId)
+                    put("bid", pp.bypassedTaskId)
+                    put("d", JSONArray().apply {
+                        for (i in 0 until FEATURE_COUNT) put(round4(pp.featureDiff.getOrElse(i) { 0.0 }))
+                    })
+                    put("cc", JSONArray().apply { pp.chosenCrossKeys.forEach { put(it) } })
+                    put("bc", JSONArray().apply { pp.bypassedCrossKeys.forEach { put(it) } })
+                    put("cat", pp.chosenCategory)
+                    put("tag", pp.chosenPrimaryTag)
+                    put("ctx", pp.workContext.name)
+                    put("ts", pp.createdAtMillis)
+                }
+            )
+        }
 
         return root.toString()
     }
@@ -340,7 +450,8 @@ object NextUpMlEngine {
         wakeHour: Int = 7,
         isPinnedInFocus: Boolean = false,
         isScheduledNow: Boolean = false,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot()
     ): MlTaskEvaluation {
         val learnedWindow = inferLearnedTimeWindow(task, mlState, nowMillis)
         val windowResolution = TaskTimeWindowResolver.resolveForTask(
@@ -350,14 +461,24 @@ object NextUpMlEngine {
             learnedWindow = learnedWindow,
             zoneId = zoneId
         )
+        val contextResolution = TaskContextResolver.resolveForTask(
+            task = task,
+            activePreset = contextSnapshot.activeWorkContext,
+            bayesianBuckets = mlState.bayesianBuckets,
+            nowMillis = nowMillis
+        )
 
         val cooldown = mlState.taskCooldowns[task.id]?.takeIf { it.resurfaceAtMillis > nowMillis }
         val hiddenByWindow = !windowResolution.isInWindow && !isPinnedInFocus && !isScheduledNow
         val hiddenByCooldown = cooldown != null && !isPinnedInFocus && !isScheduledNow
-        val isHidden = hiddenByWindow || hiddenByCooldown
+        val hiddenByContext = !contextResolution.isCompatibleWithActive && !isPinnedInFocus && !isScheduledNow
+        val isHidden = hiddenByWindow || hiddenByCooldown || hiddenByContext
 
         val hiddenReason = when {
-            hiddenByCooldown -> cooldown?.reason?.label ?: "Skipped temporarily"
+            hiddenByContext -> contextResolution.badgeLabel ?: "Hidden in ${contextSnapshot.activeWorkContext.label}"
+            hiddenByCooldown -> cooldown?.resurfaceLabel?.let { "Returns at $it" }
+                ?: cooldown?.reason?.label
+                ?: "Skipped temporarily"
             hiddenByWindow -> windowResolution.statusBadge ?: "Outside preferred time window"
             else -> null
         }
@@ -380,13 +501,21 @@ object NextUpMlEngine {
             zoneId = zoneId
         )
 
-        var logit = 0.0
+        var linearLogit = 0.0
         for (i in 0 until FEATURE_COUNT) {
-            logit += mlState.weights[i] * features[i]
+            linearLogit += mlState.weights[i] * features[i]
         }
-        val prob = sigmoid(logit)
+
+        val crossKeys = extractCrossKeys(task, psychState, nowMillis, zoneId, contextSnapshot)
+        val (rawCrossLogit, topCrossKey, topCrossVal) = evaluateCrosses(crossKeys, mlState.crossWeights, nowMillis)
+
+        val prob = sigmoid(linearLogit + rawCrossLogit)
         val confidenceScale = (mlState.totalSignals / 10.0).coerceIn(0.0, 1.0)
-        val banditCentered = (prob - 0.5) * 28.0 * confidenceScale
+        val banditCentered = (sigmoid(linearLogit) - 0.5) * 26.0 * confidenceScale
+        val crossDelta = (rawCrossLogit * 4.5 * confidenceScale).coerceIn(-6.0, 6.0)
+        val topCrossReason = if (abs(topCrossVal) >= 0.14 && confidenceScale > 0.1 && topCrossKey != null) {
+            formatCrossReason(topCrossKey, topCrossVal > 0.0)
+        } else null
 
         var ucbSum = 0.0
         for (i in 0 until FEATURE_COUNT) {
@@ -403,6 +532,14 @@ object NextUpMlEngine {
             !windowResolution.isInWindow -> -10.0
             else -> 0.0
         }
+        val contextNudge = if (contextSnapshot.activeWorkContext != WorkContextPreset.ANYWHERE) {
+            when {
+                !contextResolution.isCompatibleWithActive -> -12.0
+                contextResolution.badgeLabel != null -> 2.0
+                else -> 0.0
+            }
+        } else 0.0
+
         val lowWillAdjustment = if (psychState.isLowMotivationMode) {
             val plannedMins = TaskBlockPlan.plannedMinutes(task)
             val hasSteps = StepByStepPlanCodec.parse(task.ifThenPlan).isNotEmpty()
@@ -414,8 +551,8 @@ object NextUpMlEngine {
             }
         } else 0.0
 
-        val totalDelta = (banditCentered + ucbBonus + bayesDelta + windowNudge + lowWillAdjustment)
-            .coerceIn(-22.0, 22.0)
+        val totalDelta = (banditCentered + crossDelta + ucbBonus + bayesDelta + windowNudge + contextNudge + lowWillAdjustment)
+            .coerceIn(-24.0, 24.0)
 
         val plannedMins = TaskBlockPlan.plannedMinutes(task)
         val recommend2m = psychState.isLowMotivationMode &&
@@ -427,7 +564,11 @@ object NextUpMlEngine {
             weights = mlState.weights,
             confidenceScale = confidenceScale,
             windowResolution = windowResolution,
+            contextResolution = contextResolution,
+            activeContext = contextSnapshot.activeWorkContext,
             bayesDelta = bayesDelta,
+            crossDelta = crossDelta,
+            topCrossReason = topCrossReason,
             recommend2m = recommend2m,
             totalDelta = totalDelta
         )
@@ -443,7 +584,11 @@ object NextUpMlEngine {
             isHiddenByWindowOrCooldown = isHidden,
             hiddenReason = hiddenReason,
             resurfaceAtMillis = resurfaceAt,
-            recommend2mStarter = recommend2m
+            recommend2mStarter = recommend2m,
+            crossDeltaPoints = crossDelta,
+            topCrossReason = topCrossReason,
+            contextResolution = contextResolution,
+            isHiddenByContextPreset = hiddenByContext
         )
     }
 
@@ -458,7 +603,8 @@ object NextUpMlEngine {
         moodJson: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
         wakeHour: Int = 7,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot()
     ): NextUpMlState {
         val psych = computePsychologicalState(mlState, moodJson, nowMillis, zoneId)
         val effectiveTask = reason.assignsTimeWindow?.let { task.copy(timeWindow = it) } ?: task
@@ -480,17 +626,28 @@ object NextUpMlEngine {
             nowMillis = nowMillis,
             zoneId = zoneId
         )
+        val crossKeys = extractCrossKeys(effectiveTask, psych, nowMillis, zoneId, contextSnapshot)
+        val (crossLogit, _, _) = evaluateCrosses(crossKeys, mlState.crossWeights, nowMillis)
 
         val weightMultiplier = if (reason == SkipReason.QUICK_SKIP) 0.35 else 1.0
-        val (nextWeights, nextDiag) = updateAdaGrad(
+        val (nextWeights, nextDiag, predErr) = updateAdaGrad(
             weights = mlState.weights,
             diagGradSq = mlState.diagGradSq,
             features = features,
+            extraLogit = crossLogit,
             targetReward = reason.targetReward,
             learningWeight = weightMultiplier
         )
+        val nextCrossWeights = updateCrossWeightsSingle(
+            current = mlState.crossWeights,
+            keys = crossKeys,
+            err = predErr,
+            learningWeight = weightMultiplier,
+            nowMillis = nowMillis
+        )
 
-        val isWindowSpecificSkip = reason == SkipReason.BEFORE_EVENING_ONLY || reason == SkipReason.EVENING_ONLY
+        val trainContextNegative = reason == SkipReason.WRONG_CONTEXT &&
+            contextSnapshot.activeWorkContext != WorkContextPreset.ANYWHERE
         val nextBuckets = updateBayesianBuckets(
             buckets = mlState.bayesianBuckets,
             task = effectiveTask,
@@ -499,23 +656,29 @@ object NextUpMlEngine {
             weight = weightMultiplier,
             nowMillis = nowMillis,
             zoneId = zoneId,
-            assignedWindow = reason.assignsTimeWindow
+            assignedWindow = reason.assignsTimeWindow,
+            contextPresetForAffinity = if (trainContextNegative) contextSnapshot.activeWorkContext else null,
+            contextAffinityWeight = if (trainContextNegative) 1.5 else 0.0
         )
 
-        val cooldownUntil = computeResurfaceMillisForSkip(
+        val resurfacePlan = computeResurfacePlanForSkip(
             reason = reason,
             windowResolution = windowResolution,
+            availableEnergy = availableEnergy,
             nowMillis = nowMillis,
             wakeHour = wakeHour,
-            zoneId = zoneId
+            zoneId = zoneId,
+            projectedTimeline = contextSnapshot.projectedTimeline
         )
 
         val nextCooldowns = mlState.taskCooldowns.toMutableMap()
         nextCooldowns[task.id] = TaskCooldownEntry(
             taskId = task.id,
-            resurfaceAtMillis = cooldownUntil,
+            resurfaceAtMillis = resurfacePlan.resurfaceAtMillis,
             reason = reason,
-            skippedAtMillis = nowMillis
+            skippedAtMillis = nowMillis,
+            resurfaceLabel = resurfacePlan.label,
+            recoveryEnergyThreshold = resurfacePlan.recoveryEnergyThreshold
         )
 
         val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
@@ -531,10 +694,113 @@ object NextUpMlEngine {
             weights = nextWeights,
             diagGradSq = nextDiag,
             totalSignals = mlState.totalSignals + 1,
-            skipSignals = mlState.skipSignals + (if (isWindowSpecificSkip) 1 else 1),
+            skipSignals = mlState.skipSignals + 1,
             bayesianBuckets = nextBuckets,
             taskCooldowns = nextCooldowns,
-            skipEvents = nextSkipEvents
+            skipEvents = nextSkipEvents,
+            crossWeights = nextCrossWeights
+        )
+    }
+
+    /**
+     * Records an implicit pairwise "picked instead" choice when the user bypasses
+     * [bypassedTask] (the top Next Up hero card) and launches [chosenTask] from the queue.
+     * Applies a moderate immediate update (0.45) and stores a pending confirmation record
+     * that Focus (>=5m dwell or completion) confirms with the remaining 0.55 weight.
+     */
+    fun recordPickedInstead(
+        mlState: NextUpMlState,
+        chosenTask: TaskEntity,
+        bypassedTask: TaskEntity,
+        availableEnergy: Int,
+        phase: EnergyPhase,
+        fatigueScoreChosen: Double = 0.0,
+        fatigueScoreBypassed: Double = 0.0,
+        dayProgressRatio: Double = 0.0,
+        moodJson: String? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+        wakeHour: Int = 7,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot()
+    ): NextUpMlState {
+        if (chosenTask.id == bypassedTask.id) return mlState
+        val psych = computePsychologicalState(mlState, moodJson, nowMillis, zoneId)
+        val winChosen = TaskTimeWindowResolver.resolveForTask(
+            task = chosenTask,
+            nowMillis = nowMillis,
+            wakeHour = wakeHour,
+            learnedWindow = inferLearnedTimeWindow(chosenTask, mlState, nowMillis),
+            zoneId = zoneId
+        )
+        val winBypassed = TaskTimeWindowResolver.resolveForTask(
+            task = bypassedTask,
+            nowMillis = nowMillis,
+            wakeHour = wakeHour,
+            learnedWindow = inferLearnedTimeWindow(bypassedTask, mlState, nowMillis),
+            zoneId = zoneId
+        )
+
+        val xChosen = extractFeatures(
+            task = chosenTask,
+            windowResolution = winChosen,
+            psychState = psych,
+            availableEnergy = availableEnergy,
+            phase = phase,
+            fatigueScore = fatigueScoreChosen,
+            dayProgressRatio = dayProgressRatio,
+            nowMillis = nowMillis,
+            zoneId = zoneId
+        )
+        val xBypassed = extractFeatures(
+            task = bypassedTask,
+            windowResolution = winBypassed,
+            psychState = psych,
+            availableEnergy = availableEnergy,
+            phase = phase,
+            fatigueScore = fatigueScoreBypassed,
+            dayProgressRatio = dayProgressRatio,
+            nowMillis = nowMillis,
+            zoneId = zoneId
+        )
+
+        val diff = DoubleArray(FEATURE_COUNT) { i -> xChosen[i] - xBypassed[i] }
+        val chosenCrossKeys = extractCrossKeys(chosenTask, psych, nowMillis, zoneId, contextSnapshot)
+        val bypassedCrossKeys = extractCrossKeys(bypassedTask, psych, nowMillis, zoneId, contextSnapshot)
+
+        val (nextWeights, nextDiag, nextCross) = applyPairwiseUpdate(
+            weights = mlState.weights,
+            diagGradSq = mlState.diagGradSq,
+            crossWeights = mlState.crossWeights,
+            featureDiff = diff,
+            chosenCrossKeys = chosenCrossKeys,
+            bypassedCrossKeys = bypassedCrossKeys,
+            learningWeight = PAIRWISE_IMMEDIATE_WEIGHT,
+            nowMillis = nowMillis
+        )
+
+        val pending = PendingPairwiseChoice(
+            chosenTaskId = chosenTask.id,
+            bypassedTaskId = bypassedTask.id,
+            featureDiff = diff,
+            chosenCrossKeys = chosenCrossKeys,
+            bypassedCrossKeys = bypassedCrossKeys,
+            chosenCategory = resolveCategory(chosenTask),
+            chosenPrimaryTag = resolvePrimaryTag(chosenTask),
+            workContext = contextSnapshot.activeWorkContext,
+            createdAtMillis = nowMillis
+        )
+
+        val nextCooldowns = mlState.taskCooldowns.toMutableMap().apply { remove(chosenTask.id) }
+
+        return mlState.copy(
+            weights = nextWeights,
+            diagGradSq = nextDiag,
+            totalSignals = mlState.totalSignals + 1,
+            positiveSignals = mlState.positiveSignals + 1,
+            taskCooldowns = nextCooldowns,
+            crossWeights = nextCross,
+            pendingPairwiseChoice = pending,
+            pairwiseUpdatesCount = mlState.pairwiseUpdatesCount + 1
         )
     }
 
@@ -549,7 +815,8 @@ object NextUpMlEngine {
         moodJson: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
         wakeHour: Int = 7,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot()
     ): NextUpMlState {
         val psych = computePsychologicalState(mlState, moodJson, nowMillis, zoneId)
         val windowResolution = TaskTimeWindowResolver.resolveForTask(
@@ -570,15 +837,54 @@ object NextUpMlEngine {
             nowMillis = nowMillis,
             zoneId = zoneId
         )
+        val crossKeys = extractCrossKeys(task, psych, nowMillis, zoneId, contextSnapshot)
+        val (crossLogit, _, _) = evaluateCrosses(crossKeys, mlState.crossWeights, nowMillis)
 
-        val (nextWeights, nextDiag) = updateAdaGrad(
+        var (nextWeights, nextDiag, predErr) = updateAdaGrad(
             weights = mlState.weights,
             diagGradSq = mlState.diagGradSq,
             features = features,
+            extraLogit = crossLogit,
             targetReward = signal.targetReward,
             learningWeight = signal.learningWeight
         )
+        var nextCrossWeights = updateCrossWeightsSingle(
+            current = mlState.crossWeights,
+            keys = crossKeys,
+            err = predErr,
+            learningWeight = signal.learningWeight,
+            nowMillis = nowMillis
+        )
 
+        // Confirm pending pairwise choice if this task was picked over Next Up and now sustained >=5m or completed
+        var nextPending = mlState.pendingPairwiseChoice
+        var nextPairwiseCount = mlState.pairwiseUpdatesCount
+        val shouldConfirmPair = (signal == PositiveFeedbackSignal.FOCUS_DWELL_DEEP ||
+            signal == PositiveFeedbackSignal.TASK_COMPLETED) &&
+            nextPending != null &&
+            nextPending.chosenTaskId == task.id &&
+            (nowMillis - nextPending.createdAtMillis) <= PAIRWISE_PENDING_TTL_MILLIS
+
+        if (shouldConfirmPair && nextPending != null) {
+            val (pwW, pwH, pwC) = applyPairwiseUpdate(
+                weights = nextWeights,
+                diagGradSq = nextDiag,
+                crossWeights = nextCrossWeights,
+                featureDiff = nextPending.featureDiff,
+                chosenCrossKeys = nextPending.chosenCrossKeys,
+                bypassedCrossKeys = nextPending.bypassedCrossKeys,
+                learningWeight = PAIRWISE_CONFIRM_WEIGHT,
+                nowMillis = nowMillis
+            )
+            nextWeights = pwW
+            nextDiag = pwH
+            nextCrossWeights = pwC
+            nextPending = null
+            nextPairwiseCount += 1
+        }
+
+        val activePresetForAffinity = contextSnapshot.activeWorkContext
+            .takeIf { it != WorkContextPreset.ANYWHERE }
         val nextBuckets = updateBayesianBuckets(
             buckets = mlState.bayesianBuckets,
             task = task,
@@ -587,7 +893,9 @@ object NextUpMlEngine {
             weight = signal.learningWeight,
             nowMillis = nowMillis,
             zoneId = zoneId,
-            assignedWindow = windowResolution.window.takeIf { it != TaskTimeWindow.ANYTIME }
+            assignedWindow = windowResolution.window.takeIf { it != TaskTimeWindow.ANYTIME },
+            contextPresetForAffinity = activePresetForAffinity,
+            contextAffinityWeight = if (activePresetForAffinity != null) signal.learningWeight else 0.0
         )
 
         val nextCooldowns = mlState.taskCooldowns.toMutableMap().apply { remove(task.id) }
@@ -598,7 +906,10 @@ object NextUpMlEngine {
             totalSignals = mlState.totalSignals + 1,
             positiveSignals = mlState.positiveSignals + 1,
             bayesianBuckets = nextBuckets,
-            taskCooldowns = nextCooldowns
+            taskCooldowns = nextCooldowns,
+            crossWeights = nextCrossWeights,
+            pendingPairwiseChoice = nextPending,
+            pairwiseUpdatesCount = nextPairwiseCount
         )
     }
 
@@ -612,7 +923,8 @@ object NextUpMlEngine {
         moodJson: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
         wakeHour: Int = 7,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot()
     ): NextUpMlState {
         val psych = computePsychologicalState(mlState, moodJson, nowMillis, zoneId)
         val windowResolution = TaskTimeWindowResolver.resolveForTask(
@@ -633,14 +945,24 @@ object NextUpMlEngine {
             nowMillis = nowMillis,
             zoneId = zoneId
         )
+        val crossKeys = extractCrossKeys(task, psych, nowMillis, zoneId, contextSnapshot)
+        val (crossLogit, _, _) = evaluateCrosses(crossKeys, mlState.crossWeights, nowMillis)
 
         val signal = NegativeFeedbackSignal.FOCUS_EARLY_ABANDON
-        val (nextWeights, nextDiag) = updateAdaGrad(
+        val (nextWeights, nextDiag, predErr) = updateAdaGrad(
             weights = mlState.weights,
             diagGradSq = mlState.diagGradSq,
             features = features,
+            extraLogit = crossLogit,
             targetReward = signal.targetReward,
             learningWeight = signal.learningWeight
+        )
+        val nextCrossWeights = updateCrossWeightsSingle(
+            current = mlState.crossWeights,
+            keys = crossKeys,
+            err = predErr,
+            learningWeight = signal.learningWeight,
+            nowMillis = nowMillis
         )
 
         val nextBuckets = updateBayesianBuckets(
@@ -657,14 +979,50 @@ object NextUpMlEngine {
             .filter { it >= nowMillis - 24L * 3_600_000L }
             .takeLast(16)
 
+        // Discard pending pairwise choice if the chosen task was abandoned <2m
+        val nextPending = mlState.pendingPairwiseChoice?.takeUnless { it.chosenTaskId == task.id }
+
         return mlState.copy(
             weights = nextWeights,
             diagGradSq = nextDiag,
             totalSignals = mlState.totalSignals + 1,
             skipSignals = mlState.skipSignals + 1,
             bayesianBuckets = nextBuckets,
-            earlyAbandonTimestamps = nextAbandons
+            earlyAbandonTimestamps = nextAbandons,
+            crossWeights = nextCrossWeights,
+            pendingPairwiseChoice = nextPending
         )
+    }
+
+    /**
+     * Re-evaluates active `TOO_DRAINING` cooldowns after the user logs a recovery booster
+     * (nap, caffeine, walk, workout, rest break). Wakes tasks early when the boosted
+     * usable energy crosses their recovery threshold.
+     */
+    fun refreshCooldownsAfterBooster(
+        mlState: NextUpMlState,
+        newUsableEnergy: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<NextUpMlState, List<String>> {
+        if (mlState.taskCooldowns.isEmpty()) return mlState to emptyList()
+        val wokenIds = mutableListOf<String>()
+        val remaining = mutableMapOf<String, TaskCooldownEntry>()
+        mlState.taskCooldowns.forEach { (taskId, entry) ->
+            val threshold = entry.recoveryEnergyThreshold
+            val isDrainingCooldown = entry.reason == SkipReason.TOO_DRAINING && threshold != null
+            val elapsedMillis = nowMillis - entry.skippedAtMillis
+            val meetsThreshold = threshold != null && (
+                (newUsableEnergy >= threshold && elapsedMillis >= 10 * 60_000L) ||
+                    newUsableEnergy >= threshold + 5
+                )
+            if (isDrainingCooldown && meetsThreshold) {
+                wokenIds.add(taskId)
+            } else {
+                remaining[taskId] = entry
+            }
+        }
+        if (wokenIds.isEmpty()) return mlState to emptyList()
+        return mlState.copy(taskCooldowns = remaining) to wokenIds
     }
 
     fun confidencePercent(state: NextUpMlState): Int =
@@ -685,27 +1043,38 @@ object NextUpMlEngine {
             .sortedByDescending { it.value }
             .take(3)
             .joinToString(", ") { "${it.key} (${it.value}x)" }
+        val topCrosses = state.crossWeights.entries
+            .sortedByDescending { abs(it.value.weight) }
+            .take(2)
+            .filter { abs(it.value.weight) >= 0.18 }
+            .joinToString(", ") { (k, v) -> formatCrossReason(k, v.weight > 0.0) }
         return buildString {
             append("Next-Up ML Telemetry: ")
-            append("${state.totalSignals} signals (${state.positiveSignals} wins, ${state.skipSignals} skips), ")
+            append("${state.totalSignals} signals (${state.positiveSignals} wins, ${state.skipSignals} skips, ${state.pairwiseUpdatesCount} pairwise), ")
             append("Mood=${psych.effectiveMood.label}, Friction=${(psych.frictionIndex * 100).roundToInt()}%.")
             if (topReasons.isNotBlank()) {
                 append(" Top skip drivers: $topReasons.")
             }
+            if (topCrosses.isNotBlank()) {
+                append(" Learned patterns: $topCrosses.")
+            }
         }
     }
 
-    private fun computeResurfaceMillisForSkip(
+    private fun computeResurfacePlanForSkip(
         reason: SkipReason,
         windowResolution: TimeWindowResolution,
+        availableEnergy: Int,
         nowMillis: Long,
         wakeHour: Int,
-        zoneId: ZoneId
-    ): Long {
+        zoneId: ZoneId,
+        projectedTimeline: List<CircadianSnapshot>
+    ): DynamicResurfacePlan {
         if (reason == SkipReason.MOVE_TO_TOMORROW) {
             val today = startOfLocalDay(nowMillis)
             val tomorrow = today + 86_400_000L
-            return tomorrow + wakeHour.coerceIn(5, 10) * 3_600_000L
+            val wakeMillis = tomorrow + wakeHour.coerceIn(5, 10) * 3_600_000L
+            return DynamicResurfacePlan(wakeMillis, "tomorrow morning", null)
         }
         val assignedWindow = reason.assignsTimeWindow
         if (assignedWindow != null) {
@@ -717,21 +1086,68 @@ object NextUpMlEngine {
                 zoneId = zoneId
             )
             if (!eval.isInWindow && eval.nextWindowStartMillis != null) {
-                return eval.nextWindowStartMillis
+                val timeStr = Instant.ofEpochMilli(eval.nextWindowStartMillis).atZone(zoneId).toLocalTime().format(HHMM_FMT)
+                return DynamicResurfacePlan(eval.nextWindowStartMillis, "${assignedWindow.shortLabel} ($timeStr)", null)
             }
-            // Even if still in window, snooze briefly until next matching window or 3h
             val nextTomorrow = TaskTimeWindowResolver.nextWindowStartMillis(
                 window = assignedWindow,
                 nowMillis = startOfLocalDay(nowMillis) + 86_400_000L,
                 wakeHour = wakeHour,
                 zoneId = zoneId
             )
-            return minOf(
-                nowMillis + 3L * 3_600_000L,
-                nextTomorrow ?: (nowMillis + 3L * 3_600_000L)
+            val until = minOf(nowMillis + 3L * 3_600_000L, nextTomorrow ?: (nowMillis + 3L * 3_600_000L))
+            return DynamicResurfacePlan(until, null, null)
+        }
+
+        if (reason == SkipReason.TOO_DRAINING || reason == SkipReason.WRONG_TIME_OF_DAY) {
+            val minTime = nowMillis + DYNAMIC_COOLDOWN_MIN_MILLIS
+            val maxTime = nowMillis + DYNAMIC_COOLDOWN_MAX_MILLIS
+            val targetEnergy = if (reason == SkipReason.TOO_DRAINING) {
+                maxOf(availableEnergy + 12, 55).coerceAtMost(78)
+            } else {
+                maxOf(availableEnergy + 8, 50).coerceAtMost(75)
+            }
+
+            val reboundSnap = projectedTimeline
+                .asSequence()
+                .filter { it.timestampMillis in minTime..maxTime }
+                .sortedBy { it.timestampMillis }
+                .firstOrNull { snap ->
+                    val isReboundPhase = snap.phase == EnergyPhase.REBOUND ||
+                        snap.phase == EnergyPhase.PEAK ||
+                        snap.phase == EnergyPhase.SURGE
+                    (isReboundPhase && snap.usableEnergy >= availableEnergy + 5) ||
+                        snap.usableEnergy >= targetEnergy
+                }
+
+            if (reboundSnap != null) {
+                val timeStr = Instant.ofEpochMilli(reboundSnap.timestampMillis).atZone(zoneId).toLocalTime().format(HHMM_FMT)
+                val phaseTag = if (reboundSnap.phase == EnergyPhase.PEAK || reboundSnap.phase == EnergyPhase.SURGE) {
+                    "peak"
+                } else {
+                    "rebound"
+                }
+                return DynamicResurfacePlan(
+                    resurfaceAtMillis = reboundSnap.timestampMillis,
+                    label = "$timeStr $phaseTag",
+                    recoveryEnergyThreshold = if (reason == SkipReason.TOO_DRAINING) targetEnergy else null
+                )
+            }
+
+            val fallbackMillis = minOf(nowMillis + reason.defaultCooldownMinutes * 60_000L, maxTime)
+            val fallbackTimeStr = Instant.ofEpochMilli(fallbackMillis).atZone(zoneId).toLocalTime().format(HHMM_FMT)
+            return DynamicResurfacePlan(
+                resurfaceAtMillis = fallbackMillis,
+                label = if (reason == SkipReason.TOO_DRAINING) "$fallbackTimeStr or after booster" else fallbackTimeStr,
+                recoveryEnergyThreshold = if (reason == SkipReason.TOO_DRAINING) targetEnergy else null
             )
         }
-        return nowMillis + reason.defaultCooldownMinutes * 60_000L
+
+        return DynamicResurfacePlan(
+            resurfaceAtMillis = nowMillis + reason.defaultCooldownMinutes * 60_000L,
+            label = null,
+            recoveryEnergyThreshold = null
+        )
     }
 
     private fun extractFeatures(
@@ -802,14 +1218,175 @@ object NextUpMlEngine {
         return x
     }
 
+    private fun extractCrossKeys(
+        task: TaskEntity,
+        psychState: PsychologicalState,
+        nowMillis: Long,
+        zoneId: ZoneId,
+        contextSnapshot: MlContextSnapshot
+    ): List<String> {
+        val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val timeBucket = TimeBucket.fromHour(zdt.hour)
+        val category = resolveCategory(task)
+        val plannedMinutes = TaskBlockPlan.plannedMinutes(task).coerceAtLeast(5)
+        val durBucket = when {
+            plannedMinutes <= 15 -> "SHORT"
+            plannedMinutes < 45 -> "MED"
+            else -> "LONG"
+        }
+        val sleepBucket = when {
+            contextSnapshot.sleepDebtHours >= 1.5 -> "HIGH_DEBT"
+            contextSnapshot.sleepDebtHours >= 0.6 -> "MILD_DEBT"
+            else -> "RESTED"
+        }
+        val caffBucket = when {
+            contextSnapshot.isCrashWindow -> "CRASH"
+            contextSnapshot.activeCaffeineMg >= 25.0 -> "ACTIVE"
+            else -> "NONE"
+        }
+
+        return buildList(5) {
+            add("cat_time:${category}|${timeBucket.name}")
+            add("dur_sleep:${durBucket}|${sleepBucket}")
+            add("dur_caff:${durBucket}|${caffBucket}")
+            add("energy_mood:${task.energyLevel.name}|${psychState.effectiveMood.name}")
+            if (contextSnapshot.activeWorkContext != WorkContextPreset.ANYWHERE) {
+                add("cat_ctx:${category}|${contextSnapshot.activeWorkContext.name}")
+            }
+        }
+    }
+
+    private fun evaluateCrosses(
+        keys: List<String>,
+        crossWeights: Map<String, CrossWeightEntry>,
+        nowMillis: Long
+    ): Triple<Double, String?, Double> {
+        if (crossWeights.isEmpty() || keys.isEmpty()) return Triple(0.0, null, 0.0)
+        var sum = 0.0
+        var topKey: String? = null
+        var topAbs = 0.0
+        var topSigned = 0.0
+        keys.forEach { key ->
+            val entry = crossWeights[key] ?: return@forEach
+            val decayed = entry.weight * decayFactor(nowMillis - entry.lastUpdatedMillis)
+            sum += decayed
+            val mag = abs(decayed)
+            if (mag > topAbs) {
+                topAbs = mag
+                topKey = key
+                topSigned = decayed
+            }
+        }
+        return Triple(sum.coerceIn(-2.5, 2.5), topKey, topSigned)
+    }
+
+    private fun updateCrossWeightsSingle(
+        current: Map<String, CrossWeightEntry>,
+        keys: List<String>,
+        err: Double,
+        learningWeight: Double,
+        nowMillis: Long
+    ): Map<String, CrossWeightEntry> {
+        if (keys.isEmpty()) return current
+        val next = current.toMutableMap()
+        keys.forEach { key ->
+            val prev = next[key]
+            val prevW = prev?.let { it.weight * decayFactor(nowMillis - it.lastUpdatedMillis) } ?: 0.0
+            val prevH = prev?.diagGradSq?.coerceAtLeast(1.0) ?: 1.0
+            val grad = err + CROSS_L2_LAMBDA * prevW
+            val newH = (prevH + grad * grad).coerceIn(1.0, 10_000.0)
+            val step = (CROSS_LEARNING_RATE * learningWeight) / sqrt(newH + EPS)
+            val newW = (prevW - step * grad).coerceIn(-2.5, 2.5)
+            next[key] = CrossWeightEntry(weight = newW, diagGradSq = newH, lastUpdatedMillis = nowMillis)
+        }
+        return pruneCrossWeights(next, nowMillis)
+    }
+
+    private fun applyPairwiseUpdate(
+        weights: DoubleArray,
+        diagGradSq: DoubleArray,
+        crossWeights: Map<String, CrossWeightEntry>,
+        featureDiff: DoubleArray,
+        chosenCrossKeys: List<String>,
+        bypassedCrossKeys: List<String>,
+        learningWeight: Double,
+        nowMillis: Long
+    ): Triple<DoubleArray, DoubleArray, Map<String, CrossWeightEntry>> {
+        var linearDiffLogit = 0.0
+        for (i in 0 until FEATURE_COUNT) {
+            linearDiffLogit += weights[i] * featureDiff[i]
+        }
+        val (chosenCrossLogit, _, _) = evaluateCrosses(chosenCrossKeys, crossWeights, nowMillis)
+        val (bypassedCrossLogit, _, _) = evaluateCrosses(bypassedCrossKeys, crossWeights, nowMillis)
+
+        // Pairwise BPR/logistic loss: target is 1.0 (chosen > bypassed)
+        val pred = sigmoid(linearDiffLogit + chosenCrossLogit - bypassedCrossLogit)
+        val err = pred - 0.96
+
+        val nextW = weights.copyOf()
+        val nextH = diagGradSq.copyOf()
+        for (i in 1 until FEATURE_COUNT) { // skip bias feature 0 since diff[0] == 0
+            val d = featureDiff[i]
+            if (abs(d) < 1e-6) continue
+            val grad = err * d + L2_LAMBDA * weights[i]
+            val newH = (nextH[i] + grad * grad).coerceIn(1.0, 10_000.0)
+            nextH[i] = newH
+            val step = (LEARNING_RATE * learningWeight) / sqrt(newH + EPS)
+            nextW[i] = (nextW[i] - step * grad).coerceIn(-4.5, 4.5)
+        }
+
+        val chosenSet = chosenCrossKeys.toSet()
+        val bypassedSet = bypassedCrossKeys.toSet()
+        val onlyChosen = chosenSet - bypassedSet
+        val onlyBypassed = bypassedSet - chosenSet
+        val nextCross = crossWeights.toMutableMap()
+
+        onlyChosen.forEach { key ->
+            val prev = nextCross[key]
+            val prevW = prev?.let { it.weight * decayFactor(nowMillis - it.lastUpdatedMillis) } ?: 0.0
+            val prevH = prev?.diagGradSq?.coerceAtLeast(1.0) ?: 1.0
+            val grad = err + CROSS_L2_LAMBDA * prevW
+            val newH = (prevH + grad * grad).coerceIn(1.0, 10_000.0)
+            val step = (CROSS_LEARNING_RATE * learningWeight) / sqrt(newH + EPS)
+            nextCross[key] = CrossWeightEntry((prevW - step * grad).coerceIn(-2.5, 2.5), newH, nowMillis)
+        }
+        onlyBypassed.forEach { key ->
+            val prev = nextCross[key]
+            val prevW = prev?.let { it.weight * decayFactor(nowMillis - it.lastUpdatedMillis) } ?: 0.0
+            val prevH = prev?.diagGradSq?.coerceAtLeast(1.0) ?: 1.0
+            val grad = -err + CROSS_L2_LAMBDA * prevW
+            val newH = (prevH + grad * grad).coerceIn(1.0, 10_000.0)
+            val step = (CROSS_LEARNING_RATE * learningWeight) / sqrt(newH + EPS)
+            nextCross[key] = CrossWeightEntry((prevW - step * grad).coerceIn(-2.5, 2.5), newH, nowMillis)
+        }
+
+        return Triple(nextW, nextH, pruneCrossWeights(nextCross, nowMillis))
+    }
+
+    private fun pruneCrossWeights(
+        map: Map<String, CrossWeightEntry>,
+        nowMillis: Long
+    ): Map<String, CrossWeightEntry> {
+        val cutoff = nowMillis - PRUNE_CUTOFF_MILLIS
+        val filtered = map.filterValues { it.lastUpdatedMillis >= cutoff }
+        if (filtered.size <= MAX_CROSS_KEYS) return filtered
+        return filtered.entries
+            .sortedByDescending { (_, v) ->
+                abs(v.weight) * decayFactor(nowMillis - v.lastUpdatedMillis) + 0.05
+            }
+            .take(MAX_CROSS_KEYS)
+            .associate { it.key to it.value }
+    }
+
     private fun updateAdaGrad(
         weights: DoubleArray,
         diagGradSq: DoubleArray,
         features: DoubleArray,
+        extraLogit: Double,
         targetReward: Double,
         learningWeight: Double
-    ): Pair<DoubleArray, DoubleArray> {
-        var logit = 0.0
+    ): Triple<DoubleArray, DoubleArray, Double> {
+        var logit = extraLogit
         for (i in 0 until FEATURE_COUNT) {
             logit += weights[i] * features[i]
         }
@@ -825,7 +1402,7 @@ object NextUpMlEngine {
             val step = (LEARNING_RATE * learningWeight) / sqrt(newH + EPS)
             nextW[i] = (nextW[i] - step * grad).coerceIn(-4.5, 4.5)
         }
-        return nextW to nextH
+        return Triple(nextW, nextH, err)
     }
 
     private fun updateBayesianBuckets(
@@ -836,7 +1413,9 @@ object NextUpMlEngine {
         weight: Double,
         nowMillis: Long,
         zoneId: ZoneId,
-        assignedWindow: TaskTimeWindow? = null
+        assignedWindow: TaskTimeWindow? = null,
+        contextPresetForAffinity: WorkContextPreset? = null,
+        contextAffinityWeight: Double = 0.0
     ): Map<String, BetaBucket> {
         val next = buckets.toMutableMap()
         val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
@@ -869,6 +1448,28 @@ object NextUpMlEngine {
                 beta = decayedB + if (!isPositive) weight else 0.0,
                 lastUpdatedMillis = nowMillis
             )
+        }
+
+        if (contextPresetForAffinity != null &&
+            contextPresetForAffinity != WorkContextPreset.ANYWHERE &&
+            contextAffinityWeight > 0.0
+        ) {
+            val ctxKeys = buildList {
+                add("ctx_cat:${category}_${contextPresetForAffinity.name}")
+                if (tag.isNotBlank()) {
+                    add("ctx_tag:${tag}_${contextPresetForAffinity.name}")
+                }
+            }
+            ctxKeys.forEach { key ->
+                val current = next[key]
+                val decayedA = current?.let { it.alpha * decayFactor(nowMillis - it.lastUpdatedMillis) } ?: 0.0
+                val decayedB = current?.let { it.beta * decayFactor(nowMillis - it.lastUpdatedMillis) } ?: 0.0
+                next[key] = BetaBucket(
+                    alpha = decayedA + if (isPositive) contextAffinityWeight else 0.0,
+                    beta = decayedB + if (!isPositive) contextAffinityWeight else 0.0,
+                    lastUpdatedMillis = nowMillis
+                )
+            }
         }
         return next
     }
@@ -940,23 +1541,92 @@ object NextUpMlEngine {
         return bestWindow
     }
 
+    private fun formatCrossReason(key: String, isPositive: Boolean): String {
+        val parts = key.split(":", limit = 2)
+        if (parts.size != 2) return if (isPositive) "Positive learned pattern" else "Trimmed by learned pattern"
+        val prefix = parts[0]
+        val pair = parts[1].split("|")
+        val a = pair.getOrNull(0).orEmpty()
+        val b = pair.getOrNull(1).orEmpty()
+        val verb = if (isPositive) "Thrives on" else "Often skipped for"
+
+        return when (prefix) {
+            "cat_time" -> {
+                val catLabel = a.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+                val tbLabel = runCatching { TimeBucket.valueOf(b).label }.getOrDefault(b.lowercase())
+                "$verb $catLabel · $tbLabel"
+            }
+            "dur_sleep" -> {
+                val durLabel = when (a) {
+                    "SHORT" -> "quick blocks"
+                    "MED" -> "medium blocks"
+                    else -> "45m+ blocks"
+                }
+                val sleepLabel = when (b) {
+                    "HIGH_DEBT" -> "high sleep debt"
+                    "MILD_DEBT" -> "mild sleep debt"
+                    else -> "well-rested days"
+                }
+                if (isPositive) "Handles $durLabel well on $sleepLabel"
+                else "Trimmed $durLabel during $sleepLabel"
+            }
+            "dur_caff" -> {
+                val durLabel = when (a) {
+                    "SHORT" -> "quick blocks"
+                    "MED" -> "medium blocks"
+                    else -> "45m+ blocks"
+                }
+                val caffLabel = when (b) {
+                    "CRASH" -> "caffeine dip"
+                    "ACTIVE" -> "active caffeine"
+                    else -> "unboosted sessions"
+                }
+                "$verb $durLabel during $caffLabel"
+            }
+            "energy_mood" -> {
+                val eLabel = a.lowercase().replaceFirstChar { it.uppercase() }
+                val mLabel = WillpowerMood.fromName(b)?.label ?: b.lowercase()
+                "$verb $eLabel-energy work when $mLabel"
+            }
+            "cat_ctx" -> {
+                val catLabel = a.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+                val ctxLabel = WorkContextPreset.fromName(b).label
+                "$verb $catLabel · $ctxLabel"
+            }
+            else -> if (isPositive) "Positive pattern match" else "Trimmed by pattern history"
+        }
+    }
+
     private fun buildReasonSummary(
         features: DoubleArray,
         weights: DoubleArray,
         confidenceScale: Double,
         windowResolution: TimeWindowResolution,
+        contextResolution: ContextAffinityResolution,
+        activeContext: WorkContextPreset,
         bayesDelta: Double,
+        crossDelta: Double,
+        topCrossReason: String?,
         recommend2m: Boolean,
         totalDelta: Double
     ): String? {
         if (recommend2m) {
             return "2m micro-start recommended for low-willpower momentum"
         }
+        if (activeContext != WorkContextPreset.ANYWHERE && !contextResolution.isCompatibleWithActive) {
+            return contextResolution.badgeLabel ?: "Hidden in ${activeContext.label}"
+        }
         if (windowResolution.window != TaskTimeWindow.ANYTIME && windowResolution.isClosingSoon) {
             return "${windowResolution.window.shortLabel} window closing soon"
         }
         if (windowResolution.window != TaskTimeWindow.ANYTIME && !windowResolution.isInWindow) {
             return windowResolution.statusBadge ?: "Resurfaces in ${windowResolution.window.shortLabel}"
+        }
+        if (!topCrossReason.isNullOrBlank() && abs(crossDelta) >= 1.2) {
+            return topCrossReason
+        }
+        if (activeContext != WorkContextPreset.ANYWHERE && contextResolution.badgeLabel != null) {
+            return contextResolution.badgeLabel
         }
         if (confidenceScale <= 0.0 && abs(bayesDelta) < 0.5) return null
 
