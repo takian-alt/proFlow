@@ -14,7 +14,8 @@ class CloudBackupManagerMlSyncTest {
             nextUpMlStateJson = """{"w":[0.12,-0.45],"n":9,"pos":6,"skp":3}""",
             dailyWillpowerMoodJson = """{"mood":"LOW_WILL","day":20558,"ts":1776240000000}""",
             schedulingRejectionsJson = """{"DEEP_WORK|HIGH":2}""",
-            boosterAffinityJson = """{"CAFFEINE":3}"""
+            boosterAffinityJson = """{"CAFFEINE":3}""",
+            activeWorkContextPreset = "AT_DESK"
         )
 
         val backupMap = original.toBackupMap()
@@ -22,12 +23,14 @@ class CloudBackupManagerMlSyncTest {
         assertEquals(original.dailyWillpowerMoodJson, backupMap["dailyWillpowerMoodJson"])
         assertEquals(original.schedulingRejectionsJson, backupMap["schedulingRejectionsJson"])
         assertEquals(original.boosterAffinityJson, backupMap["boosterAffinityJson"])
+        assertEquals(original.activeWorkContextPreset, backupMap["activeWorkContextPreset"])
 
         val restored = UserPreferences().fromBackupMap(backupMap)
         assertEquals(original.nextUpMlStateJson, restored.nextUpMlStateJson)
         assertEquals(original.dailyWillpowerMoodJson, restored.dailyWillpowerMoodJson)
         assertEquals(original.schedulingRejectionsJson, restored.schedulingRejectionsJson)
         assertEquals(original.boosterAffinityJson, restored.boosterAffinityJson)
+        assertEquals(original.activeWorkContextPreset, restored.activeWorkContextPreset)
     }
 
     @Test
@@ -46,6 +49,7 @@ class CloudBackupManagerMlSyncTest {
         assertEquals(23, merged.sleepHour)
         assertEquals(baseline.nextUpMlStateJson, merged.nextUpMlStateJson)
         assertEquals(baseline.dailyWillpowerMoodJson, merged.dailyWillpowerMoodJson)
+        assertEquals("ANYWHERE", merged.activeWorkContextPreset)
     }
 
     @Test

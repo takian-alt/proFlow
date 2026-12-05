@@ -407,6 +407,7 @@ internal fun UserPreferences.toBackupMap(): Map<String, String> = buildMap {
     put("boosterAffinityJson", boosterAffinityJson)
     put("nextUpMlStateJson", nextUpMlStateJson)
     put("dailyWillpowerMoodJson", dailyWillpowerMoodJson)
+    put("activeWorkContextPreset", activeWorkContextPreset)
 }
 
 // =============================================================================
@@ -526,6 +527,10 @@ internal fun UserPreferences.fromBackupMap(map: Map<String, String>): UserPrefer
         schedulingRejectionsJson = str("schedulingRejectionsJson") ?: schedulingRejectionsJson,
         boosterAffinityJson = str("boosterAffinityJson") ?: boosterAffinityJson,
         nextUpMlStateJson = str("nextUpMlStateJson") ?: nextUpMlStateJson,
-        dailyWillpowerMoodJson = str("dailyWillpowerMoodJson") ?: dailyWillpowerMoodJson
+        dailyWillpowerMoodJson = str("dailyWillpowerMoodJson") ?: dailyWillpowerMoodJson,
+        activeWorkContextPreset = str("activeWorkContextPreset")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { com.neuroflow.app.domain.ml.WorkContextPreset.fromName(it).name }
+            ?: activeWorkContextPreset
     )
 }

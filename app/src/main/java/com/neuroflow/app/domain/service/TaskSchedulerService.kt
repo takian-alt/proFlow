@@ -103,7 +103,9 @@ data class TaskScoreBreakdown(
     val fatigueAdjustment: Double = 0.0,
     val scheduleCommitmentDelta: Double = 0.0,
     val mlAdjustmentPoints: Double = 0.0,
-    val mlReasonSummary: String? = null
+    val mlReasonSummary: String? = null,
+    val mlCrossSummary: String? = null,
+    val mlContextBadge: String? = null
 )
 
 data class TimeSlotWindow(

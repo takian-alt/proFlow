@@ -18,11 +18,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShieldMoon
 import androidx.compose.material.icons.filled.SwapVert
@@ -50,6 +54,7 @@ import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.domain.ml.WillpowerMood
+import com.neuroflow.app.domain.ml.WorkContextPreset
 import com.neuroflow.app.domain.scheduler.ProtectedSlotClock
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.domain.service.EnergyPhase
@@ -702,14 +707,33 @@ fun FlowScreenV2(
                 }
             }
 
-            // Exclude Spotlight task from the stream below so the top task is not duplicated
+            // Exclude Spotlight task and active-context-mismatched tasks from the stream below
             val spotlightTaskId = if (activeTakeoverSlot == null) topTask?.id else null
-            val visibleStreamTasks = remember(state.filteredTasks, locallyCompletedIds, spotlightTaskId) {
-                state.filteredTasks.filterNot { it.id in locallyCompletedIds || it.id == spotlightTaskId }
+            val visibleStreamTasks = remember(
+                state.filteredTasks,
+                locallyCompletedIds,
+                spotlightTaskId,
+                state.activeWorkContext,
+                state.mlEvaluationsByTaskId
+            ) {
+                state.filteredTasks.filterNot { task ->
+                    task.id in locallyCompletedIds ||
+                        task.id == spotlightTaskId ||
+                        (state.activeWorkContext != WorkContextPreset.ANYWHERE &&
+                            state.mlEvaluationsByTaskId[task.id]?.isHiddenByContextPreset == true)
+                }
             }
             val activeFilterTag = state.selectedTag?.takeIf { it.isNotBlank() && !it.equals("All", ignoreCase = true) }
 
             Spacer(modifier = Modifier.height(10.dp))
+
+            FlowWorkContextPresetBar(
+                activePreset = state.activeWorkContext,
+                hiddenByContextCount = state.hiddenByContextCount,
+                onSelectPreset = { preset -> viewModel.setWorkContextPreset(preset) }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Collapsible Single-Row Filter & Sort Toolbar
             Row(
@@ -969,28 +993,81 @@ fun FlowScreenV2(
             Spacer(modifier = Modifier.height(4.dp))
 
             // Minimal Dual-Categorized Flow Stream (tap any card for full insights & actions)
-            EnergyTimelineStream(
-                scheduledTasks = visibleStreamTasks,
-                onTaskClick = { task -> onStartFocus(task.id) },
-                onCompleteTask = { task ->
-                    locallyCompletedIds = locallyCompletedIds + task.id
-                    if (task.isFrog) showFrogConfetti = true
-                    viewModel.completeTask(task)
-                },
-                onDeferTask = { task -> viewModel.deferTask(task) },
-                onBreakDownTask = { task -> viewModel.breakDownTask(task) },
-                onEditTask = { task -> editingTask = task },
-                onShiftToPeak = { task -> viewModel.shiftTaskToPeak(task) },
-                timeline = state.energyTimeline,
-                fatigueScores = state.fatigueScoresByTaskId,
-                nowMillis = nowMillis,
-                groupingMode = state.groupingMode,
-                priorityScoresByTaskId = state.priorityScoresByTaskId,
-                currentEnergyLevel = currentEnergyLevel,
-                showHeader = false,
-                hasSpotlightTask = spotlightTaskId != null,
-                onInspectScore = { task -> inspectingScoreTask = task }
-            )
+            if (visibleStreamTasks.isEmpty() && topTask == null &&
+                state.activeWorkContext != WorkContextPreset.ANYWHERE &&
+                state.hiddenByContextCount > 0
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = NeuroFlowPaletteV2.SurfaceCard,
+                    border = BorderStroke(0.85.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("flow_context_empty_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "No tasks match ${state.activeWorkContext.label}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                        Text(
+                            text = "${state.hiddenByContextCount} task${if (state.hiddenByContextCount == 1) "" else "s"} filtered out by your current place preset.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.setWorkContextPreset(WorkContextPreset.ANYWHERE) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("flow_context_reset_empty_button")
+                        ) {
+                            Text(
+                                text = "Reset to Anywhere",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowPaletteV2.ReboundCyan
+                            )
+                        }
+                    }
+                }
+            } else {
+                EnergyTimelineStream(
+                    scheduledTasks = visibleStreamTasks,
+                    onTaskClick = { task ->
+                        viewModel.recordPickedInstead(task)
+                        onStartFocus(task.id)
+                    },
+                    onCompleteTask = { task ->
+                        locallyCompletedIds = locallyCompletedIds + task.id
+                        if (task.isFrog) showFrogConfetti = true
+                        viewModel.completeTask(task)
+                    },
+                    onDeferTask = { task -> viewModel.deferTask(task) },
+                    onBreakDownTask = { task -> viewModel.breakDownTask(task) },
+                    onEditTask = { task -> editingTask = task },
+                    onShiftToPeak = { task -> viewModel.shiftTaskToPeak(task) },
+                    timeline = state.energyTimeline,
+                    fatigueScores = state.fatigueScoresByTaskId,
+                    nowMillis = nowMillis,
+                    groupingMode = state.groupingMode,
+                    priorityScoresByTaskId = state.priorityScoresByTaskId,
+                    currentEnergyLevel = currentEnergyLevel,
+                    showHeader = false,
+                    hasSpotlightTask = spotlightTaskId != null,
+                    onInspectScore = { task -> inspectingScoreTask = task }
+                )
+            }
 
             if (state.totalReadyTaskCount > 7) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1232,8 +1309,14 @@ fun FlowScreenV2(
                             .thenBy { it.energyLevel != EnergyLevel.LOW }
                     )
             },
-            onStartTask = onStartFocus,
-            onDoorwayStartTask = { id -> (onStartDoorwayFocus ?: onStartFocus)(id) },
+            onStartTask = { id ->
+                state.activeTasks.find { it.id == id }?.let { viewModel.recordPickedInstead(it) }
+                onStartFocus(id)
+            },
+            onDoorwayStartTask = { id ->
+                state.activeTasks.find { it.id == id }?.let { viewModel.recordPickedInstead(it) }
+                (onStartDoorwayFocus ?: onStartFocus)(id)
+            },
             onDismiss = { showEasyWinSheet = false }
         )
     }
@@ -1771,5 +1854,91 @@ private fun FlowWillpowerMoodBar(
         }
     }
 }
+
+@Composable
+private fun FlowWorkContextPresetBar(
+    activePreset: WorkContextPreset,
+    hiddenByContextCount: Int,
+    onSelectPreset: (WorkContextPreset) -> Unit
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("flow_context_bar"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items(WorkContextPreset.entries) { preset ->
+            val isSelected = activePreset == preset
+            val presetIcon = when (preset) {
+                WorkContextPreset.ANYWHERE -> Icons.Default.Public
+                WorkContextPreset.AT_DESK -> Icons.Default.Laptop
+                WorkContextPreset.OUT_AND_ABOUT -> Icons.AutoMirrored.Filled.DirectionsWalk
+                WorkContextPreset.LOW_NOISE -> Icons.AutoMirrored.Filled.VolumeOff
+            }
+            val chipAccent = when (preset) {
+                WorkContextPreset.ANYWHERE -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                WorkContextPreset.AT_DESK -> NeuroFlowPaletteV2.ReboundCyan
+                WorkContextPreset.OUT_AND_ABOUT -> NeuroFlowPaletteV2.OptimalEmerald
+                WorkContextPreset.LOW_NOISE -> NeuroFlowPaletteV2.PeakAmber
+            }
+            Surface(
+                onClick = { onSelectPreset(preset) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) chipAccent.copy(alpha = 0.20f) else NeuroFlowPaletteV2.SurfaceCard,
+                border = BorderStroke(
+                    width = if (isSelected) 1.dp else 0.75.dp,
+                    color = if (isSelected) chipAccent else NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("flow_context_chip_${preset.name.lowercase()}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = presetIcon,
+                        contentDescription = null,
+                        tint = if (isSelected) chipAccent else NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                        ),
+                        color = if (isSelected) chipAccent else NeuroFlowThemeV2Colors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (activePreset != WorkContextPreset.ANYWHERE && hiddenByContextCount > 0) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                ) {
+                    Text(
+                        text = "$hiddenByContextCount hidden",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("flow_context_hidden_count")
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 

@@ -1,6 +1,7 @@
 package com.neuroflow.app.domain.ml
 
 import com.neuroflow.app.domain.model.TaskTimeWindow
+import com.neuroflow.app.domain.service.CircadianSnapshot
 
 enum class WillpowerMood(
     val label: String,
@@ -17,6 +18,35 @@ enum class WillpowerMood(
             entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
     }
 }
+
+enum class WorkContextPreset(
+    val label: String,
+    val subtitle: String
+) {
+    ANYWHERE("Anywhere", "Show tasks across all environments"),
+    AT_DESK("At Desk", "Computer, writing & deep desk work"),
+    OUT_AND_ABOUT("Out & About", "Errands, outdoor & mobile tasks"),
+    LOW_NOISE("Low Noise", "Quiet reading, study & focus");
+
+    companion object {
+        fun fromName(name: String?): WorkContextPreset =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: ANYWHERE
+    }
+}
+
+data class MlContextSnapshot(
+    val sleepDebtHours: Double = 0.0,
+    val activeCaffeineMg: Double = 0.0,
+    val isCrashWindow: Boolean = false,
+    val activeWorkContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
+    val projectedTimeline: List<CircadianSnapshot> = emptyList()
+)
+
+data class ContextAffinityResolution(
+    val inferredContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
+    val isCompatibleWithActive: Boolean = true,
+    val badgeLabel: String? = null
+)
 
 data class DailyWillpowerMoodState(
     val mood: WillpowerMood? = null,
@@ -47,7 +77,7 @@ enum class SkipReason(
     ),
     TOO_DRAINING(
         label = "Too draining right now",
-        subtitle = "Pause for higher battery (snooze 2h)",
+        subtitle = "Wake at next energy rebound (up to 5h) or after a booster",
         group = SkipReasonGroup.MIND_AND_ENERGY,
         defaultCooldownMinutes = 120,
         targetReward = 0.08
@@ -77,14 +107,14 @@ enum class SkipReason(
     ),
     WRONG_TIME_OF_DAY(
         label = "Wrong time of day",
-        subtitle = "Shift to a better circadian block (4h)",
+        subtitle = "Shift to next better circadian block (up to 5h)",
         group = SkipReasonGroup.TIME_AND_PLACE,
         defaultCooldownMinutes = 240,
         targetReward = 0.14
     ),
     WRONG_CONTEXT(
         label = "Wrong place / missing context",
-        subtitle = "Not at the right spot or setup (3h)",
+        subtitle = "Not at the right spot or setup (3h) · trains active preset",
         group = SkipReasonGroup.TIME_AND_PLACE,
         defaultCooldownMinutes = 180,
         targetReward = 0.16
@@ -150,7 +180,11 @@ data class MlTaskEvaluation(
     val isHiddenByWindowOrCooldown: Boolean,
     val hiddenReason: String?,
     val resurfaceAtMillis: Long?,
-    val recommend2mStarter: Boolean
+    val recommend2mStarter: Boolean,
+    val crossDeltaPoints: Double = 0.0,
+    val topCrossReason: String? = null,
+    val contextResolution: ContextAffinityResolution = ContextAffinityResolution(),
+    val isHiddenByContextPreset: Boolean = false
 )
 
 data class BetaBucket(
@@ -159,11 +193,58 @@ data class BetaBucket(
     val lastUpdatedMillis: Long = 0L
 )
 
+data class CrossWeightEntry(
+    val weight: Double = 0.0,
+    val diagGradSq: Double = 1.0,
+    val lastUpdatedMillis: Long = 0L
+)
+
+data class PendingPairwiseChoice(
+    val chosenTaskId: String,
+    val bypassedTaskId: String,
+    val featureDiff: DoubleArray,
+    val chosenCrossKeys: List<String>,
+    val bypassedCrossKeys: List<String>,
+    val chosenCategory: String,
+    val chosenPrimaryTag: String,
+    val workContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
+    val createdAtMillis: Long = 0L
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PendingPairwiseChoice) return false
+        return chosenTaskId == other.chosenTaskId &&
+            bypassedTaskId == other.bypassedTaskId &&
+            featureDiff.contentEquals(other.featureDiff) &&
+            chosenCrossKeys == other.chosenCrossKeys &&
+            bypassedCrossKeys == other.bypassedCrossKeys &&
+            chosenCategory == other.chosenCategory &&
+            chosenPrimaryTag == other.chosenPrimaryTag &&
+            workContext == other.workContext &&
+            createdAtMillis == other.createdAtMillis
+    }
+
+    override fun hashCode(): Int {
+        var result = chosenTaskId.hashCode()
+        result = 31 * result + bypassedTaskId.hashCode()
+        result = 31 * result + featureDiff.contentHashCode()
+        result = 31 * result + chosenCrossKeys.hashCode()
+        result = 31 * result + bypassedCrossKeys.hashCode()
+        result = 31 * result + chosenCategory.hashCode()
+        result = 31 * result + chosenPrimaryTag.hashCode()
+        result = 31 * result + workContext.hashCode()
+        result = 31 * result + createdAtMillis.hashCode()
+        return result
+    }
+}
+
 data class TaskCooldownEntry(
     val taskId: String,
     val resurfaceAtMillis: Long,
     val reason: SkipReason,
-    val skippedAtMillis: Long
+    val skippedAtMillis: Long,
+    val resurfaceLabel: String? = null,
+    val recoveryEnergyThreshold: Int? = null
 )
 
 data class SkipTelemetryEvent(
@@ -183,7 +264,10 @@ data class NextUpMlState(
     val bayesianBuckets: Map<String, BetaBucket> = emptyMap(),
     val taskCooldowns: Map<String, TaskCooldownEntry> = emptyMap(),
     val skipEvents: List<SkipTelemetryEvent> = emptyList(),
-    val earlyAbandonTimestamps: List<Long> = emptyList()
+    val earlyAbandonTimestamps: List<Long> = emptyList(),
+    val crossWeights: Map<String, CrossWeightEntry> = emptyMap(),
+    val pendingPairwiseChoice: PendingPairwiseChoice? = null,
+    val pairwiseUpdatesCount: Int = 0
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -196,7 +280,10 @@ data class NextUpMlState(
             bayesianBuckets == other.bayesianBuckets &&
             taskCooldowns == other.taskCooldowns &&
             skipEvents == other.skipEvents &&
-            earlyAbandonTimestamps == other.earlyAbandonTimestamps
+            earlyAbandonTimestamps == other.earlyAbandonTimestamps &&
+            crossWeights == other.crossWeights &&
+            pendingPairwiseChoice == other.pendingPairwiseChoice &&
+            pairwiseUpdatesCount == other.pairwiseUpdatesCount
     }
 
     override fun hashCode(): Int {
@@ -209,6 +296,9 @@ data class NextUpMlState(
         result = 31 * result + taskCooldowns.hashCode()
         result = 31 * result + skipEvents.hashCode()
         result = 31 * result + earlyAbandonTimestamps.hashCode()
+        result = 31 * result + crossWeights.hashCode()
+        result = 31 * result + (pendingPairwiseChoice?.hashCode() ?: 0)
+        result = 31 * result + pairwiseUpdatesCount
         return result
     }
 }

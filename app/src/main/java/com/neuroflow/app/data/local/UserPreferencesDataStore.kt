@@ -223,7 +223,8 @@ data class UserPreferences(
     val bodyDoublingSoundEnabled: Boolean = true,
     val bodyDoublingHaloOnly: Boolean = false,
     val nextUpMlStateJson: String = "",
-    val dailyWillpowerMoodJson: String = ""
+    val dailyWillpowerMoodJson: String = "",
+    val activeWorkContextPreset: String = "ANYWHERE"
 )
 
 @Singleton
@@ -400,6 +401,7 @@ class UserPreferencesDataStore @Inject constructor(
         val BODY_DOUBLING_HALO_ONLY = booleanPreferencesKey("body_doubling_halo_only")
         val NEXT_UP_ML_STATE_JSON = stringPreferencesKey("next_up_ml_state_json")
         val DAILY_WILLPOWER_MOOD_JSON = stringPreferencesKey("daily_willpower_mood_json")
+        val ACTIVE_WORK_CONTEXT_PRESET = stringPreferencesKey("active_work_context_preset")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -579,7 +581,8 @@ class UserPreferencesDataStore @Inject constructor(
             bodyDoublingSoundEnabled = prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] ?: true,
             bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false,
             nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
-            dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: ""
+            dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: "",
+            activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE"
         )
     }
 
@@ -834,7 +837,8 @@ class UserPreferencesDataStore @Inject constructor(
                 bodyDoublingSoundEnabled = prefs[Keys.BODY_DOUBLING_SOUND_ENABLED] ?: true,
                 bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false,
                 nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
-                dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: ""
+                dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: "",
+                activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE"
             )
             val updated = update(current)
             val nextWakeHour = if (updated.wakeTimeHour != current.wakeTimeHour && updated.wakeUpHour == current.wakeUpHour) {
@@ -1022,6 +1026,7 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.BODY_DOUBLING_HALO_ONLY] = updated.bodyDoublingHaloOnly
             prefs[Keys.NEXT_UP_ML_STATE_JSON] = updated.nextUpMlStateJson
             prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] = updated.dailyWillpowerMoodJson
+            prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] = updated.activeWorkContextPreset
         }
     }
 
@@ -1862,6 +1867,13 @@ class UserPreferencesDataStore @Inject constructor(
     suspend fun saveDailyWillpowerMoodJson(json: String) {
         updatePreferences { prefs ->
             prefs.copy(dailyWillpowerMoodJson = json)
+        }
+    }
+
+    suspend fun saveActiveWorkContextPreset(presetName: String) {
+        val normalized = com.neuroflow.app.domain.ml.WorkContextPreset.fromName(presetName).name
+        updatePreferences { prefs ->
+            prefs.copy(activeWorkContextPreset = normalized)
         }
     }
 

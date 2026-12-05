@@ -206,7 +206,9 @@ data class FlowUiStateV2(
         recentSkipStreak = 0,
         summaryLabel = "Steady rhythm"
     ),
-    val lastSkippedTaskUndoAvailable: Boolean = false
+    val lastSkippedTaskUndoAvailable: Boolean = false,
+    val activeWorkContext: com.neuroflow.app.domain.ml.WorkContextPreset = com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE,
+    val hiddenByContextCount: Int = 0
 )
 
 @HiltViewModel
@@ -343,7 +345,8 @@ class FlowViewModelV2 @Inject constructor(
                     old.dailyCheckInStateJson == new.dailyCheckInStateJson &&
                     old.eveningShutdownCycleKey == new.eveningShutdownCycleKey &&
                     old.nextUpMlStateJson == new.nextUpMlStateJson &&
-                    old.dailyWillpowerMoodJson == new.dailyWillpowerMoodJson
+                    old.dailyWillpowerMoodJson == new.dailyWillpowerMoodJson &&
+                    old.activeWorkContextPreset == new.activeWorkContextPreset
             },
             (sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) }
         ) { active, completed, prefs, sleepLogs ->
@@ -678,6 +681,13 @@ class FlowViewModelV2 @Inject constructor(
             nowMillis = now,
             zoneId = systemZone
         )
+        val activeWorkContext = com.neuroflow.app.domain.ml.WorkContextPreset.fromName(prefs.activeWorkContextPreset)
+        val mlContextSnapshot = com.neuroflow.app.domain.ml.MlContextSnapshot(
+            sleepDebtHours = ((450 - sleepDurationMinutes).coerceAtLeast(0)) / 60.0,
+            activeCaffeineMg = stimEffect.activeEquivalentMg,
+            isCrashWindow = isCrashWindow,
+            activeWorkContext = activeWorkContext
+        )
         val fatiguePressurePct = (effectiveSnapshot.homeostaticSleepPressure * 100.0).coerceIn(0.0, 100.0)
 
         val rawPriorityScoresByTaskId = mutableMapOf<String, Int>()
@@ -708,7 +718,8 @@ class FlowViewModelV2 @Inject constructor(
                 wakeHour = prefs.wakeUpHour,
                 isPinnedInFocus = pinnedFocusTask?.id == task.id,
                 isScheduledNow = activeScheduledWindowsById.containsKey(task.id),
-                zoneId = systemZone
+                zoneId = systemZone,
+                contextSnapshot = mlContextSnapshot
             )
             rawMlEvaluationsByTaskId[task.id] = mlEval
             val unifiedScore = FlowCurrentTaskPolicy.computeUnifiedEnergyPriorityScore(
@@ -727,8 +738,13 @@ class FlowViewModelV2 @Inject constructor(
             rawScoreBreakdownsByTaskId[task.id] = breakdown.copy(
                 totalScore = clampedScore,
                 mlAdjustmentPoints = mlEval.mlDeltaPoints,
-                mlReasonSummary = mlEval.reasonSummary
+                mlReasonSummary = mlEval.reasonSummary,
+                mlCrossSummary = mlEval.topCrossReason,
+                mlContextBadge = mlEval.contextResolution.badgeLabel
             )
+        }
+        val hiddenByContextCount = readyUnfilteredTasks.count { task ->
+            rawMlEvaluationsByTaskId[task.id]?.isHiddenByContextPreset == true
         }
 
         val syncResult = FlowCurrentTaskPolicy.resolveHeroAndQueue(
@@ -1158,7 +1174,9 @@ class FlowViewModelV2 @Inject constructor(
             mlConfidencePercent = NextUpMlEngine.confidencePercent(mlState),
             mlSignalCount = mlState.totalSignals,
             psychologicalState = psychState,
-            lastSkippedTaskUndoAvailable = hasPendingSkipUndo
+            lastSkippedTaskUndoAvailable = hasPendingSkipUndo,
+            activeWorkContext = activeWorkContext,
+            hiddenByContextCount = hiddenByContextCount
         )
     }.stateIn(
         viewModelScope,
@@ -1205,7 +1223,10 @@ class FlowViewModelV2 @Inject constructor(
                     createdAtMillis = tapNow
                 )
             }
-            _lastActionMessage.value = "🌿 ${safe}m rest logged — energy curve & burnout pressure updated"
+            val boostedEnergy = (prevEnergy + effectiveDelta).coerceAtMost(100)
+            val wokenCount = wakeDrainingCooldownsIfEligible(boostedEnergy, tapNow)
+            val wakeSuffix = if (wokenCount > 0) " · $wokenCount snoozed task(s) unlocked" else ""
+            _lastActionMessage.value = "🌿 ${safe}m rest logged — energy curve & burnout pressure updated$wakeSuffix"
         }
     }
 
@@ -1330,7 +1351,12 @@ class FlowViewModelV2 @Inject constructor(
                     )
                 }
             }
-            _lastActionMessage.value = "${rec.emoji} ${rec.title} logged — live energy curve updated!"
+            val boostedEnergy = (prevEnergy + rec.predictedBoostPoints.coerceAtLeast(6)).coerceAtMost(100)
+            val wokenCount = if (rec.type != com.neuroflow.app.domain.assistant.EnergyBoosterType.SLEEP_WIND_DOWN) {
+                wakeDrainingCooldownsIfEligible(boostedEnergy, now)
+            } else 0
+            val wakeSuffix = if (wokenCount > 0) " · $wokenCount snoozed task(s) unlocked" else ""
+            _lastActionMessage.value = "${rec.emoji} ${rec.title} logged — live energy curve updated!$wakeSuffix"
         }
     }
 
@@ -1646,8 +1672,11 @@ class FlowViewModelV2 @Inject constructor(
                 StimulantType.PRESCRIPTION_STIMULANT_IR -> "Meds IR 💊"
                 StimulantType.PRESCRIPTION_STIMULANT_XR -> "Meds XR 💊"
             }
+            val currentEnergy = uiState.value.energyUi?.availableEnergy ?: 55
+            val wokenCount = wakeDrainingCooldownsIfEligible((currentEnergy + 14).coerceAtMost(100), safeTs)
+            val wakeSuffix = if (wokenCount > 0) " · $wokenCount snoozed task(s) unlocked" else ""
             val timeStr = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.formatTimestampShort(safeTs)
-            _lastActionMessage.value = "$label logged for $timeStr — Energy curve updated"
+            _lastActionMessage.value = "$label logged for $timeStr — Energy curve updated$wakeSuffix"
         }
     }
 
@@ -1747,8 +1776,19 @@ class FlowViewModelV2 @Inject constructor(
                 PhysiologicalEventType.REST_BREAK -> "10m Rest Break 🌿"
                 PhysiologicalEventType.WIND_DOWN -> "Sleep Wind-Down 🌙"
             }
+            val boosterLift = when (type) {
+                PhysiologicalEventType.NAP -> 18
+                PhysiologicalEventType.WORKOUT, PhysiologicalEventType.SUNLIGHT_WALK -> 14
+                PhysiologicalEventType.REST_BREAK, PhysiologicalEventType.MEAL, PhysiologicalEventType.SNACK -> 10
+                else -> 0
+            }
+            val wokenCount = if (boosterLift > 0) {
+                val baseEnergy = uiState.value.energyUi?.availableEnergy ?: 55
+                wakeDrainingCooldownsIfEligible((baseEnergy + boosterLift).coerceAtMost(100), safeTs)
+            } else 0
+            val wakeSuffix = if (wokenCount > 0) " · $wokenCount snoozed task(s) unlocked" else ""
             val timeStr = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.formatTimestampShort(safeTs)
-            _lastActionMessage.value = "$label logged for $timeStr — Curve updated"
+            _lastActionMessage.value = "$label logged for $timeStr — Curve updated$wakeSuffix"
         }
     }
 
@@ -2034,6 +2074,84 @@ class FlowViewModelV2 @Inject constructor(
         }
     }
 
+    fun setWorkContextPreset(preset: com.neuroflow.app.domain.ml.WorkContextPreset) {
+        viewModelScope.launch {
+            val current = uiState.value.activeWorkContext
+            val next = if (preset != com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE && preset == current) {
+                com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE
+            } else {
+                preset
+            }
+            preferencesDataStore.saveActiveWorkContextPreset(next.name)
+        }
+    }
+
+    fun recordPickedInstead(chosenTask: TaskEntity) {
+        val bypassedHero = uiState.value.recommendedTask ?: return
+        if (bypassedHero.id == chosenTask.id) return
+        viewModelScope.launch {
+            val now = nowProvider()
+            val zone = ZoneId.systemDefault()
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val currentUi = uiState.value
+            val phase = currentUi.circadianSummary?.currentSnapshot?.phase
+                ?: com.neuroflow.app.domain.service.EnergyPhase.PEAK
+            val availableEnergy = currentUi.energyUi?.availableEnergy ?: 60
+            val fatigueChosen = (currentUi.fatigueScoresByTaskId[chosenTask.id]?.fatigueIndex ?: 0.30) * 100.0
+            val fatigueBypassed = (currentUi.fatigueScoresByTaskId[bypassedHero.id]?.fatigueIndex ?: 0.30) * 100.0
+            val targetDeep = prefs.dailyDeepWorkTargetMinutes.coerceAtLeast(60).toDouble()
+            val remainingBudget = currentUi.circadianEnergySummary?.cognitiveBudgetMinutesRemaining
+            val dayProgressRatio = if (remainingBudget != null) {
+                ((targetDeep - remainingBudget.toDouble()) / targetDeep).coerceIn(0.0, 1.0)
+            } else 0.0
+
+            val updatedMl = NextUpMlEngine.recordPickedInstead(
+                mlState = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, now),
+                chosenTask = chosenTask,
+                bypassedTask = bypassedHero,
+                availableEnergy = availableEnergy,
+                phase = phase,
+                fatigueScoreChosen = fatigueChosen,
+                fatigueScoreBypassed = fatigueBypassed,
+                dayProgressRatio = dayProgressRatio,
+                moodJson = prefs.dailyWillpowerMoodJson,
+                nowMillis = now,
+                wakeHour = prefs.wakeUpHour,
+                zoneId = zone,
+                contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
+            )
+            preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(updatedMl))
+        }
+    }
+
+    private fun buildLiveMlContextSnapshot(
+        currentUi: FlowUiStateV2,
+        prefs: UserPreferences
+    ): com.neuroflow.app.domain.ml.MlContextSnapshot = com.neuroflow.app.domain.ml.MlContextSnapshot(
+        sleepDebtHours = ((450 - currentUi.normalizedSleepDurationMinutes).coerceAtLeast(0)) / 60.0,
+        activeCaffeineMg = currentUi.activePlasmaMg,
+        isCrashWindow = currentUi.isCrashWindow,
+        activeWorkContext = com.neuroflow.app.domain.ml.WorkContextPreset.fromName(prefs.activeWorkContextPreset),
+        projectedTimeline = currentUi.dayTimeline
+    )
+
+    private suspend fun wakeDrainingCooldownsIfEligible(
+        boostedEnergyPercent: Int,
+        nowMillis: Long
+    ): Int {
+        val prefs = preferencesDataStore.preferencesFlow.first()
+        val state = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+        val (updatedState, wokenIds) = NextUpMlEngine.refreshCooldownsAfterBooster(
+            mlState = state,
+            newUsableEnergy = boostedEnergyPercent.coerceIn(0, 100),
+            nowMillis = nowMillis
+        )
+        if (wokenIds.isNotEmpty()) {
+            preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(updatedState))
+        }
+        return wokenIds.size
+    }
+
     fun setDailyMood(mood: WillpowerMood?) {
         viewModelScope.launch {
             val now = nowProvider()
@@ -2078,7 +2196,8 @@ class FlowViewModelV2 @Inject constructor(
                 moodJson = prefs.dailyWillpowerMoodJson,
                 nowMillis = now,
                 wakeHour = prefs.wakeUpHour,
-                zoneId = zone
+                zoneId = zone,
+                contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
             )
             preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(updatedMlState))
 
@@ -2109,7 +2228,12 @@ class FlowViewModelV2 @Inject constructor(
             if (autoBreakDown && StepByStepPlanCodec.parse(updatedTask.ifThenPlan).isEmpty()) {
                 breakDownTask(updatedTask)
             }
-            _lastActionMessage.value = "Skipped '${task.title.take(22)}' (${reason.label})"
+            val dynamicLabel = updatedMlState.taskCooldowns[task.id]?.resurfaceLabel
+            _lastActionMessage.value = if (!dynamicLabel.isNullOrBlank()) {
+                "Skipped '${task.title.take(20)}' · returns $dynamicLabel"
+            } else {
+                "Skipped '${task.title.take(22)}' (${reason.label})"
+            }
         }
     }
 
@@ -2148,7 +2272,8 @@ class FlowViewModelV2 @Inject constructor(
                 moodJson = prefs.dailyWillpowerMoodJson,
                 nowMillis = now,
                 wakeHour = prefs.wakeUpHour,
-                zoneId = zone
+                zoneId = zone,
+                contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
             )
             preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(nextMl))
         }
@@ -2200,7 +2325,8 @@ class FlowViewModelV2 @Inject constructor(
                 moodJson = prefs.dailyWillpowerMoodJson,
                 nowMillis = now,
                 wakeHour = prefs.wakeUpHour,
-                zoneId = zone
+                zoneId = zone,
+                contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
             )
             val serializedMl = NextUpMlEngine.serializeState(updatedMl)
 
