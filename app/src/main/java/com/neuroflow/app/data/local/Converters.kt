@@ -12,6 +12,7 @@ import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.RewardTier
 import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.model.TaskWorkContext
 import com.neuroflow.app.domain.model.HyperFocusState
 
 class Converters {
@@ -139,4 +140,15 @@ class Converters {
                 TaskTimeWindow.ANYTIME
             }
         } ?: TaskTimeWindow.ANYTIME
+
+    @TypeConverter fun fromTaskWorkContext(value: TaskWorkContext): String = value.name
+    @TypeConverter fun toTaskWorkContext(value: String?): TaskWorkContext =
+        value?.let {
+            try {
+                TaskWorkContext.valueOf(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unknown TaskWorkContext: '$it', defaulting to AUTO", e)
+                TaskWorkContext.AUTO
+            }
+        } ?: TaskWorkContext.AUTO
 }

@@ -28,6 +28,7 @@ import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.RewardTier
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskTimeWindow
+import com.neuroflow.app.domain.model.TaskWorkContext
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionEntity
 import kotlinx.coroutines.CancellationException
@@ -577,7 +578,8 @@ private fun TaskEntity.toMap(): Map<String, Any?> = mapOf(
     "schedulingRejectedSlotHour" to schedulingRejectedSlotHour,
     "lastStabilizedAt" to lastStabilizedAt,
     "goalSortOrder" to goalSortOrder,
-    "timeWindow" to timeWindow.name
+    "timeWindow" to timeWindow.name,
+    "workContext" to workContext.name
 )
 
 private fun Map<String, Any?>.toTaskEntity(): TaskEntity? = runCatching {
@@ -640,7 +642,8 @@ private fun Map<String, Any?>.toTaskEntity(): TaskEntity? = runCatching {
         schedulingRejectedSlotHour = int("schedulingRejectedSlotHour"),
         lastStabilizedAt = long("lastStabilizedAt"),
         goalSortOrder = int("goalSortOrder") ?: 0,
-        timeWindow = enumOf<TaskTimeWindow>("timeWindow") ?: TaskTimeWindow.ANYTIME
+        timeWindow = enumOf<TaskTimeWindow>("timeWindow") ?: TaskTimeWindow.ANYTIME,
+        workContext = enumOf<TaskWorkContext>("workContext") ?: TaskWorkContext.AUTO
     )
 }.getOrNull()
 

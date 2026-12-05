@@ -69,7 +69,11 @@ object TaskTagSchedulingProfile {
         "running",
         "stretching",
         "walking",
-        "hard work"
+        "hard work",
+        "outdoor",
+        "calls",
+        "mobile",
+        "quiet"
     )
 
     private val profilesByTag: Map<String, TagSchedulingProfile> = listOf(
@@ -103,10 +107,14 @@ object TaskTagSchedulingProfile {
         TagSchedulingProfile("exercise", TagEnergyDemand.HIGH, null, 0.5f, TagPreferredWindow.MORNING, TaskCategory.EXERCISE),
         TagSchedulingProfile("workout", TagEnergyDemand.HIGH, null, 0.5f, TagPreferredWindow.MORNING, TaskCategory.EXERCISE),
         TagSchedulingProfile("gym", TagEnergyDemand.HIGH, null, 0.5f, TagPreferredWindow.MORNING, TaskCategory.EXERCISE),
-        TagSchedulingProfile("running", TagEnergyDemand.MEDIUM, null, 0.7f, TagPreferredWindow.MORNING, TaskCategory.EXERCISE),
+        TagSchedulingProfile("running", TagEnergyDemand.MEDIUM, "@outdoor", 0.7f, TagPreferredWindow.MORNING, TaskCategory.EXERCISE),
         TagSchedulingProfile("stretching", TagEnergyDemand.LOW, null, 0.85f, TagPreferredWindow.MORNING, TaskCategory.EXERCISE),
-        TagSchedulingProfile("walking", TagEnergyDemand.LOW, null, 0.95f, TagPreferredWindow.FLEXIBLE, TaskCategory.EXERCISE),
-        TagSchedulingProfile("hard work", TagEnergyDemand.HIGH, "@computer", 0.2f, TagPreferredWindow.MORNING, TaskCategory.HARD_WORK)
+        TagSchedulingProfile("walking", TagEnergyDemand.LOW, "@outdoor", 0.95f, TagPreferredWindow.FLEXIBLE, TaskCategory.EXERCISE),
+        TagSchedulingProfile("hard work", TagEnergyDemand.HIGH, "@computer", 0.2f, TagPreferredWindow.MORNING, TaskCategory.HARD_WORK),
+        TagSchedulingProfile("outdoor", TagEnergyDemand.MEDIUM, "@outdoor", 0.8f, TagPreferredWindow.FLEXIBLE, TaskCategory.PHYSICAL),
+        TagSchedulingProfile("calls", TagEnergyDemand.LOW, "@calls", 0.9f, TagPreferredWindow.MIDDAY, TaskCategory.ROUTINE),
+        TagSchedulingProfile("mobile", TagEnergyDemand.LOW, "@mobile", 0.95f, TagPreferredWindow.FLEXIBLE, TaskCategory.ROUTINE),
+        TagSchedulingProfile("quiet", TagEnergyDemand.LOW, "@quiet", 0.4f, TagPreferredWindow.MORNING, TaskCategory.MINDFULNESS)
     ).associateBy { normalize(it.tag) }
 
     fun profileFor(tag: String): TagSchedulingProfile? = profilesByTag[normalize(tag)]

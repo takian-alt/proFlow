@@ -3,6 +3,7 @@ package com.neuroflow.app.data.sync
 import com.neuroflow.app.data.local.Converters
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.domain.model.TaskTimeWindow
+import com.neuroflow.app.domain.model.TaskWorkContext
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -60,5 +61,15 @@ class CloudBackupManagerMlSyncTest {
             assertEquals(window, converters.toTaskTimeWindow(raw))
         }
         assertEquals(TaskTimeWindow.ANYTIME, converters.toTaskTimeWindow("UNKNOWN_LEGACY"))
+    }
+
+    @Test
+    fun `TaskWorkContext Room converters round-trip every enum value`() {
+        val converters = Converters()
+        TaskWorkContext.entries.forEach { ctx ->
+            val raw = converters.fromTaskWorkContext(ctx)
+            assertEquals(ctx, converters.toTaskWorkContext(raw))
+        }
+        assertEquals(TaskWorkContext.AUTO, converters.toTaskWorkContext("UNKNOWN_LEGACY"))
     }
 }

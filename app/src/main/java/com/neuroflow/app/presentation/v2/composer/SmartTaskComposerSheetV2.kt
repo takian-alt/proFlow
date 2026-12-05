@@ -61,6 +61,8 @@ import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.model.TaskWorkContext
+import com.neuroflow.app.domain.ml.TaskContextResolver
 import com.neuroflow.app.domain.ml.TaskTimeWindowResolver
 import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.service.CircadianSnapshot
@@ -105,6 +107,11 @@ val SMART_TAG_PRESETS: List<ComposerTagPreset> = listOf(
     ComposerTagPreset("exercise", "🏃", "+12pt Endorphin", "Physical", "High (Exertion)", "Morning / Afternoon", "+10-12pt Alertness & BDNF boost for 45m post-workout", "Flexible (0.50)"),
     ComposerTagPreset("mindfulness", "🧘", "+100pt Reset", "Mindfulness", "Low (Restorative)", "Recovery Needed / Night", "+100pt Affinity during high cognitive exhaustion / depletion", "High (0.85) — Non-split"),
     ComposerTagPreset("chores", "🧹", "Active Rest", "Physical", "Low (25)", "Flexible / Dips", "Active Rest — physical movement during circadian dips", "High (0.90)"),
+    ComposerTagPreset("errands", "🛍️", "Out & About", "Physical", "Low (25)", "Daytime / On the Go", "Grouped into Out & About preset for trips, stores & pickups", "High (1.00)"),
+    ComposerTagPreset("calls", "📞", "Mobile Ready", "Routine", "Low (25)", "Midday / Transit", "Stays visible in both At Desk and Out & About presets", "High (0.90)"),
+    ComposerTagPreset("mobile", "📱", "On the Go", "Routine", "Low (20)", "Flexible / Transit", "Quick phone-friendly tasks visible when Out & About", "High (0.95)"),
+    ComposerTagPreset("walking", "🚶", "Outdoor Move", "Exercise", "Low (20)", "Flexible / Daylight", "Outdoor walk sessions surfaced under Out & About", "High (0.95)"),
+    ComposerTagPreset("quiet", "🤫", "Low Noise", "Mindfulness", "Low (20)", "Quiet Focus", "Highlighted in Low Noise and deep-reading blocks", "Low (0.40)"),
     ComposerTagPreset("quickwin", "⏱️", "+15pt Momentum", "Low Friction", "Low (25)", "Immediate / Any", "+15pt Momentum Pull, low initiation barrier for ADHD activation", "High (1.00)")
 )
 
@@ -174,6 +181,7 @@ fun SmartTaskComposerSheetV2(
     var deadlineTimeCleared by remember(existingTask) { mutableStateOf(false) }
     var isScheduleLocked by remember(existingTask) { mutableStateOf(existingTask?.isScheduleLocked ?: false) }
     var userTimeWindowOverride by remember(existingTask) { mutableStateOf<TaskTimeWindow?>(null) }
+    var userWorkContextOverride by remember(existingTask) { mutableStateOf<TaskWorkContext?>(null) }
     var description by remember(existingTask) { mutableStateOf(existingTask?.description ?: "") }
     var selectedGoalId by remember(existingTask) { mutableStateOf(existingTask?.goalId) }
     var selectedDependencyIds by remember(existingTask) {
@@ -284,6 +292,38 @@ fun SmartTaskComposerSheetV2(
         ?: existingTask?.timeWindow?.takeIf { it != TaskTimeWindow.ANYTIME }
         ?: TaskTimeWindowResolver.inferWindowFromKeywords(rawInput, description)
         ?: TaskTimeWindow.ANYTIME
+    val effectiveWorkContext = userWorkContextOverride
+        ?: existingTask?.workContext
+        ?: TaskWorkContext.AUTO
+    val inferredAutoContext = remember(
+        rawInput,
+        inferred.sanitizedTitle,
+        description,
+        allActiveTags,
+        effectiveEnergy,
+        effectiveTaskType,
+        effectiveTimeWindow
+    ) {
+        val previewTitle = inferred.sanitizedTitle.ifBlank { rawInput.trim() }
+        val previewTags = allActiveTags.joinToString(",")
+        val previewContextTag = com.neuroflow.app.domain.scheduler.TaskTagSchedulingProfile
+            .profilesFor(previewTags)
+            .firstNotNullOfOrNull { it.preferredContext }
+            ?.trim()
+            ?.removePrefix("@")
+            ?: allActiveTags.firstOrNull().orEmpty()
+        TaskContextResolver.inferAutoContext(
+            TaskEntity(
+                title = previewTitle,
+                description = description.trim(),
+                tags = previewTags,
+                contextTag = previewContextTag,
+                energyLevel = effectiveEnergy,
+                taskType = effectiveTaskType,
+                timeWindow = effectiveTimeWindow
+            )
+        )
+    }
 
     val hasManualOverrides = userDurationOverride != null ||
         userEnergyOverride != null ||
@@ -295,7 +335,8 @@ fun SmartTaskComposerSheetV2(
         userScheduledTimeOverride != null ||
         userDeadlineDateOverride != null ||
         userDeadlineTimeOverride != null ||
-        userTimeWindowOverride != null
+        userTimeWindowOverride != null ||
+        userWorkContextOverride != null
 
     val effectiveReminderCategory = reminderCategoryOverride ?: inferredReminder.category
     val effectiveReminderDate = reminderDateOverride ?: inferredReminder.eventDateMillis ?: (todayStart + ONE_DAY_MILLIS)
@@ -388,6 +429,7 @@ fun SmartTaskComposerSheetV2(
         deadlineDateCleared = false
         deadlineTimeCleared = false
         userTimeWindowOverride = null
+        userWorkContextOverride = null
         excludedTags = emptySet()
     }
 
@@ -476,6 +518,7 @@ fun SmartTaskComposerSheetV2(
                 isAnxietyTask = isAnxietyTask,
                 isPublicCommitment = isPublicCommitment,
                 timeWindow = effectiveTimeWindow,
+                workContext = effectiveWorkContext,
                 schedulingCategory = if (effectiveTags != existingTask.tags) null else existingTask.schedulingCategory,
                 updatedAt = System.currentTimeMillis()
             )
@@ -508,7 +551,8 @@ fun SmartTaskComposerSheetV2(
                 ifThenPlan = ifThenPlan.trim(),
                 isAnxietyTask = isAnxietyTask,
                 isPublicCommitment = isPublicCommitment,
-                timeWindow = effectiveTimeWindow
+                timeWindow = effectiveTimeWindow,
+                workContext = effectiveWorkContext
             )
         }
         onSave(taskToSave)
@@ -873,7 +917,14 @@ fun SmartTaskComposerSheetV2(
                         },
                         onToggleFrog = { userFrogOverride = !effectiveFrog },
                         onRemoveTag = { removeTag(it) },
-                        onResetAuto = { resetManualOverrides() }
+                        onResetAuto = { resetManualOverrides() },
+                        effectiveWorkContext = effectiveWorkContext,
+                        inferredAutoContext = inferredAutoContext,
+                        onCycleWorkContext = {
+                            val entries = TaskWorkContext.entries
+                            val nextIdx = (entries.indexOf(effectiveWorkContext) + 1) % entries.size
+                            userWorkContextOverride = entries[nextIdx]
+                        }
                     )
 
                     // Prominent Real Deterministic Circadian Slot Card (1-Tap Apply!)
@@ -1040,7 +1091,10 @@ fun SmartTaskComposerSheetV2(
                             onToggleAnxietyTask = { isAnxietyTask = it },
                             onTogglePublicCommitment = { isPublicCommitment = it },
                             effectiveTimeWindow = effectiveTimeWindow,
-                            onSelectTimeWindow = { userTimeWindowOverride = it }
+                            onSelectTimeWindow = { userTimeWindowOverride = it },
+                            effectiveWorkContext = effectiveWorkContext,
+                            inferredAutoContext = inferredAutoContext,
+                            onSelectWorkContext = { userWorkContextOverride = it }
                         )
                     }
                 }

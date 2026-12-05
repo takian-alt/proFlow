@@ -5,6 +5,9 @@ import com.neuroflow.app.data.local.entity.isRecurringWithAnchor
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.model.TaskWorkContext
+import com.neuroflow.app.domain.ml.TaskContextResolver
+import com.neuroflow.app.domain.ml.WorkContextPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -891,5 +894,40 @@ class SmartTaskComposerSheetV2Test {
         }
 
         assertEquals("Edit mode with implicit clock time must preserve existing task scheduledDate", futureDate, effectiveScheduledDateEdit)
+    }
+
+    @Test
+    fun `composer TaskWorkContext override resolves auto preview, manual pin, reset, and tag suggestions`() {
+        val errandInferred = com.neuroflow.app.domain.inference.TaskInferenceEngine.inferFromInput("Pick up groceries at pharmacy")
+        assertTrue("errands" in errandInferred.suggestedContextTags)
+        val previewAuto = TaskContextResolver.inferAutoContext(
+            TaskEntity(
+                title = errandInferred.sanitizedTitle,
+                tags = errandInferred.suggestedContextTags.joinToString(",")
+            )
+        )
+        assertEquals(WorkContextPreset.OUT_AND_ABOUT, previewAuto)
+
+        val apiCallInferred = com.neuroflow.app.domain.inference.TaskInferenceEngine.inferFromInput("Debug API call in data store")
+        assertFalse("calls tag must not be suggested for API call", "calls" in apiCallInferred.suggestedContextTags)
+        assertTrue("coding" in apiCallInferred.suggestedContextTags)
+
+        // Simulate Edit mode where existing task was pinned to OUT_AND_ABOUT, user resets back to AUTO
+        val existingTask = TaskEntity(
+            id = "ctx-edit-1",
+            title = "Call bank",
+            workContext = TaskWorkContext.OUT_AND_ABOUT
+        )
+        var userWorkContextOverride: TaskWorkContext? = null
+        fun effectiveContext(): TaskWorkContext = userWorkContextOverride ?: existingTask.workContext
+        assertEquals(TaskWorkContext.OUT_AND_ABOUT, effectiveContext())
+
+        // User explicitly chooses AUTO
+        userWorkContextOverride = TaskWorkContext.AUTO
+        assertEquals(TaskWorkContext.AUTO, effectiveContext())
+
+        // Resetting manual overrides restores existing task's saved context
+        userWorkContextOverride = null
+        assertEquals(TaskWorkContext.OUT_AND_ABOUT, effectiveContext())
     }
 }
