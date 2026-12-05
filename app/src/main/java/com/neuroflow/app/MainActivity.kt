@@ -37,6 +37,7 @@ import com.neuroflow.app.data.local.entity.dependencyIds
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
 import com.neuroflow.app.domain.engine.FreshStartEngine
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.repository.SleepPressureRepository
@@ -274,6 +275,7 @@ class MainActivity : ComponentActivity() {
             val preferencesFlow = remember(preferencesDataStore) {
                 preferencesDataStore.preferencesFlow.distinctUntilChanged { old, new ->
                     old.theme == new.theme &&
+                    old.colorScheme == new.colorScheme &&
                     old.dynamicColorEnabled == new.dynamicColorEnabled &&
                     old.amoledDarkEnabled == new.amoledDarkEnabled &&
                     old.onboardingCompleted == new.onboardingCompleted &&
@@ -319,7 +321,8 @@ class MainActivity : ComponentActivity() {
             NeuroFlowThemeV2(
                 darkTheme = isDark,
                 amoledDark = preferences?.amoledDarkEnabled ?: false,
-                dynamicColor = preferences?.dynamicColorEnabled ?: false
+                dynamicColor = preferences?.dynamicColorEnabled ?: false,
+                colorScheme = preferences?.colorScheme ?: AppColorScheme.NORDIC_INK
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -561,7 +564,8 @@ class MainActivity : ComponentActivity() {
                                         onInitialScheduleConsumed = { initialScheduleOpen = false },
                                         darkTheme = isDark,
                                         amoledDark = prefs.amoledDarkEnabled,
-                                        dynamicColor = prefs.dynamicColorEnabled
+                                        dynamicColor = prefs.dynamicColorEnabled,
+                                        colorScheme = preferences?.colorScheme ?: AppColorScheme.NORDIC_INK
                                     )
                                 }
                             }

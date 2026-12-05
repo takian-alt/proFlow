@@ -1,6 +1,7 @@
 package com.neuroflow.app.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
@@ -9,6 +10,8 @@ import com.neuroflow.app.data.sync.CloudBackupManager
 import com.neuroflow.app.data.sync.FirestoreBackupRepository
 import com.neuroflow.app.data.sync.GoogleSignInManager
 import com.neuroflow.app.data.sync.RestoreStatus
+import com.neuroflow.app.domain.model.AppColorScheme
+import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Quadrant
 import io.mockk.coEvery
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -41,10 +45,12 @@ class UserPreferencesAndBackupRoundTripTest {
             .allowMainThreadQueries()
             .build()
         prefsDataStore = UserPreferencesDataStore(context, db.protectedSlotDao())
+        runBlocking { prefsDataStore.clearAll() }
     }
 
     @After
     fun tearDown() {
+        runBlocking { prefsDataStore.clearAll() }
         db.close()
     }
 
@@ -148,5 +154,41 @@ class UserPreferencesAndBackupRoundTripTest {
         assertEquals(5, restoredPrefs.wakeTimeHour)
         assertEquals(35, restoredPrefs.wakeTimeMinute)
         assertEquals(19, restoredPrefs.workDayEnd)
+    }
+
+    @Test
+    fun `UserPreferences defaults colorScheme to NORDIC_INK and dynamicColorEnabled to false`() = runBlocking {
+        val defaultInstance = UserPreferences()
+        assertEquals(AppColorScheme.NORDIC_INK, defaultInstance.colorScheme)
+        assertFalse(defaultInstance.dynamicColorEnabled)
+
+        val storedDefaults = prefsDataStore.preferencesFlow.first()
+        assertEquals(AppColorScheme.NORDIC_INK, storedDefaults.colorScheme)
+        assertFalse(storedDefaults.dynamicColorEnabled)
+    }
+
+    @Test
+    fun `UserPreferencesDataStore setColorScheme persists all AppColorScheme presets across reads`() = runBlocking {
+        for (scheme in AppColorScheme.entries) {
+            prefsDataStore.setColorScheme(scheme)
+            assertEquals(scheme, prefsDataStore.preferencesFlow.first().colorScheme)
+        }
+    }
+
+    @Test
+    fun `UserPreferencesDataStore falls back to NORDIC_INK on unknown color_scheme string`() = runBlocking {
+        prefsDataStore.editRawPreferencesForTest { prefs ->
+            prefs[stringPreferencesKey("color_scheme")] = "UNKNOWN_SCHEME"
+        }
+
+        assertEquals(AppColorScheme.NORDIC_INK, prefsDataStore.preferencesFlow.first().colorScheme)
+
+        var observedInUpdate: AppColorScheme? = null
+        prefsDataStore.updatePreferences { current ->
+            observedInUpdate = current.colorScheme
+            current.copy(theme = AppTheme.DARK)
+        }
+        assertEquals(AppColorScheme.NORDIC_INK, observedInUpdate)
+        assertEquals(AppColorScheme.NORDIC_INK, prefsDataStore.preferencesFlow.first().colorScheme)
     }
 }

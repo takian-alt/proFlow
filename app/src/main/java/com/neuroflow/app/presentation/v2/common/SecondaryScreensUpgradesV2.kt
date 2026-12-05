@@ -128,7 +128,7 @@ fun UpgradedUlyssesContractCard(
                 onClick = onSignContractClick,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = NeuroFlowPaletteV2.PeakAmber,
-                    contentColor = Color(0xFF0A0B0E)
+                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.PeakAmber)
                 ),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier

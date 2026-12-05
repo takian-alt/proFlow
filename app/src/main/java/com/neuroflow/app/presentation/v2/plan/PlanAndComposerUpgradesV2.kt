@@ -106,7 +106,7 @@ fun ScheduleConflictResolverStrip(
                                 Text(
                                     text = "Shift to ${ConflictResolver.formatMinutesToTime(conflict.suggestedNewStartMinute)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
+                                    color = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.RecoveryRose),
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
@@ -282,7 +282,7 @@ fun ComposerAiEnrichmentPreviewCard(
                         Text(
                             text = "Apply Steps",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = Color.White,
+                            color = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.ReboundCyan),
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }

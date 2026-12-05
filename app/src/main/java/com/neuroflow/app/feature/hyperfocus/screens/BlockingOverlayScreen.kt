@@ -50,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -65,6 +64,9 @@ import androidx.navigation.NavController
 import com.neuroflow.app.domain.model.RewardTier
 import com.neuroflow.app.feature.hyperfocus.HyperFocusActivity
 import com.neuroflow.app.feature.hyperfocus.HyperFocusViewModel
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.onAccentColorForTheme
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
@@ -155,8 +157,11 @@ fun BlockingOverlayScreen(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF0A0A0A)
+        color = NeuroFlowThemeV2Colors.Obsidian
     ) {
+        val primaryAccent = if (isMessengerApp) NeuroFlowThemeV2Colors.RoseCoral else NeuroFlowThemeV2Colors.ElectricIndigo
+        val quoteContainerColor = if (isMessengerApp) NeuroFlowThemeV2Colors.RoseCoralContainer else NeuroFlowPaletteV2.SurfaceCard
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -207,11 +212,11 @@ fun BlockingOverlayScreen(
                     .fillMaxWidth()
                     .border(
                         width = 2.dp,
-                        color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
+                        color = primaryAccent,
                         shape = RoundedCornerShape(16.dp)
                     )
                     .clip(RoundedCornerShape(16.dp)),
-                color = if (isMessengerApp) Color(0xFF2D1F1F) else Color(0xFF1A1A2E),
+                color = quoteContainerColor,
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(
@@ -222,13 +227,13 @@ fun BlockingOverlayScreen(
                 ) {
                     Text(
                         text = "\"",
-                        color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
+                        color = primaryAccent,
                         fontSize = 40.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = selectedQuote,
-                        color = Color.White,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
@@ -236,7 +241,7 @@ fun BlockingOverlayScreen(
                     )
                     Text(
                         text = "\"",
-                        color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
+                        color = primaryAccent,
                         fontSize = 40.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.End,
@@ -252,11 +257,11 @@ fun BlockingOverlayScreen(
                         .fillMaxWidth()
                         .border(
                             width = 1.5.dp,
-                            color = Color(0xFFFF6B6B).copy(alpha = messengerGlow.value),
+                            color = NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = messengerGlow.value),
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clip(RoundedCornerShape(12.dp)),
-                    color = Color(0xFF2D1F1F)
+                    color = NeuroFlowThemeV2Colors.RoseCoralContainer
                 ) {
                     Row(
                         modifier = Modifier
@@ -268,19 +273,19 @@ fun BlockingOverlayScreen(
                         Icon(
                             imageVector = Icons.Outlined.NotificationsActive,
                             contentDescription = "Messenger Alert",
-                            tint = Color(0xFFFF6B6B),
+                            tint = NeuroFlowThemeV2Colors.RoseCoral,
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Messenger Quota Active",
-                                color = Color(0xFFFF6B6B),
+                                color = NeuroFlowThemeV2Colors.RoseCoral,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "High distraction alert - stay focused!",
-                                color = Color(0xFFFF9999),
+                                color = NeuroFlowThemeV2Colors.TextSecondary,
                                 fontSize = 11.sp
                             )
                         }
@@ -295,11 +300,11 @@ fun BlockingOverlayScreen(
                         .fillMaxWidth()
                         .border(
                             width = 1.5.dp,
-                            color = Color(0xFFB71C1C),
+                            color = NeuroFlowThemeV2Colors.RoseCoral,
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clip(RoundedCornerShape(12.dp)),
-                    color = Color(0xFF3E1B1B)
+                    color = NeuroFlowThemeV2Colors.RoseCoralContainer
                 ) {
                     Row(
                         modifier = Modifier
@@ -311,19 +316,19 @@ fun BlockingOverlayScreen(
                         Icon(
                             imageVector = Icons.Default.Shield,
                             contentDescription = "Tamper Warning",
-                            tint = Color(0xFFB71C1C),
+                            tint = NeuroFlowThemeV2Colors.RoseCoral,
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "⚠️ Tamper detected",
-                                color = Color(0xFFB71C1C),
+                                color = NeuroFlowThemeV2Colors.RoseCoral,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = prefs.tamperReason ?: "Unusual activity detected",
-                                color = Color(0xFFD32F2F),
+                                color = NeuroFlowThemeV2Colors.TextPrimary,
                                 fontSize = 11.sp
                             )
                         }
@@ -335,7 +340,7 @@ fun BlockingOverlayScreen(
                 // ============ SESSION TIMER & ULTRADIAN REWARD SECTION ============
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFF1A1A2E),
+                    color = NeuroFlowPaletteV2.SurfaceCard,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Column(
@@ -347,13 +352,13 @@ fun BlockingOverlayScreen(
                     ) {
                         Text(
                             text = if (prefs.strictLockEnabled) "Focus Timer · Strict Lock" else "Focus Timer",
-                            color = Color.White,
+                            color = NeuroFlowThemeV2Colors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = formatSeconds(sessionSecondsRemaining),
-                            color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
+                            color = primaryAccent,
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -363,8 +368,8 @@ fun BlockingOverlayScreen(
                                 .fillMaxWidth()
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp)),
-                            color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
-                            trackColor = Color(0xFF2D2D44),
+                            color = primaryAccent,
+                            trackColor = NeuroFlowPaletteV2.SurfaceElevated,
                             strokeCap = StrokeCap.Round
                         )
                         val nextMilestone = ultradian.nextMilestone
@@ -378,16 +383,17 @@ fun BlockingOverlayScreen(
                         }
                         Text(
                             text = progressCaption,
-                            color = Color(0xFFB0B0B0),
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
                         )
                         if (ultradian.readyToClaimCount > 0) {
+                            val claimAccent = NeuroFlowThemeV2Colors.BioMint
                             Button(
                                 onClick = { navController.navigate(HyperFocusActivity.DESTINATION_REWARDS) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF10B981),
-                                    contentColor = Color(0xFF042116)
+                                    containerColor = claimAccent,
+                                    contentColor = onAccentColorForTheme(claimAccent)
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -401,7 +407,7 @@ fun BlockingOverlayScreen(
                 // ============ PROGRESS SECTION ============
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFF1A1A2E),
+                    color = NeuroFlowPaletteV2.SurfaceCard,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Column(
@@ -412,7 +418,7 @@ fun BlockingOverlayScreen(
                     ) {
                         Text(
                             text = "Today's Progress",
-                            color = Color.White,
+                            color = NeuroFlowThemeV2Colors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -423,8 +429,8 @@ fun BlockingOverlayScreen(
                                 .fillMaxWidth()
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp)),
-                            color = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
-                            trackColor = Color(0xFF2D2D44),
+                            color = primaryAccent,
+                            trackColor = NeuroFlowPaletteV2.SurfaceElevated,
                             strokeCap = StrokeCap.Round
                         )
 
@@ -436,13 +442,13 @@ fun BlockingOverlayScreen(
                             Column {
                                 Text(
                                     text = "${progress.completedSinceActivation} / ${progress.totalTarget}",
-                                    color = Color.White,
+                                    color = NeuroFlowThemeV2Colors.TextPrimary,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "tasks completed",
-                                    color = Color(0xFFB0B0B0),
+                                    color = NeuroFlowThemeV2Colors.TextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -458,31 +464,27 @@ fun BlockingOverlayScreen(
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
                                         text = "${progress.tasksToNextTier}",
-                                        color = Color(0xFF4A90E2),
+                                        color = NeuroFlowThemeV2Colors.ElectricIndigo,
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
                                         text = "more → $unlockLabel",
-                                        color = Color(0xFFB0B0B0),
+                                        color = NeuroFlowThemeV2Colors.TextSecondary,
                                         fontSize = 12.sp
                                     )
                                 }
                             } else {
                                 Surface(
-                                    modifier = Modifier
-                                        .background(
-                                            color = Color(0xFF1B5E20),
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .padding(8.dp),
-                                    color = Color(0xFF1B5E20)
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = NeuroFlowThemeV2Colors.SageGreenContainer
                                 ) {
                                     Text(
                                         text = "✓ Full Reward",
-                                        color = Color(0xFF69F0AE),
+                                        color = NeuroFlowThemeV2Colors.BioMint,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(8.dp)
                                     )
                                 }
                             }
@@ -501,11 +503,11 @@ fun BlockingOverlayScreen(
                         .fillMaxWidth()
                         .border(
                             width = 2.dp,
-                            color = Color(0xFF69F0AE),
+                            color = NeuroFlowThemeV2Colors.BioMint,
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clip(RoundedCornerShape(12.dp)),
-                    color = Color(0xFF1B5E20)
+                    color = NeuroFlowThemeV2Colors.SageGreenContainer
                 ) {
                     Column(
                         modifier = Modifier
@@ -516,19 +518,19 @@ fun BlockingOverlayScreen(
                     ) {
                         Text(
                             text = "🔓 $passAppName is open",
-                            color = Color(0xFF69F0AE),
+                            color = NeuroFlowThemeV2Colors.BioMint,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp
                         )
                         Text(
                             text = "Only that app. Everything else is still closed.",
-                            color = Color(0xFFA5D6A7),
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
                             fontSize = 11.sp
                         )
                         Text(
                             text = "$timeLabel remaining",
-                            color = Color(0xFF81C784),
+                            color = NeuroFlowThemeV2Colors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -547,8 +549,8 @@ fun BlockingOverlayScreen(
                             .fillMaxWidth()
                             .height(50.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF1B5E20),
-                            contentColor = Color(0xFF69F0AE)
+                            containerColor = NeuroFlowThemeV2Colors.SageGreenContainer,
+                            contentColor = NeuroFlowThemeV2Colors.BioMint
                         ),
                         shape = RoundedCornerShape(16.dp)
                     ) {
@@ -566,7 +568,7 @@ fun BlockingOverlayScreen(
                         .height(50.dp),
                     shape = RoundedCornerShape(16.dp)
                 ) {
-                    Text("Back to home", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Back to home", color = NeuroFlowThemeV2Colors.TextPrimary, fontWeight = FontWeight.SemiBold)
                 }
             } else {
                 // ============ ACTION BUTTONS (LOCKED) ============
@@ -601,8 +603,8 @@ fun BlockingOverlayScreen(
                         .fillMaxWidth()
                         .height(50.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isMessengerApp) Color(0xFFFF6B6B) else Color(0xFF4A90E2),
-                        contentColor = Color.White
+                        containerColor = primaryAccent,
+                        contentColor = onAccentColorForTheme(primaryAccent)
                     ),
                     shape = RoundedCornerShape(16.dp)
                 ) {
@@ -629,7 +631,7 @@ fun BlockingOverlayScreen(
                             .height(50.dp),
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        Text("Open the gate", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Open the gate", color = NeuroFlowThemeV2Colors.TextPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -644,12 +646,12 @@ fun BlockingOverlayScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Emergency Access (10 mins)", color = Color(0xFFB0B0B0))
+                            Text("Emergency Access (10 mins)", color = NeuroFlowThemeV2Colors.TextSecondary)
                         }
                     } else {
                         Text(
                             text = "Emergency access already used for this session",
-                            color = Color(0xFFB0B0B0),
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
                             fontSize = 12.sp,
                             modifier = Modifier.fillMaxWidth(),
                             textAlign = TextAlign.Center
@@ -663,12 +665,13 @@ fun BlockingOverlayScreen(
     }
 
     if (showEmergencyDialog) {
+        val emergencyAccent = NeuroFlowThemeV2Colors.RoseCoral
         AlertDialog(
             onDismissRequest = { showEmergencyDialog = false },
             shape = RoundedCornerShape(28.dp),
-            containerColor = Color(0xFF1A1A2E),
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFB0B0B0),
+            containerColor = NeuroFlowPaletteV2.SurfaceCard,
+            titleContentColor = NeuroFlowThemeV2Colors.TextPrimary,
+            textContentColor = NeuroFlowThemeV2Colors.TextSecondary,
             title = {
                 Text("Emergency Access", fontWeight = FontWeight.Bold)
             },
@@ -685,10 +688,13 @@ fun BlockingOverlayScreen(
                         showEmergencyDialog = false
                         viewModel.grantEmergencyFor(blockedPackage)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF6B6B)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = emergencyAccent,
+                        contentColor = onAccentColorForTheme(emergencyAccent)
+                    ),
                     shape = RoundedCornerShape(16.dp)
                 ) {
-                    Text("Use Emergency", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Use Emergency", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -696,7 +702,7 @@ fun BlockingOverlayScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showEmergencyDialog = false
                 }) {
-                    Text("Cancel", color = Color.White)
+                    Text("Cancel", color = NeuroFlowThemeV2Colors.TextPrimary)
                 }
             }
         )

@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlin.random.Random
 
 private data class ConfettiParticle(
@@ -29,15 +30,15 @@ fun FrogConfettiOverlay(
 ) {
     if (!trigger) return
 
+    val paletteColors = listOf(
+        NeuroFlowThemeV2Colors.BioMint,
+        NeuroFlowThemeV2Colors.SolarAmber,
+        NeuroFlowThemeV2Colors.ElectricIndigo,
+        NeuroFlowThemeV2Colors.DeepViolet,
+        NeuroFlowThemeV2Colors.PulseCoral
+    )
     val progress = remember { Animatable(0f) }
-    val particles = remember {
-        val colors = listOf(
-            Color(0xFF4CAF50), // Frog Green
-            Color(0xFF81C784), // Light Green
-            Color(0xFFFFD54F), // Gold
-            Color(0xFF9C27B0), // NeuroFlow Purple
-            Color(0xFFE91E63)  // Accent Pink
-        )
+    val particles = remember(paletteColors) {
         List(40) {
             ConfettiParticle(
                 initialX = Random.nextFloat(),
@@ -45,7 +46,7 @@ fun FrogConfettiOverlay(
                 speedY = Random.nextFloat() * 800f + 500f,
                 speedX = (Random.nextFloat() - 0.5f) * 200f,
                 size = Random.nextFloat() * 12f + 8f,
-                color = colors.random(),
+                color = paletteColors.random(),
                 isFrogEmoji = it % 6 == 0 // Every 6th particle is a 🐸
             )
         }

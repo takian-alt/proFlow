@@ -19,8 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,11 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlinx.coroutines.delay
 
 @Composable
@@ -80,7 +80,7 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF0A0A0A)
+        color = NeuroFlowThemeV2Colors.Obsidian
     ) {
         Column(
             modifier = Modifier
@@ -92,7 +92,7 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
         ) {
             Text(
                 text = "Two Permissions Required",
-                color = Color.White,
+                color = NeuroFlowThemeV2Colors.TextPrimary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -101,7 +101,7 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
 
             Text(
                 text = "Hyper Focus needs these to detect and block distracting apps.",
-                color = Color.Gray,
+                color = NeuroFlowThemeV2Colors.TextSecondary,
                 fontSize = 14.sp
             )
 
@@ -124,6 +124,10 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Grant Accessibility →")
@@ -131,7 +135,7 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Find \"${context.applicationInfo.loadLabel(context.packageManager)}\" and enable it.",
-                    color = Color.Gray,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
                     fontSize = 12.sp
                 )
             }
@@ -155,6 +159,10 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Grant Usage Access →")
@@ -162,7 +170,7 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Find \"${context.applicationInfo.loadLabel(context.packageManager)}\" and enable it.",
-                    color = Color.Gray,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
                     fontSize = 12.sp
                 )
             }
@@ -172,14 +180,14 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
             if (accessibilityGranted && usageStatsGranted) {
                 Text(
                     text = "✓ All permissions granted!",
-                    color = Color(0xFF69F0AE),
+                    color = NeuroFlowThemeV2Colors.BioMint,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
             } else {
                 Text(
                     text = "Waiting for permissions...",
-                    color = Color.Gray,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
                     fontSize = 13.sp
                 )
             }
@@ -197,12 +205,12 @@ private fun PermissionRow(label: String, description: String, granted: Boolean) 
         Icon(
             imageVector = if (granted) Icons.Default.Check else Icons.Default.Circle,
             contentDescription = null,
-            tint = if (granted) Color(0xFF69F0AE) else Color.Gray,
+            tint = if (granted) NeuroFlowThemeV2Colors.BioMint else NeuroFlowThemeV2Colors.TextSecondary,
             modifier = Modifier.size(20.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(description, color = Color.Gray, fontSize = 12.sp)
+            Text(label, color = NeuroFlowThemeV2Colors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(description, color = NeuroFlowThemeV2Colors.TextSecondary, fontSize = 12.sp)
         }
     }
 }

@@ -56,7 +56,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,46 +100,33 @@ object NeuroFlowPaletteV2 {
      * Option 3A: Melatonin-protective warm sunset amber accent for evening wind-down.
      * Prevents cold blue/indigo wavelength exposure and supports natural circadian melatonin secretion.
      */
-    val WindDownAmber: Color = Color(0xFFD97706)
-    val MelatoninWarmAmber: Color = Color(0xFFD97706)
+    val WindDownAmber: Color = DarkSemanticPalette.windDownAccent
+    val MelatoninWarmAmber: Color = DarkSemanticPalette.windDownAccent
 
-    fun staticAccentForPhase(phase: EnergyPhase): Color = when (phase) {
-        EnergyPhase.SURGE -> Color(0xFF06B6D4)
-        EnergyPhase.PEAK -> Color(0xFF10B981)
-        EnergyPhase.MORNING_RAMP -> Color(0xFF10B981)
-        EnergyPhase.REBOUND -> Color(0xFF6366F1)
-        EnergyPhase.DIP -> Color(0xFFF59E0B)
-        EnergyPhase.WIND_DOWN -> WindDownAmber
-        EnergyPhase.TROUGH -> Color(0xFF1E293B)
-        EnergyPhase.RECOVERY -> Color(0xFF14B8A6)
-        EnergyPhase.RECOVERY_NEEDED -> Color(0xFFE11D48)
-        EnergyPhase.INERTIA -> Color(0xFFA78BFA)
-        EnergyPhase.CRASH -> Color(0xFFEA580C)
-    }
+    fun staticAccentForPhase(phase: EnergyPhase): Color =
+        phaseAccentColor(phase, DarkSemanticPalette, DarkExtendedColors)
 
     @Composable
     @ReadOnlyComposable
-    fun accentForPhase(phase: EnergyPhase): Color = when (phase) {
-        EnergyPhase.SURGE -> Color(0xFF06B6D4)
-        EnergyPhase.PEAK -> OptimalEmerald
-        EnergyPhase.MORNING_RAMP -> OptimalEmerald
-        EnergyPhase.REBOUND -> ReboundCyan
-        EnergyPhase.DIP -> PeakAmber
-        EnergyPhase.WIND_DOWN -> WindDownAmber
-        EnergyPhase.TROUGH -> Color(0xFF1E293B)
-        EnergyPhase.RECOVERY -> Color(0xFF14B8A6)
-        EnergyPhase.RECOVERY_NEEDED -> RecoveryRose
-        EnergyPhase.INERTIA -> Color(0xFFA78BFA)
-        EnergyPhase.CRASH -> Color(0xFFEA580C)
-    }
+    fun accentForPhase(phase: EnergyPhase): Color =
+        phaseAccentColor(phase, LocalNeuroFlowPalette.current, LocalNeuroFlowColors.current)
 
     /**
-     * Top-lit specular border brush that makes cards look tactile in Dark, AMOLED, and Light themes.
+     * Specular border brush for CLASSIC, or crisp flat hairline border for Nordic Ink / Eucalyptus & Stone.
      */
     @Composable
     @ReadOnlyComposable
     fun specularBorderBrush(accent: Color = BorderSubtle, alphaBoost: Float = 1f): Brush {
-        val isDark = LocalNeuroFlowPalette.current.isDark
+        val palette = LocalNeuroFlowPalette.current
+        if (!palette.useSpecularBorders) {
+            val hairline = palette.border.copy(alpha = 0.72f)
+            if (accent == BorderSubtle || accent == palette.border) {
+                return Brush.verticalGradient(listOf(hairline, hairline))
+            }
+            val mutedAccent = accent.copy(alpha = (0.24f * alphaBoost).coerceIn(0f, 1f))
+            return Brush.verticalGradient(listOf(mutedAccent, BorderSubtle.copy(alpha = 0.65f)))
+        }
+        val isDark = palette.isDark
         val topHighlight = if (isDark) {
             accent.copy(alpha = (0.42f * alphaBoost).coerceIn(0f, 1f))
         } else {
@@ -149,12 +135,26 @@ object NeuroFlowPaletteV2 {
         val bottomShadow = BorderSubtle.copy(alpha = if (isDark) 0.16f else 0.35f)
         return Brush.verticalGradient(listOf(topHighlight, bottomShadow))
     }
+
     /**
-     * Accessible foreground color for filled buttons/pills using saturated bio-accents.
+     * Accessible foreground color for filled buttons/pills using WCAG 2.1 contrast comparison.
      */
     fun onAccentColor(accent: Color): Color =
-        if (accent.luminance() > 0.52f) Color(0xFF0A0B0E) else Color.White
+        resolveOnAccentColor(accent, NeuroFlowThemeV2Colors.StaticObsidian)
+
+    @Composable
+    @ReadOnlyComposable
+    fun onAccentColorForTheme(accent: Color): Color {
+        val palette = LocalNeuroFlowPalette.current
+        val darkInk = if (palette.isDark) palette.background else palette.textPrimary
+        return resolveOnAccentColor(accent, darkInk)
+    }
 }
+
+@Composable
+@ReadOnlyComposable
+fun onAccentColorForTheme(accent: Color): Color =
+    NeuroFlowPaletteV2.onAccentColorForTheme(accent)
 
 /**
  * 1. Phase-Adaptive Ambient Backdrop
@@ -165,15 +165,15 @@ fun PhaseAmbientScreenContainer(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val isDark = LocalNeuroFlowPalette.current.isDark
+    val palette = LocalNeuroFlowPalette.current
     val targetAccent by animateColorAsState(
         targetValue = NeuroFlowPaletteV2.accentForPhase(phase),
         animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
         label = "phase_ambient_color"
     )
 
-    val topAlpha = if (isDark) 0.16f else 0.09f
-    val midAlpha = if (isDark) 0.05f else 0.025f
+    val topAlpha = if (palette.isDark) palette.ambientTopAlphaDark else palette.ambientTopAlphaLight
+    val midAlpha = if (palette.isDark) palette.ambientMidAlphaDark else palette.ambientMidAlphaLight
 
     Box(
         modifier = modifier

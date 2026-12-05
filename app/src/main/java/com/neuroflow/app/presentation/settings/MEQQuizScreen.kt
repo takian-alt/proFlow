@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,7 +67,7 @@ fun MEQQuizScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp),
-                    color = NeuroFlowColors.Purple
+                    color = NeuroFlowThemeV2Colors.ElectricIndigo
                 )
                 
                 Text(
@@ -118,17 +118,21 @@ fun MEQQuizScreen(
                         enabled = quizState.currentQuestionIndex > 0,
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     ) {
-                        Text("Back", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Back")
                     }
                     
                     Button(
                         onClick = { viewModel.nextQuestion() },
                         enabled = currentQuestion.selectedAnswer >= 0,
                         modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = NeuroFlowColors.Purple)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                        )
                     ) {
                         Text(
                             if (quizState.currentQuestionIndex == quizState.questions.size - 1) 
@@ -156,7 +160,7 @@ private fun AnswerOptionCard(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) 
-                NeuroFlowColors.Purple.copy(alpha = 0.2f) 
+                NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.2f) 
             else 
                 MaterialTheme.colorScheme.surface
         ),
@@ -182,7 +186,7 @@ private fun AnswerOptionCard(
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
                     contentDescription = "Selected",
-                    tint = NeuroFlowColors.Purple,
+                    tint = NeuroFlowThemeV2Colors.ElectricIndigo,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -221,7 +225,7 @@ private fun QuizCompletionScreen(
         // Chronotype result
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = NeuroFlowColors.Purple.copy(alpha = 0.1f),
+            color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.1f),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 16.dp)
@@ -239,7 +243,7 @@ private fun QuizCompletionScreen(
                     formatChronotypeName(chronotypeName),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = NeuroFlowColors.Purple,
+                    color = NeuroFlowThemeV2Colors.ElectricIndigo,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 8.dp)
                 )
@@ -281,7 +285,10 @@ private fun QuizCompletionScreen(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = NeuroFlowColors.Purple),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                    contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                ),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Done")

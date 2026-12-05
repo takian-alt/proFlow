@@ -108,7 +108,7 @@ fun ComposerModeSwitcher(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (isSelected) Color.White else NeuroFlowThemeV2Colors.TextSecondary,
+                            tint = if (isSelected) NeuroFlowThemeV2Colors.OnPrimary else NeuroFlowThemeV2Colors.TextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -116,7 +116,7 @@ fun ComposerModeSwitcher(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.White else NeuroFlowThemeV2Colors.TextSecondary
+                            color = if (isSelected) NeuroFlowThemeV2Colors.OnPrimary else NeuroFlowThemeV2Colors.TextSecondary
                         )
                     }
                 }
@@ -417,7 +417,7 @@ fun ComposerDeterministicSummaryBar(
                             text = dayChipLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
-                            color = if (isTodaySelected) Color.White else NeuroFlowThemeV2Colors.TextSecondary,
+                            color = if (isTodaySelected) NeuroFlowThemeV2Colors.OnPrimary else NeuroFlowThemeV2Colors.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -436,7 +436,7 @@ fun ComposerDeterministicSummaryBar(
                             text = "Inbox",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (isInboxSelected) Color.White else NeuroFlowThemeV2Colors.TextSecondary,
+                            color = if (isInboxSelected) NeuroFlowThemeV2Colors.OnPrimary else NeuroFlowThemeV2Colors.TextSecondary,
                             maxLines = 1
                         )
                     }
@@ -701,7 +701,7 @@ fun ComposerSlotRecommendationCard(
                         contentColor = if (isTopApplied) {
                             NeuroFlowThemeV2Colors.SageGreen
                         } else {
-                            Color.White
+                            NeuroFlowThemeV2Colors.OnPrimary
                         }
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),

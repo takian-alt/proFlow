@@ -18,6 +18,8 @@ import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
+import com.neuroflow.app.domain.model.AppColorScheme
+import com.neuroflow.app.domain.model.AppTheme
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionDao
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -341,6 +343,7 @@ internal fun UserPreferences.toBackupMap(): Map<String, String> = buildMap {
     put("weightFocusMode", weightFocusMode.toString())
     put("onboardingCompleted", onboardingCompleted.toString())
     put("theme", theme.name)
+    put("colorScheme", colorScheme.name)
     put("weeklyIntent", weeklyIntent)
     put("weeklyIntentIsoWeek", weeklyIntentIsoWeek.toString())
     put("weeklyIntentIsoYear", weeklyIntentIsoYear.toString())
@@ -455,8 +458,11 @@ internal fun UserPreferences.fromBackupMap(map: Map<String, String>): UserPrefer
         weightFocusMode         = float("weightFocusMode", weightFocusMode),
         onboardingCompleted     = bool("onboardingCompleted", onboardingCompleted),
         theme                   = str("theme")?.let { name ->
-            runCatching { com.neuroflow.app.domain.model.AppTheme.valueOf(name) }.getOrNull()
+            runCatching { AppTheme.valueOf(name) }.getOrNull()
         } ?: theme,
+        colorScheme             = str("colorScheme")?.let { name ->
+            runCatching { AppColorScheme.valueOf(name) }.getOrNull()
+        } ?: colorScheme,
         weeklyIntent            = str("weeklyIntent") ?: weeklyIntent,
         weeklyIntentIsoWeek     = int("weeklyIntentIsoWeek", weeklyIntentIsoWeek),
         weeklyIntentIsoYear     = int("weeklyIntentIsoYear", weeklyIntentIsoYear),

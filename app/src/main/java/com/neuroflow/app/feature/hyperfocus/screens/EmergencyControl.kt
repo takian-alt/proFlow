@@ -25,12 +25,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 
 /**
  * The one tap that does not pass a gate. It is ungated by decision F4, so it lives on the surface
@@ -68,10 +69,10 @@ fun EmergencyControl(
         onClick = { showDialog = true },
         enabled = available,
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color(0xFF6D4C41),
-            contentColor = Color.White,
-            disabledContainerColor = Color(0xFF333333),
-            disabledContentColor = Color(0xFF777777)
+            containerColor = NeuroFlowThemeV2Colors.WarmAmberContainer,
+            contentColor = NeuroFlowThemeV2Colors.SolarAmber,
+            disabledContainerColor = NeuroFlowPaletteV2.SurfaceElevated,
+            disabledContentColor = NeuroFlowThemeV2Colors.TextTertiary
         ),
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
@@ -82,7 +83,7 @@ fun EmergencyControl(
     if (!available) {
         Text(
             text = EMERGENCY_UNAVAILABLE_COPY,
-            color = Color(0xFFAAAAAA),
+            color = NeuroFlowThemeV2Colors.TextSecondary,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 4.dp)
         )
@@ -91,16 +92,16 @@ fun EmergencyControl(
     if (showDialog) {
         AlertDialog(
             onDismissRequest = { showDialog = false },
-            containerColor = Color(0xFF1A1A1A),
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
+            containerColor = NeuroFlowPaletteV2.SurfaceCard,
+            titleContentColor = NeuroFlowThemeV2Colors.TextPrimary,
+            textContentColor = NeuroFlowThemeV2Colors.TextPrimary,
             title = { Text("Emergency access") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         text = "$EMERGENCY_COPY_MINUTES minutes with one app. No task, and no reason " +
                             "asked for. You only get one per session.",
-                        color = Color(0xFFAAAAAA),
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
                         fontSize = 13.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -126,7 +127,7 @@ fun EmergencyControl(
                             text = if (hiddenApps.isEmpty())
                                 "Nothing is hidden right now. Type a package name to grant it anyway."
                             else "No app matches \"$trimmed\". Type its package name to grant it anyway.",
-                            color = Color(0xFFAAAAAA),
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
                             fontSize = 13.sp
                         )
                     }
@@ -142,7 +143,7 @@ fun EmergencyControl(
             confirmButton = {
                 TextButton(
                     enabled = target != null,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF8A80)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = NeuroFlowThemeV2Colors.RoseCoral),
                     onClick = {
                         val packageName = target ?: return@TextButton
                         // Collapse before granting: the grant ends this screen's reason to exist, and
@@ -157,7 +158,7 @@ fun EmergencyControl(
             },
             dismissButton = {
                 TextButton(
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFAAAAAA)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = NeuroFlowThemeV2Colors.TextSecondary),
                     onClick = { showDialog = false }
                 ) {
                     Text("Cancel")

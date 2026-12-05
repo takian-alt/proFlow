@@ -8,6 +8,7 @@ import android.content.Intent
 import android.widget.RemoteViews
 import com.neuroflow.app.MainActivity
 import com.neuroflow.app.R
+import com.neuroflow.app.worker.FocusWidgetUpdateWorker
 
 class QuickCaptureWidgetProvider : AppWidgetProvider() {
 
@@ -27,5 +28,6 @@ class QuickCaptureWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_quick_capture_button, pendingIntent)
             appWidgetManager.updateAppWidget(widgetId, views)
         }
+        runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
     }
 }

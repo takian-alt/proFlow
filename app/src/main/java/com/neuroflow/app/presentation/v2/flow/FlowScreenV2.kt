@@ -181,7 +181,7 @@ fun FlowScreenV2(
                     .shadow(8.dp, CircleShape)
                     .clip(CircleShape)
                     .background(NeuroFlowThemeV2Colors.ElectricIndigo)
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .border(1.dp, NeuroFlowThemeV2Colors.OnPrimary.copy(alpha = 0.25f), CircleShape)
                     .combinedClickable(
                         onClick = {
                             composerInitialKind = ComposerEntryKind.TASK
@@ -194,7 +194,7 @@ fun FlowScreenV2(
                 Icon(
                     Icons.Default.Add,
                     contentDescription = "Quick Add Task (Long-press for Notes)",
-                    tint = Color.White,
+                    tint = NeuroFlowThemeV2Colors.OnPrimary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -640,7 +640,7 @@ fun FlowScreenV2(
                             onClick = { viewModel.toggleOvertimeTonight() },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = cardAccent,
-                                contentColor = NeuroFlowPaletteV2.onAccentColor(cardAccent)
+                                contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(cardAccent)
                             ),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -857,7 +857,7 @@ fun FlowScreenV2(
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                        selectedLabelColor = Color.White,
+                                        selectedLabelColor = NeuroFlowThemeV2Colors.OnPrimary,
                                         containerColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
                                         labelColor = NeuroFlowThemeV2Colors.TextSecondary
                                     ),

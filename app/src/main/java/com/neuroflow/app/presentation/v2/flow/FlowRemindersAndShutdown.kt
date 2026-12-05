@@ -430,7 +430,7 @@ fun ReminderDetailPopupContent(
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                    contentColor = Color(0xFF062318)
+                    contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                 ),
                 modifier = Modifier
                     .weight(1f)
@@ -796,7 +796,7 @@ fun EveningShutdownRitualSheet(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                    contentColor = Color.White
+                    contentColor = NeuroFlowThemeV2Colors.OnPrimary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

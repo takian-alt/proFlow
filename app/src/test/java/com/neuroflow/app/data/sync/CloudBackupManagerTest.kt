@@ -17,6 +17,7 @@ import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.QuickNoteEntity
 import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionDao
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
@@ -397,5 +398,21 @@ class CloudBackupManagerTest : StringSpec({
         restoredPrefs.checkInsSoundProfile shouldBe "WARM_MARIMBA"
         restoredPrefs.notificationVibrationMode shouldBe "HEARTBEAT"
         restoredPrefs.notificationHeadsUpEnabled shouldBe false
+    }
+
+    "colorScheme serializes to backup map and restores safely with fallback on unknown or missing values" {
+        val backupMap = UserPreferences(colorScheme = AppColorScheme.EUCALYPTUS_STONE).toBackupMap()
+        backupMap["colorScheme"] shouldBe "EUCALYPTUS_STONE"
+
+        val restoredValid = UserPreferences().fromBackupMap(mapOf("colorScheme" to "CLASSIC"))
+        restoredValid.colorScheme shouldBe AppColorScheme.CLASSIC
+
+        val restoredBadValue = UserPreferences(colorScheme = AppColorScheme.EUCALYPTUS_STONE)
+            .fromBackupMap(mapOf("colorScheme" to "BAD_VALUE"))
+        restoredBadValue.colorScheme shouldBe AppColorScheme.EUCALYPTUS_STONE
+
+        val restoredMissingKey = UserPreferences(colorScheme = AppColorScheme.CLASSIC)
+            .fromBackupMap(emptyMap())
+        restoredMissingKey.colorScheme shouldBe AppColorScheme.CLASSIC
     }
 })

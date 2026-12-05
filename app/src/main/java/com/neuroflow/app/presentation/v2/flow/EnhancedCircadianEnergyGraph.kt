@@ -50,8 +50,10 @@ import com.neuroflow.app.domain.service.CognitiveBlockWindow
 import com.neuroflow.app.domain.service.DaytimeNapBout
 import com.neuroflow.app.domain.service.EnergyDemand
 import com.neuroflow.app.domain.service.EnergyPhase
+import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowColors
 import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowPalette
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -84,6 +86,7 @@ fun EnhancedCircadianEnergyGraph(
     var lastHapticPhase by remember { mutableStateOf<EnergyPhase?>(null) }
 
     val palette = LocalNeuroFlowPalette.current
+    val extendedColors = LocalNeuroFlowColors.current
     val isDark = palette.isDark
 
     val startMillis = timeline.first().timestampMillis
@@ -99,30 +102,13 @@ fun EnhancedCircadianEnergyGraph(
     val DipAmber = palette.energyModerateAmber
     val RecoveryRose = palette.energyLowCoral
     val WindDownViolet = palette.hyperFocusViolet
-    val SurgeCyan = Color(0xFF06B6D4)
-    val InertiaLavender = Color(0xFFA78BFA)
-    val CrashRust = Color(0xFFEA580C)
-    val TroughNavy = Color(0xFF1E293B)
-    val RestoringMint = Color(0xFF14B8A6)
+    val SurgeAccent = phaseAccentColor(EnergyPhase.SURGE, palette, extendedColors)
+    val InertiaAccent = phaseAccentColor(EnergyPhase.INERTIA, palette, extendedColors)
     val GridLineColor = palette.border.copy(alpha = if (isDark) 0.4f else 0.55f)
     val TextPrimary = palette.textPrimary
     val TextSecondary = palette.textSecondary
 
-    fun resolvePhaseColor(phase: EnergyPhase): Color = when (phase) {
-        EnergyPhase.SURGE -> SurgeCyan
-        EnergyPhase.PEAK -> PeakEmerald
-        EnergyPhase.MORNING_RAMP -> Color(0xFF34D399)
-        EnergyPhase.REBOUND -> ReboundIndigo
-        EnergyPhase.DIP -> DipAmber
-        EnergyPhase.INERTIA -> InertiaLavender
-        EnergyPhase.CRASH -> CrashRust
-        EnergyPhase.RECOVERY -> RestoringMint
-        EnergyPhase.RECOVERY_NEEDED -> RecoveryRose
-        EnergyPhase.WIND_DOWN -> WindDownViolet
-        EnergyPhase.TROUGH -> TroughNavy
-    }
-
-    val activeAccent = resolvePhaseColor(activeSnapshot.phase)
+    val activeAccent = phaseAccentColor(activeSnapshot.phase, palette, extendedColors)
 
     val containerModifier = if (embeddedInHeroCard) {
         modifier.fillMaxWidth()
@@ -206,8 +192,8 @@ fun EnhancedCircadianEnergyGraph(
         if (!previewBoostSummary.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = SurgeCyan.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, SurgeCyan.copy(alpha = 0.45f)),
+                color = SurgeAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, SurgeAccent.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
@@ -219,7 +205,7 @@ fun EnhancedCircadianEnergyGraph(
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum"
                     ),
-                    color = SurgeCyan,
+                    color = SurgeAccent,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
@@ -432,7 +418,7 @@ fun EnhancedCircadianEnergyGraph(
                     close()
                 }
                 val horizontalBrush = Brush.horizontalGradient(
-                    colors = timeline.map { resolvePhaseColor(it.phase) }
+                    colors = timeline.map { phaseAccentColor(it.phase, palette, extendedColors) }
                 )
                 drawPath(
                     path = fillPath,
@@ -478,7 +464,7 @@ fun EnhancedCircadianEnergyGraph(
                     val pressurePath = buildMonotoneCubicPath(pressurePoints)
                     drawPath(
                         path = pressurePath,
-                        color = InertiaLavender.copy(alpha = if (isDark) 0.85f else 0.70f),
+                        color = InertiaAccent.copy(alpha = if (isDark) 0.85f else 0.70f),
                         style = Stroke(
                             width = 2.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -496,7 +482,7 @@ fun EnhancedCircadianEnergyGraph(
                     val ghostPath = buildMonotoneCubicPath(ghostPoints)
                     drawPath(
                         path = ghostPath,
-                        color = SurgeCyan,
+                        color = SurgeAccent,
                         style = Stroke(
                             width = 3.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -585,10 +571,10 @@ fun EnhancedCircadianEnergyGraph(
         ) {
             LegendItem(color = PeakEmerald, label = "Usable Energy", textColor = TextSecondary)
             if (showSleepPressure) {
-                LegendItem(color = InertiaLavender, label = "Sleep Pressure (S)", isDashed = true, textColor = TextSecondary)
+                LegendItem(color = InertiaAccent, label = "Sleep Pressure (S)", isDashed = true, textColor = TextSecondary)
             }
             if (simulatedTimeline != null) {
-                LegendItem(color = SurgeCyan, label = "Preview Lift", isDashed = true, textColor = TextSecondary)
+                LegendItem(color = SurgeAccent, label = "Preview Lift", isDashed = true, textColor = TextSecondary)
             } else if (unboostedBaselineTimeline != null && unboostedBaselineTimeline.size == timeline.size) {
                 LegendItem(color = TextSecondary.copy(alpha = 0.65f), label = "Before Boost", isDashed = true, textColor = TextSecondary)
             } else {

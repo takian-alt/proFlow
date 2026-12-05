@@ -689,7 +689,7 @@ fun GoalEditorSheet(
                     enabled = title.isNotBlank() && combinedTargetDateMillis != null,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier

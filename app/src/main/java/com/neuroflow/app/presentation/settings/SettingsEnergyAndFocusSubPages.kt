@@ -14,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -28,7 +27,6 @@ import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.domain.service.BehavioralSupportService
 import com.neuroflow.app.domain.service.DailyCircadianSummary
 import com.neuroflow.app.presentation.common.EnergyInsight
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -346,7 +344,7 @@ internal fun SettingsEnergySubPage(
             OutlinedButton(
                 onClick = onRequestClearTelemetry,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowColors.TrackingRed)
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeuroFlowThemeV2Colors.RoseCoral)
             ) {
                 Icon(Icons.Filled.DeleteSweep, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
@@ -644,7 +642,7 @@ private fun DistractionPermissionRow() {
             Icon(
                 Icons.Filled.CheckCircle,
                 contentDescription = "Usage access granted",
-                tint = Color(0xFF22C55E),
+                tint = NeuroFlowThemeV2Colors.BioMint,
                 modifier = Modifier.size(22.dp)
             )
         } else {

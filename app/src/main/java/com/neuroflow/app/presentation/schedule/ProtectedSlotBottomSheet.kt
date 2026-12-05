@@ -32,12 +32,20 @@ import com.neuroflow.app.data.local.entity.localStartOfDayToUtcDateMillis
 import com.neuroflow.app.data.local.entity.utcDateMillisToLocalStartOfDay
 import com.neuroflow.app.domain.model.PtsCategory
 import com.neuroflow.app.domain.model.PtsRecurrence
+import com.neuroflow.app.domain.service.EnergyPhase
+import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+@Deprecated(
+    message = "Use resolvePtsCategoryColor(category) inside composable UI for active theme support.",
+    replaceWith = ReplaceWith("resolvePtsCategoryColor(category)")
+)
 fun getPtsCategoryColor(category: PtsCategory): Color {
     return when (category) {
         PtsCategory.MINDFULNESS -> Color(0xFF81C784) // Green
@@ -48,6 +56,21 @@ fun getPtsCategoryColor(category: PtsCategory): Color {
         PtsCategory.WORK -> Color(0xFF5C6BC0)        // Indigo
         PtsCategory.STUDY -> Color(0xFF26A69A)       // Teal
         PtsCategory.CUSTOM -> Color(0xFF90A4AE)      // Blue grey
+    }
+}
+
+@Composable
+@ReadOnlyComposable
+fun resolvePtsCategoryColor(category: PtsCategory): Color {
+    return when (category) {
+        PtsCategory.MINDFULNESS -> NeuroFlowThemeV2Colors.BioMint
+        PtsCategory.EXERCISE -> phaseAccentColor(EnergyPhase.CRASH)
+        PtsCategory.MEAL -> NeuroFlowThemeV2Colors.SolarAmber
+        PtsCategory.FAMILY -> NeuroFlowThemeV2Colors.DeepViolet
+        PtsCategory.BREAK -> phaseAccentColor(EnergyPhase.SURGE)
+        PtsCategory.WORK -> NeuroFlowThemeV2Colors.ElectricIndigo
+        PtsCategory.STUDY -> LocalNeuroFlowColors.current.energyRecovery
+        PtsCategory.CUSTOM -> NeuroFlowThemeV2Colors.TextSecondary
     }
 }
 
@@ -843,7 +866,7 @@ private fun ProtectedSlotItem(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val categoryColor = getPtsCategoryColor(slot.category)
+    val categoryColor = resolvePtsCategoryColor(slot.category)
     val startH = slot.startMinuteOfDay / 60
     val startM = slot.startMinuteOfDay % 60
     val endMinuteOfDay = slot.startMinuteOfDay + slot.durationMinutes

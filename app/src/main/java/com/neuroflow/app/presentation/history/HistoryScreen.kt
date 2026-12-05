@@ -18,7 +18,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,7 +33,8 @@ import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.presentation.common.TagChip
 import com.neuroflow.app.presentation.common.formatDurationFloat
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -262,7 +262,7 @@ private fun HistoryTaskRow(task: TaskEntity, onClick: () -> Unit, onDelete: () -
             Icon(
                 Icons.Filled.CheckCircle,
                 "Completed",
-                tint = NeuroFlowColors.ScheduleText,
+                tint = NeuroFlowThemeV2Colors.BioMint,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -282,9 +282,9 @@ private fun HistoryTaskRow(task: TaskEntity, onClick: () -> Unit, onDelete: () -
                     // MAPE
                     task.estimationErrorMape?.let { mape ->
                         val color = when {
-                            mape < 20f -> NeuroFlowColors.MapeGood
-                            mape < 50f -> NeuroFlowColors.MapeMedium
-                            else -> NeuroFlowColors.MapeBad
+                            mape < 20f -> NeuroFlowThemeV2Colors.BioMint
+                            mape < 50f -> LocalNeuroFlowColors.current.energyRecovery
+                            else -> NeuroFlowThemeV2Colors.SolarAmber
                         }
                         Text(
                             text = "MAPE: ${String.format("%.1f", mape)}%",
@@ -296,7 +296,7 @@ private fun HistoryTaskRow(task: TaskEntity, onClick: () -> Unit, onDelete: () -
                     Text(
                         text = "⏱ Time Tracking: ${formatDurationFloat(task.totalTimeTrackedMinutes)} spent",
                         fontSize = 12.sp,
-                        color = Color(0xFF1565C0)
+                        color = LocalNeuroFlowColors.current.energyRecovery
                     )
                     Text(
                         text = "📊 Sessions: ${task.sessionCount} session${if (task.sessionCount != 1) "s" else ""}",
@@ -307,7 +307,7 @@ private fun HistoryTaskRow(task: TaskEntity, onClick: () -> Unit, onDelete: () -
                     Text(
                         text = "No time tracking",
                         fontSize = 12.sp,
-                        color = NeuroFlowColors.MapeGood.copy(alpha = 0.7f)
+                        color = NeuroFlowThemeV2Colors.BioMint.copy(alpha = 0.75f)
                     )
                 }
 
@@ -324,7 +324,7 @@ private fun HistoryTaskRow(task: TaskEntity, onClick: () -> Unit, onDelete: () -
                 }
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(48.dp).align(Alignment.CenterVertically)) {
-                Icon(Icons.Filled.Delete, "Delete", tint = NeuroFlowColors.MapeBad, modifier = Modifier.size(22.dp))
+                Icon(Icons.Filled.Delete, "Delete", tint = NeuroFlowThemeV2Colors.RoseCoral, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -473,9 +473,9 @@ private fun HistoryDetailSheet(
                 task.actualDurationMinutes?.let { DetailRow("Actual Duration", formatDurationFloat(it)) }
                 task.estimationErrorMape?.let {
                     val color = when {
-                        it < 20f -> NeuroFlowColors.MapeGood
-                        it < 50f -> NeuroFlowColors.MapeMedium
-                        else     -> NeuroFlowColors.MapeBad
+                        it < 20f -> NeuroFlowThemeV2Colors.BioMint
+                        it < 50f -> LocalNeuroFlowColors.current.energyRecovery
+                        else     -> NeuroFlowThemeV2Colors.SolarAmber
                     }
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                         Text("MAPE", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -528,7 +528,10 @@ private fun HistoryDetailSheet(
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = NeuroFlowColors.Purple)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                    )
                 ) { Text("Close") }
             }
             Spacer(Modifier.height(16.dp))

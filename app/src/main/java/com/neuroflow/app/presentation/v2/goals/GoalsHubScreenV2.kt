@@ -410,7 +410,7 @@ private fun GoalsOverviewContent(
                         enabled = newGoalTitle.isNotBlank(),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
                         ),
                         modifier = Modifier
                             .size(48.dp)
@@ -1019,7 +1019,7 @@ private fun SingleGoalWorkspaceContent(
                         onClick = onAccomplishGoal,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeuroFlowPaletteV2.OptimalEmerald,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(NeuroFlowPaletteV2.OptimalEmerald)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -1213,7 +1213,7 @@ private fun GoalOutlineModeContent(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                    contentColor = Color.White
+                                    contentColor = NeuroFlowThemeV2Colors.OnPrimary
                                 ),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -1257,7 +1257,7 @@ private fun GoalOutlineModeContent(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                    contentColor = Color.White
+                                    contentColor = NeuroFlowThemeV2Colors.OnPrimary
                                 ),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
@@ -1714,7 +1714,7 @@ private fun GoalOutlineModeContent(
                         enabled = draftStepText.isNotBlank(),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = Color.White
+                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
                         ),
                         modifier = Modifier
                             .size(48.dp)

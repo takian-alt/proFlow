@@ -31,8 +31,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 
 enum class GuideCategory(val label: String, val emoji: String) {
     ALL("All Topics", "🌐"),
@@ -66,7 +68,21 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
     var selectedCategory by remember { mutableStateOf(GuideCategory.ALL) }
     var expandedIds by remember { mutableStateOf(setOf("quick_start")) }
 
-    val guideItems = remember {
+    val indigoAccent = NeuroFlowThemeV2Colors.ElectricIndigo
+    val mintAccent = NeuroFlowThemeV2Colors.BioMint
+    val amberAccent = NeuroFlowThemeV2Colors.SolarAmber
+    val recoveryAccent = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+    val surgeAccent = phaseAccentColor(EnergyPhase.SURGE)
+    val violetAccent = NeuroFlowThemeV2Colors.DeepViolet
+
+    val guideItems = remember(
+        indigoAccent,
+        mintAccent,
+        amberAccent,
+        recoveryAccent,
+        surgeAccent,
+        violetAccent
+    ) {
         listOf(
             GuideSectionItem(
                 id = "quick_start",
@@ -75,7 +91,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "3-MINUTE PROTOCOL",
                 title = "Quick Start: Zero-Friction Setup",
                 summary = "The essential daily activation sequence to get productive in under 3 minutes.",
-                accentColor = Color(0xFF6366F1),
+                accentColor = indigoAccent,
                 keyPoints = listOf(
                     "1. The Rule of 3-5 Tasks" to "Limit your active queue to 3–5 items maximum. Overflowing backlogs trigger executive overwhelm and freeze responses. Park all other ideas in the Vault Icebox until today's queue is cleared.",
                     "2. Mark Today's 🐸 Frog" to "Select one high-impact, high-resistance task as your daily Frog. Completing it early capitalizes on peak morning cognitive bandwidth before decision fatigue accumulates.",
@@ -93,7 +109,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "BORBÉLY TWO-PROCESS MODEL",
                 title = "Flow Cockpit & Circadian Energy Barometer",
                 summary = "Lab-grade biophysical energy modeling combining homeostatic sleep pressure and double-harmonic circadian rhythm.",
-                accentColor = Color(0xFF10B981),
+                accentColor = mintAccent,
                 keyPoints = listOf(
                     "Process S (Sleep Pressure)" to "Tracks adenosine accumulation from waking (S_0 -> 1.0). Discharges logarithmically during nocturnal sleep and daytime power naps (S_nap).",
                     "Process C (Circadian Wave)" to "Biological double-harmonic alertness wave (φ = t_wake + 4.5h) modeling your natural morning peak and afternoon post-prandial dip.",
@@ -114,7 +130,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "BATEMAN TWO-COMPARTMENT PK",
                 title = "Stimulant Pharmacokinetics & Crash Guard",
                 summary = "Two-compartment differential equation modeling for caffeine and prescription ADHD medications with crash warnings.",
-                accentColor = Color(0xFFF59E0B),
+                accentColor = amberAccent,
                 keyPoints = listOf(
                     "Bateman Differential Model" to "Computes absorption rate (k_a) and elimination half-life (t_half) to track real-time active plasma concentration and adenosine masking over 24 hours.",
                     "+ ☕ Coffee (100mg)" to "Standard caffeine pharmacokinetic curve (t_half = 5.0h, k_a = 2.1). Reaches peak alertness at ~45 minutes.",
@@ -135,7 +151,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "CHRONOBIOLOGY & TELEMETRY",
                 title = "Social Jetlag & Wearable Sleep Telemetry",
                 summary = "Detecting weekend sleep schedule drift and normalizing wearable sleep metrics for circadian precision.",
-                accentColor = Color(0xFF818CF8),
+                accentColor = recoveryAccent,
                 keyPoints = listOf(
                     "Social Jetlag (Δφ_SJL)" to "Measures the circular divergence between workday sleep midpoint (MSW) and weekend sleep midpoint (MSF).",
                     "🌅 Weekend Drift Badge" to "When weekend sleep drift exceeds 1.0 hour, the Cockpit displays an amber Weekend Drift alert recommending 10–15 minutes of outdoor sunlight exposure upon waking.",
@@ -152,7 +168,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "4-VECTOR OPTIMIZATION",
                 title = "Mathematical Auto-Scheduling & Calendar Sync",
                 summary = "Non-saturating algorithmic schedule generation with two-way Google Calendar synchronization and ultradian buffers.",
-                accentColor = Color(0xFF38BDF8),
+                accentColor = surgeAccent,
                 keyPoints = listOf(
                     "4-Vector Task Scoring Engine" to "Prioritization Formula: Score = 100 × [0.30 U + 0.30 I + 0.25 E + 0.15 M], balancing Urgency (U), Impact (I), Circadian Energy Match (E), and Momentum (M).",
                     "Demand-Elastic Utility Damping λ(τ)" to "Logarithmically scales utility with duration, preventing huge 3-hour projects from starving shorter high-leverage tasks.",
@@ -171,7 +187,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "NEURODIVERGENT ERGONOMICS",
                 title = "ADHD Executive Hardening & Behavioral Science",
                 summary = "Science-backed tools to defeat task paralysis, time blindness, dread resistance, and hyperbolic discounting.",
-                accentColor = Color(0xFF8B5CF6),
+                accentColor = violetAccent,
                 keyPoints = listOf(
                     "Implementation Intentions (WOOP)" to "Formulate Wish, Outcome, Obstacle, and If-Then Plan before starting work. Research demonstrates this doubles execution follow-through rates.",
                     "Doorway Micro-Steps (≤ 4m)" to "Decomposes daunting tasks into a microscopic 2–4 minute first physical action (e.g. 'Open document and write title'), drastically lowering activation energy.",
@@ -191,7 +207,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "DEEP WORK COCKPIT",
                 title = "Focus Mode, Soundscapes & Ergonomics",
                 summary = "Uninterrupted attention shielding with pure-Kotlin DSP soundscapes, display wake lock, and solfeggio chimes.",
-                accentColor = Color(0xFF6366F1),
+                accentColor = indigoAccent,
                 keyPoints = listOf(
                     "Display Wake Lock (FLAG_KEEP_SCREEN_ON)" to "The display remains awake throughout active focus sprints, keeping timers and micro-steps visible without needing to touch the phone.",
                     "Pure Kotlin DSP Audio Synthesizer" to "Real-time streaming acoustic synthesis over AudioTrack (16-bit PCM, 44.1kHz stereo) with 400ms raised-cosine anti-click envelopes.",
@@ -212,7 +228,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "PRIVACY-FIRST AI & NLP",
                 title = "Smart Task Creation & Gemini AI BYOK",
                 summary = "Natural language task syntax parsing and offline-resilient AI task decomposition.",
-                accentColor = Color(0xFF10B981),
+                accentColor = mintAccent,
                 keyPoints = listOf(
                     "Natural Language Heuristic Parser" to "Type naturally: 'Draft budget tomorrow 3pm 45m #deepwork 🐸' — dates, times, durations, hashtags, and frog flags are extracted instantly.",
                     "Archetype-Driven Decomposition" to "Classifies tasks into 6 core archetypes (Technical, Writing, Admin, Creative, Research, Everyday) and builds structured micro-step hierarchies.",
@@ -230,7 +246,7 @@ fun AppGuideScreen(onNavigateBack: () -> Unit) {
                 tag = "KNOWLEDGE & CALIBRATION",
                 title = "The Vault, Scratchpad & Chronotype Profiles",
                 summary = "Icebox backlog, quick thought capture, and circadian chronotype tuning.",
-                accentColor = Color(0xFFF59E0B),
+                accentColor = amberAccent,
                 keyPoints = listOf(
                     "Quick Scratchpad Notes" to "Long-press the floating action button (+) or tap the Notes icon in the top bar to record thoughts instantly without breaking focus.",
                     "The Icebox (Zero-Distraction Backlog)" to "Park non-urgent ideas and someday/maybe tasks. Keeps your active Cockpit uncluttered until you are ready to pull them into Plan.",

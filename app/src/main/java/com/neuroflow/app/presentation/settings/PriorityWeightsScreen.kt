@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -273,13 +273,13 @@ fun PriorityWeightsScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = NeuroFlowColors.PurpleLight)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
             ) {
                 Text(
                     text = "💡 Tip: Increase weights for factors that matter most to your workflow. If you prefer pure urgency over energy matching, lower the Circadian and Enjoyment weights.",
                     modifier = Modifier.padding(16.dp),
                     fontSize = 13.sp,
-                    color = NeuroFlowColors.PurpleDark
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
 
@@ -323,12 +323,12 @@ private fun WeightSlider(label: String, value: Float, onValueChange: (Float) -> 
                 Text(label, fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = NeuroFlowColors.Purple
+                    color = NeuroFlowThemeV2Colors.ElectricIndigo
                 ) {
                     Text(
                         "${String.format("%.1f", value)}x",
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        color = androidx.compose.ui.graphics.Color.White,
+                        color = NeuroFlowThemeV2Colors.OnPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
@@ -341,8 +341,8 @@ private fun WeightSlider(label: String, value: Float, onValueChange: (Float) -> 
                 valueRange = 0f..2f,
                 steps = 19,
                 colors = SliderDefaults.colors(
-                    thumbColor = NeuroFlowColors.Purple,
-                    activeTrackColor = NeuroFlowColors.Purple
+                    thumbColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                    activeTrackColor = NeuroFlowThemeV2Colors.ElectricIndigo
                 )
             )
         }

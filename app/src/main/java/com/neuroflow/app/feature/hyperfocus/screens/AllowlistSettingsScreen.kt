@@ -51,6 +51,7 @@ import com.neuroflow.app.feature.hyperfocus.surface.HyperFocusFilterTab
 import com.neuroflow.app.feature.hyperfocus.util.AccessibilityUtil
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.onAccentColorForTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -600,7 +601,7 @@ fun AllowlistSettingsScreen(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.RoseCoral,
-                        contentColor = Color.White
+                        contentColor = onAccentColorForTheme(NeuroFlowThemeV2Colors.RoseCoral)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -623,7 +624,7 @@ fun AllowlistSettingsScreen(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

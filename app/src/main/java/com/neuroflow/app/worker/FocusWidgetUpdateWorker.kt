@@ -23,6 +23,7 @@ import com.neuroflow.app.data.local.entity.resolveDeadlineEpochMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
+import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.FatigueZone
 import com.neuroflow.app.domain.model.Priority
@@ -40,6 +41,70 @@ import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
 import java.time.ZoneId
 import kotlin.math.roundToInt
+
+internal data class WidgetThemeResources(
+    val backgroundDrawable: Int,
+    val buttonDrawable: Int,
+    val pillDrawable: Int,
+    val scoreTextColor: Int,
+    val energyTextColor: Int,
+    val doneTextColor: Int,
+    val buttonTextColor: Int = 0xFFFFFFFF.toInt(),
+    val secondaryTextColor: Int = 0xFF9AA2AE.toInt(),
+)
+
+internal object WidgetThemeSpec {
+    fun forScheme(scheme: AppColorScheme): WidgetThemeResources = when (scheme) {
+        AppColorScheme.NORDIC_INK -> WidgetThemeResources(
+            backgroundDrawable = R.drawable.widget_background_nordic,
+            buttonDrawable = R.drawable.widget_button_bg_nordic,
+            pillDrawable = R.drawable.widget_pill_bg_nordic,
+            scoreTextColor = 0xFF6B98F8.toInt(),
+            energyTextColor = 0xFF6B98F8.toInt(),
+            doneTextColor = 0xFF42A37C.toInt(),
+            secondaryTextColor = 0xFF9AA2AE.toInt(),
+        )
+        AppColorScheme.EUCALYPTUS_STONE -> WidgetThemeResources(
+            backgroundDrawable = R.drawable.widget_background_eucalyptus,
+            buttonDrawable = R.drawable.widget_button_bg_eucalyptus,
+            pillDrawable = R.drawable.widget_pill_bg_eucalyptus,
+            scoreTextColor = 0xFF54A886.toInt(),
+            energyTextColor = 0xFF54A886.toInt(),
+            doneTextColor = 0xFF70B86E.toInt(),
+            secondaryTextColor = 0xFF9BA8A1.toInt(),
+        )
+        AppColorScheme.CLASSIC -> WidgetThemeResources(
+            backgroundDrawable = R.drawable.widget_background_classic,
+            buttonDrawable = R.drawable.widget_button_bg_classic,
+            pillDrawable = R.drawable.widget_pill_bg_classic,
+            scoreTextColor = 0xFF818CF8.toInt(),
+            energyTextColor = 0xFF818CF8.toInt(),
+            doneTextColor = 0xFF10B981.toInt(),
+            secondaryTextColor = 0xFF94A3B8.toInt(),
+        )
+    }
+
+    fun applyToFocusWidget(views: RemoteViews, theme: WidgetThemeResources) {
+        views.setInt(R.id.widget_focus_container, "setBackgroundResource", theme.backgroundDrawable)
+        views.setTextColor(R.id.widget_task_score, theme.scoreTextColor)
+        views.setInt(R.id.widget_start_button, "setBackgroundResource", theme.buttonDrawable)
+        views.setTextColor(R.id.widget_start_button, theme.buttonTextColor)
+    }
+
+    fun applyToNextActionWidget(views: RemoteViews, theme: WidgetThemeResources) {
+        views.setInt(R.id.widget_next_action_container, "setBackgroundResource", theme.backgroundDrawable)
+        views.setInt(R.id.widget_energy_pill, "setBackgroundResource", theme.pillDrawable)
+        views.setTextColor(R.id.widget_energy_pill, theme.energyTextColor)
+        views.setTextColor(R.id.widget_next_task_meta, theme.secondaryTextColor)
+        views.setInt(R.id.widget_next_start_button, "setBackgroundResource", theme.buttonDrawable)
+        views.setInt(R.id.widget_complete_button, "setBackgroundResource", theme.pillDrawable)
+        views.setTextColor(R.id.widget_complete_label, theme.doneTextColor)
+    }
+
+    fun applyToQuickCaptureWidget(views: RemoteViews, theme: WidgetThemeResources) {
+        views.setInt(R.id.widget_quick_capture_button, "setBackgroundResource", theme.backgroundDrawable)
+    }
+}
 
 @HiltWorker
 class FocusWidgetUpdateWorker @AssistedInject constructor(
@@ -115,9 +180,11 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
             val topScore = topTriple?.second?.totalScore?.roundToInt() ?: 0
 
             val appWidgetManager = AppWidgetManager.getInstance(appContext)
+            val themeSpec = WidgetThemeSpec.forScheme(preferences.colorScheme)
 
             // 1. Update FocusWidgetProvider (widget_focus)
             val focusViews = RemoteViews(appContext.packageName, R.layout.widget_focus)
+            WidgetThemeSpec.applyToFocusWidget(focusViews, themeSpec)
             val focusContainerIntent = Intent(appContext, MainActivity::class.java).apply {
                 if (topTask != null) {
                     action = "com.procus.ACTION_OPEN_FOCUS"
@@ -165,6 +232,7 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
 
             // 2. Update NextActionWidgetProvider (widget_next_action)
             val nextActionViews = RemoteViews(appContext.packageName, R.layout.widget_next_action)
+            WidgetThemeSpec.applyToNextActionWidget(nextActionViews, themeSpec)
             val energyText = "⚡ ${snapshot.usableEnergy}% · ${FatigueZone.fromUsableEnergy(snapshot.usableEnergy).label}"
             nextActionViews.setTextViewText(R.id.widget_energy_pill, energyText)
 
@@ -222,6 +290,29 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                 "com.neuroflow.app.presentation.widget.NextActionWidgetProvider"
             )
             appWidgetManager.updateAppWidget(nextActionComponentName, nextActionViews)
+
+            // 3. Update QuickCaptureWidgetProvider (widget_quick_capture)
+            val quickCaptureViews = RemoteViews(appContext.packageName, R.layout.widget_quick_capture)
+            WidgetThemeSpec.applyToQuickCaptureWidget(quickCaptureViews, themeSpec)
+            val quickCaptureIntent = Intent(appContext, MainActivity::class.java).apply {
+                action = "com.procus.ACTION_OPEN_NEW_TASK"
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val quickCapturePendingIntent = PendingIntent.getActivity(
+                appContext,
+                3001,
+                quickCaptureIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            quickCaptureViews.setOnClickPendingIntent(
+                R.id.widget_quick_capture_button,
+                quickCapturePendingIntent
+            )
+            val quickCaptureComponentName = ComponentName(
+                appContext,
+                "com.neuroflow.app.presentation.widget.QuickCaptureWidgetProvider"
+            )
+            appWidgetManager.updateAppWidget(quickCaptureComponentName, quickCaptureViews)
 
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e

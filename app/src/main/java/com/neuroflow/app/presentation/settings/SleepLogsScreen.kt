@@ -55,7 +55,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuroflow.app.data.local.entity.SleepLogEntity
 import com.neuroflow.app.domain.model.FatigueZone
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.domain.service.EnergyPhase
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -454,9 +456,10 @@ private fun todayUtcDateMillis(): Long {
         .toEpochMilli()
 }
 
+@Composable
 private fun fatigueZoneColor(zone: FatigueZone) = when (zone) {
-    FatigueZone.RESTED -> NeuroFlowColors.ScheduleText
-    FatigueZone.MODERATE -> NeuroFlowColors.DelegateText
-    FatigueZone.HIGH -> NeuroFlowColors.MapeBad
-    FatigueZone.CRITICAL -> NeuroFlowColors.TrackingRed
+    FatigueZone.RESTED -> NeuroFlowThemeV2Colors.BioMint
+    FatigueZone.MODERATE -> NeuroFlowThemeV2Colors.SolarAmber
+    FatigueZone.HIGH -> phaseAccentColor(EnergyPhase.CRASH)
+    FatigueZone.CRITICAL -> NeuroFlowThemeV2Colors.RoseCoral
 }

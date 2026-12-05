@@ -569,7 +569,7 @@ fun CalmDayAgendaView(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                    contentColor = Color.White
+                                    contentColor = NeuroFlowThemeV2Colors.OnPrimary
                                 ),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
@@ -720,7 +720,7 @@ fun CalmDayAgendaView(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                        contentColor = Color.White
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

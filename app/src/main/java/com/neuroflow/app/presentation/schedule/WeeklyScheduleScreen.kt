@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +41,7 @@ import com.neuroflow.app.presentation.common.getQuadrantTextColor
 import com.neuroflow.app.presentation.common.isProtectedSlotOnDay
 import com.neuroflow.app.presentation.common.isSameCalendarDay
 import com.neuroflow.app.presentation.common.isTaskOnDay
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -579,7 +579,7 @@ fun WeeklyScheduleScreen(
                                 val slotOffsetY = (slot.startMinuteOfDay / 60f) * HOUR_HEIGHT.value
                                 val maxAvailableSlotHeight = ((1440 - slot.startMinuteOfDay) / 60f * HOUR_HEIGHT.value).coerceAtLeast(24f)
                                 val slotHeight = ((slot.durationMinutes / 60f) * HOUR_HEIGHT.value).coerceIn(24f, maxAvailableSlotHeight)
-                                val categoryColor = getPtsCategoryColor(slot.category)
+                                val categoryColor = resolvePtsCategoryColor(slot.category)
 
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
@@ -592,7 +592,7 @@ fun WeeklyScheduleScreen(
                                         .height(slotHeight.dp)
                                         .clickable { showProtectedSlotsSheet = true }
                                 ) {
-                                    val slotTextColor = if (categoryColor.luminance() > 0.5f) Color.Black else Color.White
+                                    val slotTextColor = NeuroFlowPaletteV2.onAccentColorForTheme(categoryColor)
                                     val slotSubtextColor = slotTextColor.copy(alpha = 0.8f)
                                     Column(
                                         modifier = Modifier

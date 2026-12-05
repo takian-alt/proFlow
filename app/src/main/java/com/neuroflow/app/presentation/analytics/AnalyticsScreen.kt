@@ -26,8 +26,11 @@ import com.neuroflow.app.domain.model.EnergyUiModel
 import com.neuroflow.app.domain.model.FatigueZone
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
+import com.neuroflow.app.domain.service.EnergyPhase
 import com.neuroflow.app.presentation.common.EnergyInsight
-import com.neuroflow.app.presentation.common.theme.NeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.LocalNeuroFlowColors
+import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.presentation.v2.theme.phaseAccentColor
 import java.util.Calendar
 
 enum class AnalyticsMode {
@@ -182,11 +185,12 @@ fun AnalyticsScreen(
 
 @Composable
 private fun EnergyPulseCard(energy: EnergyUiModel) {
+    val extendedColors = LocalNeuroFlowColors.current
     val fatigueColor = when (energy.fatigueZone) {
-        FatigueZone.RESTED -> Color(0xFF43A047)
-        FatigueZone.MODERATE -> Color(0xFFF9A825)
-        FatigueZone.HIGH -> Color(0xFFF57C00)
-        FatigueZone.CRITICAL -> Color(0xFFE53935)
+        FatigueZone.RESTED -> NeuroFlowThemeV2Colors.BioMint
+        FatigueZone.MODERATE -> NeuroFlowThemeV2Colors.SolarAmber
+        FatigueZone.HIGH -> phaseAccentColor(EnergyPhase.CRASH)
+        FatigueZone.CRITICAL -> NeuroFlowThemeV2Colors.RoseCoral
     }
     val peakDecreasedPct = if (energy.peakValue > 0) {
         ((energy.peakDrop * 100f) / energy.peakValue.toFloat()).coerceIn(0f, 100f)
@@ -205,8 +209,8 @@ private fun EnergyPulseCard(energy: EnergyUiModel) {
                 .background(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            NeuroFlowColors.Purple.copy(alpha = 0.16f),
-                            Color(0xFF1565C0).copy(alpha = 0.14f)
+                            NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.16f),
+                            extendedColors.energyRecovery.copy(alpha = 0.14f)
                         )
                     )
                 )
@@ -224,7 +228,7 @@ private fun EnergyPulseCard(energy: EnergyUiModel) {
                         "${energy.availableEnergy}/100",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = NeuroFlowColors.Purple
+                        color = NeuroFlowThemeV2Colors.ElectricIndigo
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -232,7 +236,7 @@ private fun EnergyPulseCard(energy: EnergyUiModel) {
                     Text(
                         String.format("%.1f", energy.rawEnergy),
                         fontWeight = FontWeight.Bold,
-                        color = if (energy.rawEnergy >= 0f) Color(0xFF2E7D32) else Color(0xFFC62828)
+                        color = if (energy.rawEnergy >= 0f) NeuroFlowThemeV2Colors.BioMint else NeuroFlowThemeV2Colors.RoseCoral
                     )
                 }
             }
@@ -243,26 +247,26 @@ private fun EnergyPulseCard(energy: EnergyUiModel) {
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp)),
-                color = NeuroFlowColors.Purple,
+                color = NeuroFlowThemeV2Colors.ElectricIndigo,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                EnergyMetricChip("Peak Score", String.format("%.1f", energy.peakScore), Color(0xFF1565C0))
+                EnergyMetricChip("Peak Score", String.format("%.1f", energy.peakScore), extendedColors.energyRecovery)
                 EnergyMetricChip("Fatigue Penalty", String.format("%.1f", energy.fatiguePenalty), fatigueColor)
                 EnergyMetricChip("Sleep Pressure", "${energy.sleepPressurePoints}", fatigueColor)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                EnergyMetricChip("Baseline", String.format("%.1f", energy.baselineRawEnergy), Color(0xFF1565C0))
+                EnergyMetricChip("Baseline", String.format("%.1f", energy.baselineRawEnergy), extendedColors.energyRecovery)
                 EnergyMetricChip(
                     "Moment Δ",
                     String.format("%+.1f", energy.momentAdjustment),
-                    if (energy.momentAdjustment >= 0f) Color(0xFF2E7D32) else Color(0xFFC62828)
+                    if (energy.momentAdjustment >= 0f) NeuroFlowThemeV2Colors.BioMint else NeuroFlowThemeV2Colors.RoseCoral
                 )
                 EnergyMetricChip(
                     "Moment Conf",
                     "${(energy.momentConfidence * 100).toInt()}%",
-                    NeuroFlowColors.Purple
+                    NeuroFlowThemeV2Colors.ElectricIndigo
                 )
             }
 
@@ -280,7 +284,7 @@ private fun EnergyPulseCard(energy: EnergyUiModel) {
             Text(
                 "Current moment contribution: ${String.format("%+.1f", weightedMoment)}",
                 fontSize = 11.sp,
-                color = if (weightedMoment >= 0f) Color(0xFF2E7D32) else Color(0xFFC62828)
+                color = if (weightedMoment >= 0f) NeuroFlowThemeV2Colors.BioMint else NeuroFlowThemeV2Colors.RoseCoral
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
@@ -400,7 +404,7 @@ private fun XpCard(s: AnalyticsEngine.AnalyticsSummary) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = NeuroFlowColors.Purple.copy(alpha = 0.12f)),
+        colors = CardDefaults.cardColors(containerColor = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.12f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -428,7 +432,7 @@ private fun XpCard(s: AnalyticsEngine.AnalyticsSummary) {
                             "+$pts XP",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = NeuroFlowColors.Purple
+                            color = NeuroFlowThemeV2Colors.ElectricIndigo
                         )
                     }
                 }
@@ -466,7 +470,7 @@ private fun OverallProgressCard(s: AnalyticsEngine.AnalyticsSummary) {
         LinearProgressIndicator(
             progress = { (s.completionRate / 100f).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-            color = Color(0xFFFFA726)
+            color = NeuroFlowThemeV2Colors.SolarAmber
         )
     }
 }
@@ -511,7 +515,7 @@ private fun SevenDayTrendCard(s: AnalyticsEngine.AnalyticsSummary) {
                             .height(barH)
                             .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
                             .background(
-                                if (mins > 0f) NeuroFlowColors.Purple
+                                if (mins > 0f) NeuroFlowThemeV2Colors.ElectricIndigo
                                 else MaterialTheme.colorScheme.surfaceVariant
                             )
                     )
@@ -521,7 +525,7 @@ private fun SevenDayTrendCard(s: AnalyticsEngine.AnalyticsSummary) {
                         Text(
                             "${mins.toInt()}m",
                             fontSize = 9.sp,
-                            color = NeuroFlowColors.Purple,
+                            color = NeuroFlowThemeV2Colors.ElectricIndigo,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -533,12 +537,13 @@ private fun SevenDayTrendCard(s: AnalyticsEngine.AnalyticsSummary) {
 
 @Composable
 private fun QuadrantCard(s: AnalyticsEngine.AnalyticsSummary) {
+    val colors = LocalNeuroFlowColors.current
     AnalyticsCard("Tasks by Quadrant") {
         val quadrantData = listOf(
-            "DO" to (s.tasksByQuadrant[Quadrant.DO_FIRST] ?: 0) to NeuroFlowColors.DoFirstBg,
-            "PLAN" to (s.tasksByQuadrant[Quadrant.SCHEDULE] ?: 0) to NeuroFlowColors.ScheduleBg,
-            "DELEGATE" to (s.tasksByQuadrant[Quadrant.DELEGATE] ?: 0) to NeuroFlowColors.DelegateBg,
-            "DELETE" to (s.tasksByQuadrant[Quadrant.ELIMINATE] ?: 0) to NeuroFlowColors.EliminateBg
+            "DO" to (s.tasksByQuadrant[Quadrant.DO_FIRST] ?: 0) to colors.energyLow,
+            "PLAN" to (s.tasksByQuadrant[Quadrant.SCHEDULE] ?: 0) to colors.energyPeak,
+            "DELEGATE" to (s.tasksByQuadrant[Quadrant.DELEGATE] ?: 0) to colors.energyModerate,
+            "DELETE" to (s.tasksByQuadrant[Quadrant.ELIMINATE] ?: 0) to colors.textSecondary
         )
         val maxCount = quadrantData.maxOfOrNull { it.first.second }?.coerceAtLeast(1) ?: 1
         quadrantData.forEach { (pair, color) ->
@@ -570,9 +575,24 @@ private fun QuadrantCard(s: AnalyticsEngine.AnalyticsSummary) {
 private fun PriorityCard(s: AnalyticsEngine.AnalyticsSummary) {
     AnalyticsCard("Tasks by Priority") {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
-            PriorityCircle(s.tasksByPriority[Priority.HIGH] ?: 0, "High", NeuroFlowColors.DoFirstBg, NeuroFlowColors.DoFirstText)
-            PriorityCircle(s.tasksByPriority[Priority.MEDIUM] ?: 0, "Medium", NeuroFlowColors.DelegateBg, NeuroFlowColors.DelegateText)
-            PriorityCircle(s.tasksByPriority[Priority.LOW] ?: 0, "Low", Color(0xFFFFF9C4), Color(0xFFF9A825))
+            PriorityCircle(
+                s.tasksByPriority[Priority.HIGH] ?: 0,
+                "High",
+                MaterialTheme.colorScheme.errorContainer,
+                MaterialTheme.colorScheme.onErrorContainer
+            )
+            PriorityCircle(
+                s.tasksByPriority[Priority.MEDIUM] ?: 0,
+                "Medium",
+                MaterialTheme.colorScheme.tertiaryContainer,
+                MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            PriorityCircle(
+                s.tasksByPriority[Priority.LOW] ?: 0,
+                "Low",
+                MaterialTheme.colorScheme.secondaryContainer,
+                MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
     }
 }
@@ -586,7 +606,8 @@ private fun EstimatedTimeCard(s: AnalyticsEngine.AnalyticsSummary) {
             Text("Estimated remaining:")
             Text(
                 if (h > 0) "$h hours $m mins" else "$m mins",
-                color = Color(0xFF1565C0), fontWeight = FontWeight.Bold
+                color = LocalNeuroFlowColors.current.energyRecovery,
+                fontWeight = FontWeight.Bold
             )
         }
     }
@@ -632,9 +653,9 @@ private fun MapeCard(s: AnalyticsEngine.AnalyticsSummary, onReset: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Overall MAPE:")
                     val mapeColor = when {
-                        s.overallMape < 10f -> NeuroFlowColors.MapeGood
-                        s.overallMape < 30f -> NeuroFlowColors.MapeMedium
-                        else -> NeuroFlowColors.MapeBad
+                        s.overallMape < 10f -> NeuroFlowThemeV2Colors.BioMint
+                        s.overallMape < 30f -> LocalNeuroFlowColors.current.energyRecovery
+                        else -> NeuroFlowThemeV2Colors.SolarAmber
                     }
                     Text("${String.format("%.1f", s.overallMape)}%", color = mapeColor, fontWeight = FontWeight.Bold)
                 }
@@ -648,11 +669,11 @@ private fun MapeCard(s: AnalyticsEngine.AnalyticsSummary, onReset: () -> Unit) {
                 Text("Estimation Breakdown", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Underestimated tasks:", fontSize = 13.sp)
-                    Text("${String.format("%.1f", s.underestimatedPct)}%", color = NeuroFlowColors.MapeBad, fontSize = 13.sp)
+                    Text("${String.format("%.1f", s.underestimatedPct)}%", color = NeuroFlowThemeV2Colors.SolarAmber, fontSize = 13.sp)
                 }
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Overestimated tasks:", fontSize = 13.sp)
-                    Text("${String.format("%.1f", s.overestimatedPct)}%", color = NeuroFlowColors.MapeGood, fontSize = 13.sp)
+                    Text("${String.format("%.1f", s.overestimatedPct)}%", color = NeuroFlowThemeV2Colors.BioMint, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(
@@ -690,18 +711,18 @@ private fun SmapeCard(s: AnalyticsEngine.AnalyticsSummary) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Overall SMAPE:")
                     val smapeColor = when {
-                        s.overallSmape < 10f -> NeuroFlowColors.MapeGood
-                        s.overallSmape < 30f -> NeuroFlowColors.MapeMedium
-                        else -> NeuroFlowColors.MapeBad
+                        s.overallSmape < 10f -> NeuroFlowThemeV2Colors.BioMint
+                        s.overallSmape < 30f -> LocalNeuroFlowColors.current.energyRecovery
+                        else -> NeuroFlowThemeV2Colors.SolarAmber
                     }
                     Text("${String.format("%.1f", s.overallSmape)}%", color = smapeColor, fontWeight = FontWeight.Bold)
                 }
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Weighted SMAPE:")
                     val wSmapeColor = when {
-                        s.weightedSmape < 10f -> NeuroFlowColors.MapeGood
-                        s.weightedSmape < 30f -> NeuroFlowColors.MapeMedium
-                        else -> NeuroFlowColors.MapeBad
+                        s.weightedSmape < 10f -> NeuroFlowThemeV2Colors.BioMint
+                        s.weightedSmape < 30f -> LocalNeuroFlowColors.current.energyRecovery
+                        else -> NeuroFlowThemeV2Colors.SolarAmber
                     }
                     Text("${String.format("%.1f", s.weightedSmape)}%", color = wSmapeColor, fontWeight = FontWeight.Bold)
                 }
@@ -733,7 +754,7 @@ private fun HabitsCard(s: AnalyticsEngine.AnalyticsSummary) {
         LinearProgressIndicator(
             progress = { (s.habitCompletionRate / 100f).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-            color = NeuroFlowColors.Purple
+            color = NeuroFlowThemeV2Colors.ElectricIndigo
         )
         if (s.activeHabitStreaks.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
@@ -748,7 +769,7 @@ private fun HabitsCard(s: AnalyticsEngine.AnalyticsSummary) {
                     Alignment.CenterVertically
                 ) {
                     Text(title, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                    Text("🔥 $streak", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = NeuroFlowColors.Purple)
+                    Text("🔥 $streak", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = NeuroFlowThemeV2Colors.ElectricIndigo)
                 }
             }
         }
@@ -803,7 +824,7 @@ private fun RecurrenceAndScheduleCard(s: AnalyticsEngine.AnalyticsSummary) {
                 LinearProgressIndicator(
                     progress = { recurringRate.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                    color = NeuroFlowColors.Purple
+                    color = NeuroFlowThemeV2Colors.ElectricIndigo
                 )
                 Spacer(Modifier.height(6.dp))
             }
@@ -815,7 +836,7 @@ private fun RecurrenceAndScheduleCard(s: AnalyticsEngine.AnalyticsSummary) {
                 LinearProgressIndicator(
                     progress = { lockedRate.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                    color = Color(0xFF1565C0)
+                    color = LocalNeuroFlowColors.current.energyRecovery
                 )
             }
         }
@@ -831,7 +852,7 @@ private fun StreakCard(s: AnalyticsEngine.AnalyticsSummary, identityLabel: Strin
         }
         if (identityLabel.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text("You are a $identityLabel", fontWeight = FontWeight.Medium, color = NeuroFlowColors.Purple)
+            Text("You are a $identityLabel", fontWeight = FontWeight.Medium, color = NeuroFlowThemeV2Colors.ElectricIndigo)
         }
         if (topGoal.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
@@ -870,13 +891,13 @@ private fun PeakHourCard(s: AnalyticsEngine.AnalyticsSummary, peakStart: Int, pe
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("Peak focus ratio", fontSize = 13.sp)
-            Text("${(peakFraction * 100).toInt()}%", fontWeight = FontWeight.Bold, color = NeuroFlowColors.Purple)
+            Text("${(peakFraction * 100).toInt()}%", fontWeight = FontWeight.Bold, color = NeuroFlowThemeV2Colors.ElectricIndigo)
         }
         Spacer(Modifier.height(4.dp))
         LinearProgressIndicator(
             progress = { peakFraction.coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().height(8.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)),
-            color = NeuroFlowColors.Purple
+            color = NeuroFlowThemeV2Colors.ElectricIndigo
         )
         Spacer(Modifier.height(6.dp))
         val advice = when {
@@ -905,7 +926,7 @@ private fun ProcrastinationCard(s: AnalyticsEngine.AnalyticsSummary) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(task.title, fontWeight = FontWeight.Medium, maxLines = 1)
-                    Text("Deferred ${task.postponeCount}×", fontSize = 12.sp, color = NeuroFlowColors.MapeBad)
+                    Text("Deferred ${task.postponeCount}×", fontSize = 12.sp, color = NeuroFlowThemeV2Colors.SolarAmber)
                 }
             }
         }
@@ -917,6 +938,7 @@ private fun NeuroBoostCard(s: AnalyticsEngine.AnalyticsSummary) {
     val hasData = s.frogTasksTotal > 0 || s.anxietyTasksTotal > 0 ||
         s.publicCommitmentTotal > 0 || s.contextTagBreakdown.isNotEmpty()
     if (!hasData) return
+    val extendedColors = LocalNeuroFlowColors.current
 
     AnalyticsCard("🧠 Neuro Boost Insights") {
         // Frog tasks
@@ -929,7 +951,7 @@ private fun NeuroBoostCard(s: AnalyticsEngine.AnalyticsSummary) {
             LinearProgressIndicator(
                 progress = { if (s.frogTasksTotal > 0) s.frogTasksCompleted.toFloat() / s.frogTasksTotal else 0f },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                color = NeuroFlowColors.DoFirstText
+                color = NeuroFlowThemeV2Colors.RoseCoral
             )
             Spacer(Modifier.height(10.dp))
         }
@@ -957,7 +979,7 @@ private fun NeuroBoostCard(s: AnalyticsEngine.AnalyticsSummary) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Text("📌 Step-by-step plan usage", fontSize = 13.sp)
                 Text("${String.format("%.0f", s.ifThenPlanUsageRate)}%", fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                    color = NeuroFlowColors.Purple)
+                    color = NeuroFlowThemeV2Colors.ElectricIndigo)
             }
             Spacer(Modifier.height(10.dp))
         }
@@ -980,7 +1002,7 @@ private fun NeuroBoostCard(s: AnalyticsEngine.AnalyticsSummary) {
                     Box(Modifier.weight(1f).height(16.dp).clip(RoundedCornerShape(3.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)) {
                         Box(Modifier.fillMaxHeight().fillMaxWidth(count.toFloat() / total)
-                            .clip(RoundedCornerShape(3.dp)).background(NeuroFlowColors.Purple.copy(alpha = 0.7f)))
+                            .clip(RoundedCornerShape(3.dp)).background(NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.7f)))
                     }
                     Text("$count", modifier = Modifier.width(28.dp), fontSize = 12.sp,
                         textAlign = TextAlign.End, fontWeight = FontWeight.Bold)
@@ -997,10 +1019,10 @@ private fun NeuroBoostCard(s: AnalyticsEngine.AnalyticsSummary) {
                 s.contextTagBreakdown.entries.sortedByDescending { it.value }.take(5).forEach { (tag, count) ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = NeuroFlowColors.Purple.copy(alpha = 0.12f)
+                        color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.12f)
                     ) {
                         Text("$tag ($count)", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            fontSize = 12.sp, color = NeuroFlowColors.Purple, fontWeight = FontWeight.Medium)
+                            fontSize = 12.sp, color = NeuroFlowThemeV2Colors.ElectricIndigo, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -1014,13 +1036,13 @@ private fun NeuroBoostCard(s: AnalyticsEngine.AnalyticsSummary) {
                 s.taskTagBreakdown.entries.sortedByDescending { it.value }.take(6).forEach { (tag, count) ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF1565C0).copy(alpha = 0.12f)
+                        color = extendedColors.energyRecovery.copy(alpha = 0.12f)
                     ) {
                         Text(
                             "$tag ($count)",
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             fontSize = 12.sp,
-                            color = Color(0xFF1565C0),
+                            color = extendedColors.energyRecovery,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -1094,11 +1116,14 @@ private fun DynamicPeakCard(
         }
     }
 
+    val bioMint = NeuroFlowThemeV2Colors.BioMint
+    val recoveryColor = LocalNeuroFlowColors.current.energyRecovery
+    val roseCoral = NeuroFlowThemeV2Colors.RoseCoral
     fun windowConfidenceColor(confidenceValue: Float): Color {
         return when {
-            confidenceValue >= 0.8f -> Color(0xFF2E7D32)
-            confidenceValue >= 0.6f -> Color(0xFF1565C0)
-            else -> Color(0xFFC62828)
+            confidenceValue >= 0.8f -> bioMint
+            confidenceValue >= 0.6f -> recoveryColor
+            else -> roseCoral
         }
     }
 
@@ -1161,7 +1186,7 @@ private fun DynamicPeakCard(
                     fmtMinuteOfDay(detectedPeakMinute),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (shifted) NeuroFlowColors.Purple else MaterialTheme.colorScheme.onSurface
+                    color = if (shifted) NeuroFlowThemeV2Colors.ElectricIndigo else MaterialTheme.colorScheme.onSurface
                 )
             } else {
                 Text(
@@ -1182,7 +1207,7 @@ private fun DynamicPeakCard(
             Text(
                 fmtMinuteOfDay(effectivePeakMinute),
                 fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                color = NeuroFlowColors.Purple
+                color = NeuroFlowThemeV2Colors.ElectricIndigo
             )
         }
         if (profileWindows.isNotEmpty()) {
@@ -1267,13 +1292,13 @@ private fun DynamicPeakCard(
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("Detection confidence", fontSize = 12.sp)
-            Text("$pct%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = NeuroFlowColors.Purple)
+            Text("$pct%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = NeuroFlowThemeV2Colors.ElectricIndigo)
         }
         Spacer(Modifier.height(4.dp))
         LinearProgressIndicator(
             progress = { detectionConfidence },
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-            color = NeuroFlowColors.Purple
+            color = NeuroFlowThemeV2Colors.ElectricIndigo
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -1405,7 +1430,7 @@ private fun MorningCalibrationCard(
             Text(
                 "Latest abstention reason: ${abstentionReason.ifBlank { "insufficient confidence for personalized prediction" }}",
                 fontSize = 11.sp,
-                color = if (profile.confidenceGatedAbstention) Color(0xFFC62828) else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (profile.confidenceGatedAbstention) NeuroFlowThemeV2Colors.RoseCoral else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         val reasonBreakdown = abstentionReasonMix(
@@ -1452,9 +1477,9 @@ private fun MorningCalibrationCard(
                     val fraction = (safeRate / maxRate).coerceIn(0f, 1f)
                     val barHeight = (fraction * 44f).dp.coerceAtLeast(2.dp)
                     val barColor = when {
-                        safeRate >= 50f -> Color(0xFFC62828)
-                        safeRate >= 20f -> Color(0xFFEF6C00)
-                        else -> Color(0xFF2E7D32)
+                        safeRate >= 50f -> NeuroFlowThemeV2Colors.RoseCoral
+                        safeRate >= 20f -> NeuroFlowThemeV2Colors.SolarAmber
+                        else -> NeuroFlowThemeV2Colors.BioMint
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
@@ -1559,7 +1584,7 @@ private fun InterruptionTelemetryCard(
         LinearProgressIndicator(
             progress = { burstRatio },
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-            color = NeuroFlowColors.Purple
+            color = NeuroFlowThemeV2Colors.ElectricIndigo
         )
         if (trend7d.isNotEmpty() && trend7d.any { it.second > 0 }) {
             Spacer(Modifier.height(10.dp))
@@ -1599,7 +1624,7 @@ private fun InterruptionTelemetryCard(
                                 .width(18.dp)
                                 .height(barH)
                                 .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                .background(NeuroFlowColors.Purple.copy(alpha = 0.75f))
+                                .background(NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.75f))
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

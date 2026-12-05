@@ -488,7 +488,7 @@ fun PredictedDailyEnergyChart(
                                     enabled = !isAutoScheduling,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                                        contentColor = Color.White
+                                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     shape = RoundedCornerShape(10.dp),
