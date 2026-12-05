@@ -403,6 +403,10 @@ internal fun UserPreferences.toBackupMap(): Map<String, String> = buildMap {
     put("bodyDoublingIntervalMinutes", bodyDoublingIntervalMinutes.toString())
     put("bodyDoublingSoundEnabled", bodyDoublingSoundEnabled.toString())
     put("bodyDoublingHaloOnly", bodyDoublingHaloOnly.toString())
+    put("schedulingRejectionsJson", schedulingRejectionsJson)
+    put("boosterAffinityJson", boosterAffinityJson)
+    put("nextUpMlStateJson", nextUpMlStateJson)
+    put("dailyWillpowerMoodJson", dailyWillpowerMoodJson)
 }
 
 // =============================================================================
@@ -518,6 +522,10 @@ internal fun UserPreferences.fromBackupMap(map: Map<String, String>): UserPrefer
         bodyDoublingEnabled = bool("bodyDoublingEnabled", bodyDoublingEnabled),
         bodyDoublingIntervalMinutes = int("bodyDoublingIntervalMinutes", bodyDoublingIntervalMinutes).coerceIn(1, 30),
         bodyDoublingSoundEnabled = bool("bodyDoublingSoundEnabled", bodyDoublingSoundEnabled),
-        bodyDoublingHaloOnly = bool("bodyDoublingHaloOnly", bodyDoublingHaloOnly)
+        bodyDoublingHaloOnly = bool("bodyDoublingHaloOnly", bodyDoublingHaloOnly),
+        schedulingRejectionsJson = str("schedulingRejectionsJson") ?: schedulingRejectionsJson,
+        boosterAffinityJson = str("boosterAffinityJson") ?: boosterAffinityJson,
+        nextUpMlStateJson = str("nextUpMlStateJson") ?: nextUpMlStateJson,
+        dailyWillpowerMoodJson = str("dailyWillpowerMoodJson") ?: dailyWillpowerMoodJson
     )
 }

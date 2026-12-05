@@ -20,12 +20,15 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.ShieldMoon
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.WarningAmber
+import java.util.Locale
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -110,9 +113,22 @@ fun FlowSpotlightHeroCard(
     onStartBreakTimer: ((Int) -> Unit)? = null,
     onLogRestBreak: ((Int) -> Unit)? = null,
     topTaskPriorityScore: Int? = null,
-    onInspectTopTaskScore: (() -> Unit)? = null
+    onInspectTopTaskScore: (() -> Unit)? = null,
+    heroSyncStatus: FlowHeroSyncStatus = FlowHeroSyncStatus.UNIFIED_RANK,
+    heroScheduledWindowLabel: String? = null,
+    activeFocusRemainingSeconds: Long? = null,
+    onSkipTask: ((String) -> Unit)? = null,
+    is2mStarterRecommended: Boolean = false,
+    heroTimeWindowBadge: String? = null,
+    heroMlReasonSummary: String? = null
 ) {
     val phaseAccent = NeuroFlowPaletteV2.accentForPhase(currentPhase)
+    val heroAccent = when (heroSyncStatus) {
+        FlowHeroSyncStatus.IN_FOCUS -> NeuroFlowPaletteV2.OptimalEmerald
+        FlowHeroSyncStatus.FOCUS_PAUSED -> NeuroFlowPaletteV2.PeakAmber
+        FlowHeroSyncStatus.SCHEDULED_NOW -> NeuroFlowPaletteV2.ReboundCyan
+        FlowHeroSyncStatus.UNIFIED_RANK -> phaseAccent
+    }
     val cardShape = RoundedCornerShape(20.dp)
 
     if (activeTakeoverSlot != null) {
@@ -367,7 +383,7 @@ fun FlowSpotlightHeroCard(
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                brush = NeuroFlowPaletteV2.specularBorderBrush(phaseAccent, 0.85f),
+                brush = NeuroFlowPaletteV2.specularBorderBrush(heroAccent, 0.85f),
                 shape = cardShape
             )
     ) {
@@ -375,7 +391,7 @@ fun FlowSpotlightHeroCard(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
-                        listOf(phaseAccent.copy(alpha = 0.10f), Color.Transparent)
+                        listOf(heroAccent.copy(alpha = 0.10f), Color.Transparent)
                     )
                 )
                 .padding(16.dp)
@@ -416,25 +432,47 @@ fun FlowSpotlightHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    val (heroIcon, heroLabel) = when {
-                        currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH ->
-                            Icons.Default.ShieldMoon to "WIND-DOWN"
-                        isTopTaskFrog ->
-                            Icons.Default.Bolt to "DAILY FROG"
-                        else ->
-                            Icons.Default.AutoAwesome to "NEXT UP"
+                    val focusTimeText = activeFocusRemainingSeconds?.let { secs ->
+                        val clamped = secs.coerceAtLeast(0L)
+                        val hrs = clamped / 3600L
+                        val mins = (clamped % 3600L) / 60L
+                        val remSecs = clamped % 60L
+                        if (hrs > 0L) {
+                            String.format(Locale.US, "%d:%02d:%02d", hrs, mins, remSecs)
+                        } else {
+                            String.format(Locale.US, "%02d:%02d", mins, remSecs)
+                        }
+                    }
+                    val (heroIcon, heroLabel) = when (heroSyncStatus) {
+                        FlowHeroSyncStatus.IN_FOCUS ->
+                            Icons.Default.Timer to (if (focusTimeText != null) "IN FOCUS · $focusTimeText" else "IN FOCUS")
+                        FlowHeroSyncStatus.FOCUS_PAUSED ->
+                            Icons.Default.Timer to (if (focusTimeText != null) "FOCUS PAUSED · $focusTimeText" else "FOCUS PAUSED")
+                        FlowHeroSyncStatus.SCHEDULED_NOW ->
+                            Icons.Default.Schedule to (if (!heroScheduledWindowLabel.isNullOrBlank()) "SCHEDULED NOW · $heroScheduledWindowLabel" else "SCHEDULED NOW")
+                        FlowHeroSyncStatus.UNIFIED_RANK -> when {
+                            currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH ->
+                                Icons.Default.ShieldMoon to "WIND-DOWN"
+                            isTopTaskFrog ->
+                                Icons.Default.Bolt to "DAILY FROG"
+                            else ->
+                                Icons.Default.AutoAwesome to "NEXT UP"
+                        }
                     }
                     Icon(
                         imageVector = heroIcon,
                         contentDescription = null,
-                        tint = phaseAccent,
+                        tint = heroAccent,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = heroLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = phaseAccent,
-                        letterSpacing = 0.9.sp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = heroAccent,
+                        letterSpacing = 0.8.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -500,6 +538,41 @@ fun FlowSpotlightHeroCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (!heroTimeWindowBadge.isNullOrBlank() || !heroMlReasonSummary.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!heroTimeWindowBadge.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NeuroFlowPaletteV2.PeakAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.PeakAmber.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = heroTimeWindowBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NeuroFlowPaletteV2.PeakAmber,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (!heroMlReasonSummary.isNullOrBlank()) {
+                        Text(
+                            text = heroMlReasonSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeuroFlowPaletteV2.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+            }
 
             val showRestCompanion = burnoutRiskState.isElevated ||
                 topTaskFatigueScore?.warningLevel == FatigueWarningLevel.HIGH_BURNOUT_RISK
@@ -644,11 +717,18 @@ fun FlowSpotlightHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val compactPrimaryLabel = when (heroSyncStatus) {
+                        FlowHeroSyncStatus.IN_FOCUS -> "Open Focus"
+                        FlowHeroSyncStatus.FOCUS_PAUSED -> "Resume"
+                        FlowHeroSyncStatus.SCHEDULED_NOW,
+                        FlowHeroSyncStatus.UNIFIED_RANK ->
+                            if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Focus"
+                    }
                     Button(
                         onClick = { onStartFocusClick(topTaskId) },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = phaseAccent,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
+                            containerColor = heroAccent,
+                            contentColor = NeuroFlowPaletteV2.onAccentColor(heroAccent)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
@@ -664,7 +744,7 @@ fun FlowSpotlightHeroCard(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Focus",
+                            text = compactPrimaryLabel,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -702,6 +782,28 @@ fun FlowSpotlightHeroCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    if (onSkipTask != null && heroSyncStatus != FlowHeroSyncStatus.IN_FOCUS) {
+                        Surface(
+                            color = NeuroFlowPaletteV2.SurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .testTag("flow_skip_hero_button")
+                                .clickable { onSkipTask(topTaskId) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipNext,
+                                    contentDescription = "Skip task and give feedback",
+                                    tint = NeuroFlowPaletteV2.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
 
                     Surface(
@@ -823,11 +925,18 @@ fun FlowSpotlightHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val fullPrimaryLabel = when (heroSyncStatus) {
+                        FlowHeroSyncStatus.IN_FOCUS -> "Open Focus"
+                        FlowHeroSyncStatus.FOCUS_PAUSED -> "Resume Focus"
+                        FlowHeroSyncStatus.SCHEDULED_NOW,
+                        FlowHeroSyncStatus.UNIFIED_RANK ->
+                            if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Start Focus"
+                    }
                     Button(
                         onClick = { onStartFocusClick(topTaskId) },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = phaseAccent,
-                            contentColor = NeuroFlowPaletteV2.onAccentColor(phaseAccent)
+                            containerColor = heroAccent,
+                            contentColor = NeuroFlowPaletteV2.onAccentColor(heroAccent)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp),
@@ -843,7 +952,7 @@ fun FlowSpotlightHeroCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (currentPhase == EnergyPhase.WIND_DOWN || currentPhase == EnergyPhase.TROUGH) "Wrap-Up" else "Start Focus",
+                            text = fullPrimaryLabel,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
                             maxLines = 1
                         )
@@ -877,10 +986,11 @@ fun FlowSpotlightHeroCard(
                             }
                         }
                     } else if (onDoorway2mStart != null) {
+                        val doorwayAccent = if (is2mStarterRecommended) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.ReboundCyan
                         Surface(
-                            color = NeuroFlowPaletteV2.SurfaceElevated,
+                            color = if (is2mStarterRecommended) doorwayAccent.copy(alpha = 0.18f) else NeuroFlowPaletteV2.SurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.45f)),
+                            border = BorderStroke(if (is2mStarterRecommended) 1.dp else 0.75.dp, doorwayAccent.copy(alpha = 0.55f)),
                             modifier = Modifier
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
@@ -894,14 +1004,14 @@ fun FlowSpotlightHeroCard(
                                 Icon(
                                     imageVector = Icons.Default.Timer,
                                     contentDescription = "2-minute doorway focus start",
-                                    tint = NeuroFlowPaletteV2.ReboundCyan,
+                                    tint = doorwayAccent,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "2m",
+                                    text = if (is2mStarterRecommended) "2m Start" else "2m",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = NeuroFlowPaletteV2.ReboundCyan
+                                    color = doorwayAccent
                                 )
                             }
                         }
@@ -924,6 +1034,27 @@ fun FlowSpotlightHeroCard(
                                     contentDescription = "Quick Focus",
                                     tint = phaseAccent,
                                     modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (onSkipTask != null && heroSyncStatus != FlowHeroSyncStatus.IN_FOCUS) {
+                        Surface(
+                            color = NeuroFlowPaletteV2.SurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.BorderSubtle),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .testTag("flow_skip_hero_button")
+                                .clickable { onSkipTask(topTaskId) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipNext,
+                                    contentDescription = "Skip task and give feedback",
+                                    tint = NeuroFlowPaletteV2.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }

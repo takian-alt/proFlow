@@ -24,6 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -46,6 +48,7 @@ import kotlin.math.roundToInt
 fun TaskScoreBreakdownSheet(
     task: TaskEntity,
     breakdown: TaskScoreBreakdown,
+    onResetMl: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -172,7 +175,10 @@ fun TaskScoreBreakdownSheet(
                 )
             }
 
-            val hasAdjustments = breakdown.fatigueAdjustment != 0.0 || breakdown.scheduleCommitmentDelta != 0.0
+            val mlDeltaRounded = breakdown.mlAdjustmentPoints.roundToInt()
+            val hasAdjustments = breakdown.fatigueAdjustment != 0.0 ||
+                breakdown.scheduleCommitmentDelta != 0.0 ||
+                mlDeltaRounded != 0
             if (hasAdjustments) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -193,6 +199,62 @@ fun TaskScoreBreakdownSheet(
                             text = "Schedule $sign$delta",
                             accent = NeuroFlowPaletteV2.ReboundCyan
                         )
+                    }
+                    if (mlDeltaRounded != 0) {
+                        val sign = if (mlDeltaRounded >= 0) "+" else ""
+                        AdjustmentChip(
+                            text = "ML Fit $sign$mlDeltaRounded",
+                            accent = if (mlDeltaRounded >= 0) NeuroFlowPaletteV2.OptimalEmerald else NeuroFlowPaletteV2.PeakAmber
+                        )
+                    }
+                }
+            }
+
+            if (!breakdown.mlReasonSummary.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeuroFlowPaletteV2.SurfaceCard,
+                    border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("score_breakdown_ml_summary")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ADAPTIVE NEXT UP INSIGHT",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = NeuroFlowPaletteV2.ReboundCyan
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = breakdown.mlReasonSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NeuroFlowThemeV2Colors.TextPrimary
+                            )
+                        }
+                        if (onResetMl != null) {
+                            TextButton(
+                                onClick = onResetMl,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.TextSecondary
+                                )
+                            }
+                        }
                     }
                 }
             }

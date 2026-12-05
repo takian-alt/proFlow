@@ -101,7 +101,9 @@ data class TaskScoreBreakdown(
     val momentumScore: Double,   // [0.0..100.0]
     val bufferedDurationMinutes: Int,
     val fatigueAdjustment: Double = 0.0,
-    val scheduleCommitmentDelta: Double = 0.0
+    val scheduleCommitmentDelta: Double = 0.0,
+    val mlAdjustmentPoints: Double = 0.0,
+    val mlReasonSummary: String? = null
 )
 
 data class TimeSlotWindow(

@@ -113,7 +113,17 @@ class InsightsViewModelV2 @Inject constructor(
                     }
                 }.toString()
 
-                val rejectionsSummary = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.formatSummaryForLlm(prefs.schedulingRejectionsJson)
+                val rejectionsSummary = buildString {
+                    append(com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.formatSummaryForLlm(prefs.schedulingRejectionsJson))
+                    val mlSummary = com.neuroflow.app.domain.ml.NextUpMlEngine.formatSummaryForLlm(
+                        mlJson = prefs.nextUpMlStateJson,
+                        moodJson = prefs.dailyWillpowerMoodJson
+                    )
+                    if (mlSummary.isNotBlank()) {
+                        if (isNotBlank()) append(" | ")
+                        append(mlSummary)
+                    }
+                }
 
                 val result = geminiAiOnlineService.conductWeeklyAuditAndDirective(
                     weeklyTelemetryJson = telemetryJson,

@@ -199,4 +199,113 @@ class FlowViewModelV2RegressionTest {
 
         coVerify(exactly = 0) { taskRepo.update(any()) }
     }
+
+    @Test
+    fun `recommendedTask matches task scheduled right now and aligns with filteredTasks head`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+
+        val nowAt1415 = LocalDate.of(2026, 4, 15).atTime(14, 15)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+        val dayStart = startOfLocalDay(nowAt1415)
+
+        val scheduledNowTask = TaskEntity(
+            id = "sched-now-vm",
+            title = "Scheduled Design Block",
+            scheduledDate = dayStart,
+            scheduledTime = 14 * 3_600_000L,
+            plannedBlockMinutes = 60,
+            priority = com.neuroflow.app.domain.model.Priority.LOW,
+            status = TaskStatus.ACTIVE
+        )
+        val urgentUnscheduledTask = TaskEntity(
+            id = "unsched-urgent-vm",
+            title = "Urgent Unscheduled Task",
+            priority = com.neuroflow.app.domain.model.Priority.HIGH,
+            isFrog = true,
+            status = TaskStatus.ACTIVE
+        )
+
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(listOf(urgentUnscheduledTask, scheduledNowTask))
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+        every { prefsDataStore.preferencesFlow } returns MutableStateFlow(UserPreferences())
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { nowAt1415 }
+        )
+
+        val state = vm.uiState.filter { !it.isLoading }.first()
+        assertEquals("sched-now-vm", state.recommendedTask?.id)
+        assertEquals("sched-now-vm", state.filteredTasks.firstOrNull()?.id)
+        assertEquals(FlowHeroSyncStatus.SCHEDULED_NOW, state.heroSyncStatus)
+        assertEquals("14:00–15:00", state.heroScheduledWindowLabel)
+    }
+
+    @Test
+    fun `skipNextUpTask immediately promotes next task activates low motivation and undoSkipNextUpTask restores`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val prefsFlow = MutableStateFlow(UserPreferences())
+
+        coEvery { prefsDataStore.saveNextUpMlStateJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(nextUpMlStateJson = firstArg())
+        }
+        coEvery { prefsDataStore.saveDailyWillpowerMoodJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(dailyWillpowerMoodJson = firstArg())
+        }
+        every { prefsDataStore.preferencesFlow } returns prefsFlow
+
+        val nowAt1000 = LocalDate.of(2026, 4, 15).atTime(10, 0)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+        val frogTask = TaskEntity(
+            id = "task-hero-1",
+            title = "Write quarterly investor memo",
+            isFrog = true,
+            priority = com.neuroflow.app.domain.model.Priority.HIGH,
+            quadrant = com.neuroflow.app.domain.model.Quadrant.DO_FIRST,
+            plannedBlockMinutes = 60,
+            status = TaskStatus.ACTIVE
+        )
+        val secondTask = TaskEntity(
+            id = "task-next-2",
+            title = "Review pull request",
+            priority = com.neuroflow.app.domain.model.Priority.MEDIUM,
+            plannedBlockMinutes = 20,
+            status = TaskStatus.ACTIVE
+        )
+
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(listOf(frogTask, secondTask))
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { nowAt1000 }
+        )
+
+        val initialState = vm.uiState.filter { !it.isLoading }.first()
+        assertEquals("task-hero-1", initialState.recommendedTask?.id)
+
+        vm.skipNextUpTask(frogTask, com.neuroflow.app.domain.ml.SkipReason.FEELING_LAZY)
+        advanceUntilIdle()
+
+        val afterSkipState = vm.uiState.filter { !it.isLoading && it.lastSkippedTaskUndoAvailable }.first()
+        assertEquals("task-next-2", afterSkipState.recommendedTask?.id)
+        assertTrue(afterSkipState.psychologicalState.isLowMotivationMode)
+        assertEquals(1, afterSkipState.mlSignalCount)
+
+        vm.undoSkipNextUpTask()
+        advanceUntilIdle()
+
+        val afterUndoState = vm.uiState.filter { !it.isLoading && !it.lastSkippedTaskUndoAvailable }.first()
+        assertEquals("task-hero-1", afterUndoState.recommendedTask?.id)
+        assertEquals(0, afterUndoState.mlSignalCount)
+    }
 }

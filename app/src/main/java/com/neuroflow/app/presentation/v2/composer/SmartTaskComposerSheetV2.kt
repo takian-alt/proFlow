@@ -59,7 +59,9 @@ import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.Recurrence
+import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.ml.TaskTimeWindowResolver
 import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.DailyCircadianSummary
@@ -171,6 +173,7 @@ fun SmartTaskComposerSheetV2(
     var userDeadlineTimeOverride by remember(existingTask) { mutableStateOf<Long?>(null) }
     var deadlineTimeCleared by remember(existingTask) { mutableStateOf(false) }
     var isScheduleLocked by remember(existingTask) { mutableStateOf(existingTask?.isScheduleLocked ?: false) }
+    var userTimeWindowOverride by remember(existingTask) { mutableStateOf<TaskTimeWindow?>(null) }
     var description by remember(existingTask) { mutableStateOf(existingTask?.description ?: "") }
     var selectedGoalId by remember(existingTask) { mutableStateOf(existingTask?.goalId) }
     var selectedDependencyIds by remember(existingTask) {
@@ -277,6 +280,11 @@ fun SmartTaskComposerSheetV2(
             .distinctBy { it.lowercase() }
     }
 
+    val effectiveTimeWindow = userTimeWindowOverride
+        ?: existingTask?.timeWindow?.takeIf { it != TaskTimeWindow.ANYTIME }
+        ?: TaskTimeWindowResolver.inferWindowFromKeywords(rawInput, description)
+        ?: TaskTimeWindow.ANYTIME
+
     val hasManualOverrides = userDurationOverride != null ||
         userEnergyOverride != null ||
         userPriorityOverride != null ||
@@ -286,7 +294,8 @@ fun SmartTaskComposerSheetV2(
         userScheduledDateOverride != null ||
         userScheduledTimeOverride != null ||
         userDeadlineDateOverride != null ||
-        userDeadlineTimeOverride != null
+        userDeadlineTimeOverride != null ||
+        userTimeWindowOverride != null
 
     val effectiveReminderCategory = reminderCategoryOverride ?: inferredReminder.category
     val effectiveReminderDate = reminderDateOverride ?: inferredReminder.eventDateMillis ?: (todayStart + ONE_DAY_MILLIS)
@@ -378,6 +387,7 @@ fun SmartTaskComposerSheetV2(
         scheduledTimeCleared = false
         deadlineDateCleared = false
         deadlineTimeCleared = false
+        userTimeWindowOverride = null
         excludedTags = emptySet()
     }
 
@@ -465,6 +475,7 @@ fun SmartTaskComposerSheetV2(
                 ifThenPlan = ifThenPlan.trim(),
                 isAnxietyTask = isAnxietyTask,
                 isPublicCommitment = isPublicCommitment,
+                timeWindow = effectiveTimeWindow,
                 schedulingCategory = if (effectiveTags != existingTask.tags) null else existingTask.schedulingCategory,
                 updatedAt = System.currentTimeMillis()
             )
@@ -496,7 +507,8 @@ fun SmartTaskComposerSheetV2(
                 waitingFor = waitingFor.trim(),
                 ifThenPlan = ifThenPlan.trim(),
                 isAnxietyTask = isAnxietyTask,
-                isPublicCommitment = isPublicCommitment
+                isPublicCommitment = isPublicCommitment,
+                timeWindow = effectiveTimeWindow
             )
         }
         onSave(taskToSave)
@@ -1026,7 +1038,9 @@ fun SmartTaskComposerSheetV2(
                             onWaitingForChange = { waitingFor = it },
                             onIfThenPlanChange = { ifThenPlan = it },
                             onToggleAnxietyTask = { isAnxietyTask = it },
-                            onTogglePublicCommitment = { isPublicCommitment = it }
+                            onTogglePublicCommitment = { isPublicCommitment = it },
+                            effectiveTimeWindow = effectiveTimeWindow,
+                            onSelectTimeWindow = { userTimeWindowOverride = it }
                         )
                     }
                 }

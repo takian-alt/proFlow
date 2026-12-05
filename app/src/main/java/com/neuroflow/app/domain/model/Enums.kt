@@ -72,3 +72,12 @@ enum class RewardTier(val unlockMinutes: Int, val taskThreshold: Int) {
     EARNED(30, 5),
     FULL(Int.MAX_VALUE, Int.MAX_VALUE)
 }
+
+enum class TaskTimeWindow(val shortLabel: String) {
+    ANYTIME("Anytime"),
+    MORNING("Morning"),
+    DAYTIME_BEFORE_EVENING("Before Evening"),
+    AFTERNOON("Afternoon"),
+    EVENING_ONLY("Evening Only"),
+    NIGHT("Night")
+}
