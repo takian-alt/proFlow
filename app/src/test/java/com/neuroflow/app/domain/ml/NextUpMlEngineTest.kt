@@ -5,6 +5,8 @@ import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskTimeWindow
+import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.model.TaskWorkContext
 import com.neuroflow.app.domain.service.CircadianSnapshot
 import com.neuroflow.app.domain.service.EnergyPhase
 import org.junit.Assert.assertEquals
@@ -620,5 +622,182 @@ class NextUpMlEngineTest {
             contextSnapshot = atDeskCtx
         )
         assertTrue("Repeated WRONG_CONTEXT skips under AT_DESK should learn incompatibility", evalCustomAtDesk.isHiddenByContextPreset)
+    }
+
+    @Test
+    fun `weighted context resolver disambiguates technical store-market-call phrases and enforces strict Out and About filtering`() {
+        val now = epochAt(2026, 4, 15, 11, 0)
+        val emptyState = NextUpMlEngine.emptyState()
+        val psych = NextUpMlEngine.computePsychologicalState(emptyState, "", now, zone)
+        val outCtx = MlContextSnapshot(activeWorkContext = WorkContextPreset.OUT_AND_ABOUT)
+        val deskCtx = MlContextSnapshot(activeWorkContext = WorkContextPreset.AT_DESK)
+
+        val dataStoreBug = TaskEntity(
+            id = "disambig-datastore",
+            title = "Fix data store bug",
+            tags = "coding"
+        )
+        val stockMarketReport = TaskEntity(
+            id = "disambig-market",
+            title = "Stock market analysis",
+            taskType = TaskType.ANALYTICAL
+        )
+        val apiCallDebug = TaskEntity(
+            id = "disambig-apicall",
+            title = "Debug API call timeout",
+            tags = "coding"
+        )
+        val groceriesTask = TaskEntity(
+            id = "out-groceries",
+            title = "Buy milk at grocery store",
+            tags = "errands"
+        )
+        val walkingTask = TaskEntity(
+            id = "out-walk",
+            title = "Morning walk",
+            tags = "walking"
+        )
+        val phoneCallTask = TaskEntity(
+            id = "out-call",
+            title = "Call dentist about appointment",
+            tags = "calls"
+        )
+        val mobileTask = TaskEntity(
+            id = "out-mobile",
+            title = "Send voice memo update",
+            tags = "mobile"
+        )
+        val zoomCallTask = TaskEntity(
+            id = "desk-zoom",
+            title = "Zoom call for architecture review",
+            tags = "meetings"
+        )
+        val homeChoreTask = TaskEntity(
+            id = "home-laundry",
+            title = "Do laundry and fold clothes",
+            tags = "chores"
+        )
+        val neutralBrainstormTask = TaskEntity(
+            id = "neutral-q4",
+            title = "Think about Q4 roadmap",
+            taskType = TaskType.GENERAL
+        )
+
+        fun eval(task: TaskEntity, ctx: MlContextSnapshot) = NextUpMlEngine.evaluateTask(
+            task = task,
+            mlState = emptyState,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = ctx
+        )
+
+        // Technical compound disambiguators resolve to At Desk, NOT Out & About
+        assertEquals(WorkContextPreset.AT_DESK, TaskContextResolver.inferKeywordContext(dataStoreBug))
+        assertEquals(WorkContextPreset.AT_DESK, TaskContextResolver.inferKeywordContext(stockMarketReport))
+        assertEquals(WorkContextPreset.AT_DESK, TaskContextResolver.inferKeywordContext(apiCallDebug))
+        assertTrue("data store bug must be hidden in Out & About", eval(dataStoreBug, outCtx).isHiddenByContextPreset)
+        assertFalse("data store bug must stay visible At Desk", eval(dataStoreBug, deskCtx).isHiddenByContextPreset)
+        assertTrue("stock market analysis must be hidden in Out & About", eval(stockMarketReport, outCtx).isHiddenByContextPreset)
+        assertTrue("API call bug must be hidden in Out & About", eval(apiCallDebug, outCtx).isHiddenByContextPreset)
+
+        // Out & About keeps errands, outdoor/walking, calls, and mobile tasks
+        assertFalse("Grocery errand must stay visible Out & About", eval(groceriesTask, outCtx).isHiddenByContextPreset)
+        assertFalse("Morning walk must stay visible Out & About", eval(walkingTask, outCtx).isHiddenByContextPreset)
+        assertFalse("Phone call must stay visible Out & About", eval(phoneCallTask, outCtx).isHiddenByContextPreset)
+        assertFalse("Mobile task must stay visible Out & About", eval(mobileTask, outCtx).isHiddenByContextPreset)
+        // Phone calls also stay compatible At Desk
+        assertFalse("Phone call should stay compatible At Desk too", eval(phoneCallTask, deskCtx).isHiddenByContextPreset)
+
+        // Strict Out & About hides video meetings, home chores, and unclassified neutral tasks
+        assertTrue("Zoom architecture call must be hidden in Out & About", eval(zoomCallTask, outCtx).isHiddenByContextPreset)
+        assertTrue("Home laundry chore must be hidden in Out & About", eval(homeChoreTask, outCtx).isHiddenByContextPreset)
+        assertTrue("Neutral untagged task must be hidden in Out & About", eval(neutralBrainstormTask, outCtx).isHiddenByContextPreset)
+    }
+
+    @Test
+    fun `explicit TaskWorkContext override stays pinned across presets and resists learned mismatches`() {
+        val now = epochAt(2026, 4, 15, 11, 0)
+        val deskTaskPinnedAnywhere = TaskEntity(
+            id = "pin-anywhere",
+            title = "Review SQL schema notes",
+            tags = "coding",
+            workContext = TaskWorkContext.ANYWHERE
+        )
+        val technicalTaskPinnedOut = TaskEntity(
+            id = "pin-out",
+            title = "Check server status on phone",
+            tags = "coding",
+            workContext = TaskWorkContext.OUT_AND_ABOUT
+        )
+
+        var trained = NextUpMlEngine.emptyState()
+        val outCtx = MlContextSnapshot(activeWorkContext = WorkContextPreset.OUT_AND_ABOUT)
+        val deskCtx = MlContextSnapshot(activeWorkContext = WorkContextPreset.AT_DESK)
+        val quietCtx = MlContextSnapshot(activeWorkContext = WorkContextPreset.LOW_NOISE)
+
+        // Even after repeated WRONG_CONTEXT skips, explicit Anywhere remains visible
+        repeat(3) { idx ->
+            trained = NextUpMlEngine.recordSkip(
+                mlState = trained,
+                task = deskTaskPinnedAnywhere,
+                reason = SkipReason.WRONG_CONTEXT,
+                availableEnergy = 75,
+                phase = EnergyPhase.PEAK,
+                nowMillis = now + idx * 60_000L,
+                zoneId = zone,
+                contextSnapshot = outCtx
+            )
+        }
+        val psych = NextUpMlEngine.computePsychologicalState(trained, "", now, zone)
+
+        val evalPinnedAnywhereOut = NextUpMlEngine.evaluateTask(
+            task = deskTaskPinnedAnywhere,
+            mlState = trained,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 3_600_000L,
+            zoneId = zone,
+            contextSnapshot = outCtx
+        )
+        val evalPinnedAnywhereQuiet = NextUpMlEngine.evaluateTask(
+            task = deskTaskPinnedAnywhere,
+            mlState = trained,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 3_600_000L,
+            zoneId = zone,
+            contextSnapshot = quietCtx
+        )
+        assertFalse("Pinned Anywhere task must stay visible in Out & About", evalPinnedAnywhereOut.isHiddenByContextPreset)
+        assertEquals("Pinned: Anywhere", evalPinnedAnywhereOut.contextResolution.badgeLabel)
+        assertFalse("Pinned Anywhere task must stay visible in Low Noise", evalPinnedAnywhereQuiet.isHiddenByContextPreset)
+
+        val evalPinnedOutInOut = NextUpMlEngine.evaluateTask(
+            task = technicalTaskPinnedOut,
+            mlState = trained,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = outCtx
+        )
+        val evalPinnedOutInDesk = NextUpMlEngine.evaluateTask(
+            task = technicalTaskPinnedOut,
+            mlState = trained,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone,
+            contextSnapshot = deskCtx
+        )
+        assertFalse("Pinned Out & About task must stay visible in Out & About", evalPinnedOutInOut.isHiddenByContextPreset)
+        assertTrue("Pinned Out & About task must be hidden At Desk", evalPinnedOutInDesk.isHiddenByContextPreset)
     }
 }

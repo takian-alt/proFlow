@@ -559,6 +559,12 @@ val MIGRATION_29_30 = object : Migration(29, 30) {
     }
 }
 
+val MIGRATION_30_31 = object : Migration(30, 31) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `tasks` ADD COLUMN `workContext` TEXT NOT NULL DEFAULT 'AUTO'")
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -578,7 +584,7 @@ val MIGRATION_29_30 = object : Migration(29, 30) {
         ProtectedSlotEntity::class,
         EventReminderEntity::class
     ],
-    version = 30,
+    version = 31,
     exportSchema = true
 )
 @TypeConverters(Converters::class)

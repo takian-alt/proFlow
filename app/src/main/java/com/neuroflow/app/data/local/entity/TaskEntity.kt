@@ -10,6 +10,7 @@ import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.model.TaskWorkContext
 import java.util.UUID
 
 @Entity(
@@ -125,7 +126,10 @@ data class TaskEntity(
     val goalSortOrder: Int = 0,
 
     // Preferred / real-world time-of-day window for smart Next Up ranking & rescheduling
-    val timeWindow: TaskTimeWindow = TaskTimeWindow.ANYTIME
+    val timeWindow: TaskTimeWindow = TaskTimeWindow.ANYTIME,
+
+    // Explicit place-context override (AUTO uses weighted inference + learned context affinity)
+    val workContext: TaskWorkContext = TaskWorkContext.AUTO
 ) {
     fun isSyntheticFocusTask(): Boolean = id == TASK_UNTRACKED_FOCUS
 

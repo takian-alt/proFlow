@@ -209,4 +209,30 @@ class RoomMigrationTest {
             db.close()
         }
     }
+
+    @Test
+    fun `migration 30 to 31 adds workContext column defaulting to AUTO for existing tasks`() {
+        val db = createInMemoryDb(30) { database ->
+            database.execSQL("""
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    timeWindow TEXT NOT NULL DEFAULT 'ANYTIME'
+                )
+            """.trimIndent())
+        }
+        try {
+            db.execSQL("INSERT INTO tasks (id, title, timeWindow) VALUES ('t1', 'Legacy task', 'ANYTIME')")
+
+            MIGRATION_30_31.migrate(db)
+
+            val cursor = db.query("SELECT title, workContext FROM tasks WHERE id = 't1'")
+            assertTrue("Existing task must be preserved across migration 30->31", cursor.moveToFirst())
+            assertEquals("Legacy task", cursor.getString(0))
+            assertEquals("AUTO", cursor.getString(1))
+            cursor.close()
+        } finally {
+            db.close()
+        }
+    }
 }

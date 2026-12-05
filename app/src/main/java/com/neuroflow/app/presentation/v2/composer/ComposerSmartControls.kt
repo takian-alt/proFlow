@@ -9,17 +9,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.EventNote
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
@@ -40,6 +44,7 @@ import com.neuroflow.app.data.local.entity.localTimeOfDayOffset
 import com.neuroflow.app.data.local.entity.startOfLocalDay
 import com.neuroflow.app.domain.assistant.RecommendedSlotProposal
 import com.neuroflow.app.domain.inference.InferredTaskMetadata
+import com.neuroflow.app.domain.ml.WorkContextPreset
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.Quadrant
@@ -47,6 +52,7 @@ import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.model.TaskType
+import com.neuroflow.app.domain.model.TaskWorkContext
 import com.neuroflow.app.domain.scheduler.DependencyGraphResolver
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
@@ -207,7 +213,10 @@ fun ComposerDeterministicSummaryBar(
     onToggleFrog: () -> Unit,
     onRemoveTag: (String) -> Unit,
     onResetAuto: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    effectiveWorkContext: TaskWorkContext = TaskWorkContext.AUTO,
+    inferredAutoContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
+    onCycleWorkContext: () -> Unit = {}
 ) {
     val todayStart = remember { startOfLocalDay(System.currentTimeMillis()) }
     val isTodaySelected = effectiveScheduledDate != null
@@ -445,20 +454,70 @@ fun ComposerDeterministicSummaryBar(
             }
         }
 
-        // Secondary active metadata badges (only shown when non-default or tags exist)
-        val hasSecondaryBadges = effectivePriority != Priority.MEDIUM ||
-            effectiveFrog ||
-            effectiveRecurrence != Recurrence.NONE ||
-            effectiveDeadlineDate != null ||
-            allActiveTags.isNotEmpty()
-
-        if (hasSecondaryBadges) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Place Context quick pill + secondary active metadata badges
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val resolvedPresetForVisual = when (effectiveWorkContext) {
+                TaskWorkContext.AUTO -> inferredAutoContext
+                TaskWorkContext.ANYWHERE -> WorkContextPreset.ANYWHERE
+                TaskWorkContext.AT_DESK -> WorkContextPreset.AT_DESK
+                TaskWorkContext.OUT_AND_ABOUT -> WorkContextPreset.OUT_AND_ABOUT
+                TaskWorkContext.LOW_NOISE -> WorkContextPreset.LOW_NOISE
+            }
+            val contextIcon = when (resolvedPresetForVisual) {
+                WorkContextPreset.ANYWHERE -> Icons.Default.Public
+                WorkContextPreset.AT_DESK -> Icons.Default.Laptop
+                WorkContextPreset.OUT_AND_ABOUT -> Icons.AutoMirrored.Filled.DirectionsWalk
+                WorkContextPreset.LOW_NOISE -> Icons.AutoMirrored.Filled.VolumeOff
+            }
+            val contextTint = when (resolvedPresetForVisual) {
+                WorkContextPreset.ANYWHERE -> NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                WorkContextPreset.AT_DESK -> NeuroFlowPaletteV2.ReboundCyan
+                WorkContextPreset.OUT_AND_ABOUT -> NeuroFlowPaletteV2.OptimalEmerald
+                WorkContextPreset.LOW_NOISE -> NeuroFlowPaletteV2.PeakAmber
+            }
+            val isPinnedContext = effectiveWorkContext != TaskWorkContext.AUTO
+            val contextChipText = if (isPinnedContext) {
+                effectiveWorkContext.shortLabel
+            } else {
+                "Auto · ${inferredAutoContext.label}"
+            }
+            Surface(
+                onClick = onCycleWorkContext,
+                shape = RoundedCornerShape(50),
+                color = if (isPinnedContext) contextTint.copy(alpha = 0.16f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                border = BorderStroke(
+                    0.85.dp,
+                    if (isPinnedContext) contextTint.copy(alpha = 0.55f) else NeuroFlowThemeV2Colors.SlateBorder
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("composer_context_summary_pill")
             ) {
-                if (effectivePriority != Priority.MEDIUM) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = contextIcon,
+                        contentDescription = "Cycle place context",
+                        tint = contextTint,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = contextChipText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isPinnedContext) contextTint else NeuroFlowThemeV2Colors.TextPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (effectivePriority != Priority.MEDIUM) {
                     val pColor = if (effectivePriority == Priority.HIGH) NeuroFlowThemeV2Colors.RoseCoral else NeuroFlowThemeV2Colors.SageGreen
                     Surface(
                         onClick = onCyclePriority,
@@ -550,7 +609,6 @@ fun ComposerDeterministicSummaryBar(
                     }
                 }
             }
-        }
     }
 }
 
@@ -818,7 +876,10 @@ fun ComposerManualOptionsSection(
     onToggleAnxietyTask: (Boolean) -> Unit,
     onTogglePublicCommitment: (Boolean) -> Unit,
     effectiveTimeWindow: TaskTimeWindow = TaskTimeWindow.ANYTIME,
-    onSelectTimeWindow: (TaskTimeWindow) -> Unit = {}
+    onSelectTimeWindow: (TaskTimeWindow) -> Unit = {},
+    effectiveWorkContext: TaskWorkContext = TaskWorkContext.AUTO,
+    inferredAutoContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
+    onSelectWorkContext: (TaskWorkContext) -> Unit = {}
 ) {
     var showTagCatalogGuide by remember { mutableStateOf(false) }
 
@@ -983,6 +1044,44 @@ fun ComposerManualOptionsSection(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("composer_time_window_${win.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Place Context",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary
+                        )
+                        if (effectiveWorkContext == TaskWorkContext.AUTO) {
+                            Text(
+                                text = "Auto: ${inferredAutoContext.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TaskWorkContext.entries.forEach { ctx ->
+                            FilterChip(
+                                selected = effectiveWorkContext == ctx,
+                                onClick = { onSelectWorkContext(ctx) },
+                                label = { Text(ctx.shortLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("composer_work_context_${ctx.name.lowercase()}")
                             )
                         }
                     }

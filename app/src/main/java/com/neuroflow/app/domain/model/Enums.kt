@@ -81,3 +81,11 @@ enum class TaskTimeWindow(val shortLabel: String) {
     EVENING_ONLY("Evening Only"),
     NIGHT("Night")
 }
+
+enum class TaskWorkContext(val shortLabel: String) {
+    AUTO("Auto"),
+    ANYWHERE("Anywhere"),
+    AT_DESK("At Desk"),
+    OUT_AND_ABOUT("Out & About"),
+    LOW_NOISE("Low Noise")
+}
