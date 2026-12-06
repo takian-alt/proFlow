@@ -7,6 +7,8 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neuroflow.app.MainActivity
+import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.domain.model.HyperFocusSessionMode
 import com.neuroflow.app.feature.hyperfocus.data.AppCatalogRepository
 import com.neuroflow.app.feature.hyperfocus.data.GateGrantSource
@@ -48,7 +50,8 @@ class HyperFocusHomeViewModel @Inject constructor(
     private val systemExempt: SystemExempt,
     private val gateRequestLogger: GateRequestLogger,
     private val realHomeResolver: RealHomeResolver,
-    private val badgeManager: com.neuroflow.app.data.badge.NotificationBadgeManager? = null
+    private val badgeManager: com.neuroflow.app.data.badge.NotificationBadgeManager? = null,
+    private val taskRepository: TaskRepository? = null
 ) : ViewModel() {
 
     val badgeCounts: StateFlow<Map<String, Int>> = badgeManager?.badgeCounts ?: MutableStateFlow(emptyMap())
@@ -96,9 +99,12 @@ class HyperFocusHomeViewModel @Inject constructor(
             }
         }
 
+    private val allTasksFlow = taskRepository?.observeAll() ?: flowOf(emptyList<TaskEntity>())
+
     val state: StateFlow<HomeSurfaceState> =
-        combine(hyperFocusDataStore.flow, countdownTickFlow, labels) { prefs, now, known ->
+        combine(hyperFocusDataStore.flow, countdownTickFlow, labels, allTasksFlow) { prefs, now, known, allTasks ->
             val elapsed = runCatching { SystemClock.elapsedRealtime() }.getOrNull()
+            val progress = projectLockedTasks(prefs, allTasks)
             homeSurfaceStateOf(
                 prefs = prefs,
                 labels = known,
@@ -107,7 +113,10 @@ class HyperFocusHomeViewModel @Inject constructor(
                 systemExempt = SystemExempt.STATIC,
                 selfPackage = context.packageName,
                 nowMillis = now,
-                nowElapsedRealtimeMillis = elapsed
+                nowElapsedRealtimeMillis = elapsed,
+                lockedTasks = progress.tasks,
+                completedLockedCount = progress.completedCount,
+                totalLockedTarget = progress.totalTarget
             )
         }
             .distinctUntilChanged()
@@ -121,6 +130,11 @@ class HyperFocusHomeViewModel @Inject constructor(
         viewModelScope.launch {
             val prefs = runCatching { hyperFocusDataStore.current() }.getOrNull() ?: return@launch
             if (!prefs.isActive) return@launch
+            if (prefs.sessionMode == HyperFocusSessionMode.TASK_BASED) {
+                runCatching { hyperFocusManager.onTaskCompleted() }
+                val updatedPrefs = runCatching { hyperFocusDataStore.current() }.getOrNull()
+                if (updatedPrefs != null && !updatedPrefs.isActive) return@launch
+            }
             if (prefs.essentialPackages.isNotEmpty()) {
                 val missing = prefs.essentialPackages.filterNot { it in labels.value }
                 if (missing.isNotEmpty()) {
@@ -181,10 +195,13 @@ class HyperFocusHomeViewModel @Inject constructor(
         viewModelScope.launch { appCatalogRepository.launch(packageName) }
     }
 
-    fun openNeuroFlow() {
+    fun openNeuroFlow(taskId: String? = null) {
         runCatching {
             val intent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (!taskId.isNullOrBlank()) {
+                    putExtra("taskId", taskId)
+                }
             }
             context.startActivity(intent)
         }

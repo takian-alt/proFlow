@@ -358,5 +358,100 @@ class HyperFocusManagerTest : StringSpec({
             coVerify(exactly = 0) { hyperFocusDataStore.update(any()) }
         }
     }
+
+    "onTaskCompleted immediately deactivates session once all locked tasks are completed" {
+        runTest {
+            val prefs = HyperFocusPreferences(
+                isActive = true,
+                sessionId = "session-auto-unlock",
+                sessionMode = com.neuroflow.app.domain.model.HyperFocusSessionMode.TASK_BASED,
+                dailyTaskTarget = 2,
+                lockedTaskIds = setOf("task-1", "task-2"),
+                strictLockEnabled = true
+            )
+            coEvery { hyperFocusDataStore.current() } returns prefs
+            coEvery { taskRepository.getAllTasks() } returns listOf(
+                com.neuroflow.app.data.local.entity.TaskEntity(
+                    id = "task-1",
+                    title = "Draft spec",
+                    status = com.neuroflow.app.domain.model.TaskStatus.COMPLETED
+                ),
+                com.neuroflow.app.data.local.entity.TaskEntity(
+                    id = "task-2",
+                    title = "Ship build",
+                    status = com.neuroflow.app.domain.model.TaskStatus.COMPLETED
+                )
+            )
+
+            manager.onTaskCompleted()
+
+            val updateSlot = slot<(HyperFocusPreferences) -> HyperFocusPreferences>()
+            coVerify(exactly = 1) { hyperFocusDataStore.update(capture(updateSlot)) }
+            val after = updateSlot.captured(prefs)
+            after.isActive shouldBe false
+            after.state shouldBe com.neuroflow.app.domain.model.HyperFocusState.INACTIVE
+            coVerify(exactly = 1) { unlockCodeRepository.deleteSessionCodes("session-auto-unlock") }
+        }
+    }
+
+    "onTaskCompleted keeps session active and upgrades reward tier on partial locked task completion" {
+        runTest {
+            val prefs = HyperFocusPreferences(
+                isActive = true,
+                sessionId = "session-partial",
+                sessionMode = com.neuroflow.app.domain.model.HyperFocusSessionMode.TASK_BASED,
+                dailyTaskTarget = 3,
+                lockedTaskIds = setOf("task-1", "task-2", "task-3"),
+                currentTier = RewardTier.NONE
+            )
+            coEvery { hyperFocusDataStore.current() } returns prefs
+            coEvery { taskRepository.getAllTasks() } returns listOf(
+                com.neuroflow.app.data.local.entity.TaskEntity(
+                    id = "task-1",
+                    title = "Done one",
+                    status = com.neuroflow.app.domain.model.TaskStatus.COMPLETED
+                ),
+                com.neuroflow.app.data.local.entity.TaskEntity(
+                    id = "task-2",
+                    title = "Still active",
+                    status = com.neuroflow.app.domain.model.TaskStatus.ACTIVE
+                ),
+                com.neuroflow.app.data.local.entity.TaskEntity(
+                    id = "task-3",
+                    title = "Still active two",
+                    status = com.neuroflow.app.domain.model.TaskStatus.ACTIVE
+                )
+            )
+
+            manager.onTaskCompleted()
+
+            val updateSlot = slot<(HyperFocusPreferences) -> HyperFocusPreferences>()
+            coVerify(exactly = 1) { hyperFocusDataStore.update(capture(updateSlot)) }
+            val after = updateSlot.captured(prefs)
+            after.isActive shouldBe true
+            (after.currentTier.ordinal > RewardTier.NONE.ordinal) shouldBe true
+            coVerify(exactly = 0) { unlockCodeRepository.deleteSessionCodes(any()) }
+        }
+    }
+
+    "onTaskCompleted auto-deactivates legacy sessions already stuck in FULL_REWARD_PENDING" {
+        runTest {
+            val prefs = HyperFocusPreferences(
+                isActive = true,
+                sessionId = "session-legacy-pending",
+                state = com.neuroflow.app.domain.model.HyperFocusState.FULL_REWARD_PENDING,
+                sessionMode = com.neuroflow.app.domain.model.HyperFocusSessionMode.TASK_BASED,
+                dailyTaskTarget = 1
+            )
+            coEvery { hyperFocusDataStore.current() } returns prefs
+
+            manager.onTaskCompleted()
+
+            val updateSlot = slot<(HyperFocusPreferences) -> HyperFocusPreferences>()
+            coVerify(exactly = 1) { hyperFocusDataStore.update(capture(updateSlot)) }
+            updateSlot.captured(prefs).isActive shouldBe false
+            coVerify(exactly = 1) { unlockCodeRepository.deleteSessionCodes("session-legacy-pending") }
+        }
+    }
 })
 

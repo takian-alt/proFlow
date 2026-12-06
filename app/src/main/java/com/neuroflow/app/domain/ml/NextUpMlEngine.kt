@@ -995,6 +995,139 @@ object NextUpMlEngine {
     }
 
     /**
+     * Bidirectional ML bridge (Plan Schedule Feedback -> Next Up ML):
+     * Transfers explicit thumbs-up / thumbs-down scheduling feedback from Plan into Next Up's
+     * Bayesian affinity buckets, sparse feature crosses, and AdaGrad weights anchored to the
+     * rated slot's hour and day-type. Uses attenuated transfer weights (0.65 positive / 0.70 negative)
+     * without imposing a Flow task cooldown or inflating Next Up skip telemetry.
+     */
+    fun recordSchedulingFeedbackSignal(
+        mlState: NextUpMlState,
+        task: TaskEntity,
+        slotHour: Int,
+        slotDayEpochMillis: Long = System.currentTimeMillis(),
+        isNegative: Boolean,
+        reasonTag: String? = null,
+        activeWorkContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
+        availableEnergy: Int = 60,
+        phase: EnergyPhase? = null,
+        moodJson: String? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+        wakeHour: Int = 7,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): NextUpMlState {
+        val normalizedTag = reasonTag?.trim()?.uppercase().orEmpty()
+        // Only transfer overlapping time, energy, and place signals (not pure block-length requests).
+        if (isNegative && normalizedTag.isNotEmpty() &&
+            normalizedTag !in setOf("TOO_EARLY", "TOO_LATE", "TOO_LOW_ENERGY", "WRONG_CONTEXT", "ROUTINE_CONFLICT")
+        ) {
+            return mlState
+        }
+
+        val clampedHour = slotHour.coerceIn(0, 23)
+        val slotDate = Instant.ofEpochMilli(slotDayEpochMillis).atZone(zoneId).toLocalDate()
+        val slotEpochMillis = slotDate.atTime(clampedHour, 0).atZone(zoneId).toInstant().toEpochMilli()
+
+        val inferredPhase = phase ?: inferPhaseForSlotHour(clampedHour, wakeHour)
+        val effectivePhase = if (isNegative && normalizedTag == "TOO_LOW_ENERGY" &&
+            inferredPhase !in setOf(EnergyPhase.DIP, EnergyPhase.WIND_DOWN, EnergyPhase.TROUGH)
+        ) {
+            EnergyPhase.DIP
+        } else {
+            inferredPhase
+        }
+        val effectiveEnergy = if (isNegative && normalizedTag == "TOO_LOW_ENERGY") {
+            minOf(availableEnergy, 35)
+        } else {
+            availableEnergy
+        }
+
+        val psych = computePsychologicalState(mlState, moodJson, nowMillis, zoneId)
+        val windowResolution = TaskTimeWindowResolver.resolveForTask(
+            task = task,
+            nowMillis = slotEpochMillis,
+            wakeHour = wakeHour,
+            learnedWindow = inferLearnedTimeWindow(task, mlState, nowMillis),
+            zoneId = zoneId
+        )
+        val features = extractFeatures(
+            task = task,
+            windowResolution = windowResolution,
+            psychState = psych,
+            availableEnergy = effectiveEnergy,
+            phase = effectivePhase,
+            fatigueScore = if (isNegative && normalizedTag == "TOO_LOW_ENERGY") 65.0 else 25.0,
+            dayProgressRatio = ((clampedHour - wakeHour).coerceAtLeast(0) / 16.0).coerceIn(0.0, 1.0),
+            nowMillis = slotEpochMillis,
+            zoneId = zoneId
+        )
+        val contextSnapshot = MlContextSnapshot(activeWorkContext = activeWorkContext)
+        val crossKeys = extractCrossKeys(task, psych, slotEpochMillis, zoneId, contextSnapshot)
+        val (crossLogit, _, _) = evaluateCrosses(crossKeys, mlState.crossWeights, nowMillis)
+
+        val learningWeight = if (isNegative) 0.70 else 0.65
+        val targetReward = if (isNegative) 0.12 else 0.90
+
+        val (nextWeights, nextDiag, predErr) = updateAdaGrad(
+            weights = mlState.weights,
+            diagGradSq = mlState.diagGradSq,
+            features = features,
+            extraLogit = crossLogit,
+            targetReward = targetReward,
+            learningWeight = learningWeight
+        )
+        val nextCrossWeights = updateCrossWeightsSingle(
+            current = mlState.crossWeights,
+            keys = crossKeys,
+            err = predErr,
+            learningWeight = learningWeight,
+            nowMillis = nowMillis
+        )
+
+        val trainContext = activeWorkContext != WorkContextPreset.ANYWHERE &&
+            (normalizedTag == "WRONG_CONTEXT" || !isNegative)
+        val contextWeight = when {
+            !trainContext -> 0.0
+            normalizedTag == "WRONG_CONTEXT" -> 1.15
+            else -> 0.55
+        }
+        val nextBuckets = updateBayesianBuckets(
+            buckets = mlState.bayesianBuckets,
+            task = task,
+            phase = effectivePhase,
+            isPositive = !isNegative,
+            weight = learningWeight,
+            nowMillis = nowMillis,
+            zoneId = zoneId,
+            contextPresetForAffinity = if (trainContext) activeWorkContext else null,
+            contextAffinityWeight = contextWeight,
+            slotEpochMillis = slotEpochMillis
+        )
+
+        return mlState.copy(
+            weights = nextWeights,
+            diagGradSq = nextDiag,
+            totalSignals = mlState.totalSignals + 1,
+            positiveSignals = mlState.positiveSignals + if (!isNegative) 1 else 0,
+            skipSignals = mlState.skipSignals + if (isNegative) 1 else 0,
+            bayesianBuckets = nextBuckets,
+            crossWeights = nextCrossWeights
+        )
+    }
+
+    private fun inferPhaseForSlotHour(slotHour: Int, wakeHour: Int): EnergyPhase {
+        val hoursSinceWake = ((slotHour - wakeHour) + 24) % 24
+        return when {
+            hoursSinceWake in 0..1 -> EnergyPhase.MORNING_RAMP
+            hoursSinceWake in 2..5 -> EnergyPhase.PEAK
+            hoursSinceWake in 6..8 -> EnergyPhase.DIP
+            hoursSinceWake in 9..12 -> EnergyPhase.REBOUND
+            hoursSinceWake in 13..15 -> EnergyPhase.WIND_DOWN
+            else -> EnergyPhase.TROUGH
+        }
+    }
+
+    /**
      * Re-evaluates active `TOO_DRAINING` cooldowns after the user logs a recovery booster
      * (nap, caffeine, walk, workout, rest break). Wakes tasks early when the boosted
      * usable energy crosses their recovery threshold.
@@ -1415,12 +1548,13 @@ object NextUpMlEngine {
         zoneId: ZoneId,
         assignedWindow: TaskTimeWindow? = null,
         contextPresetForAffinity: WorkContextPreset? = null,
-        contextAffinityWeight: Double = 0.0
+        contextAffinityWeight: Double = 0.0,
+        slotEpochMillis: Long = nowMillis
     ): Map<String, BetaBucket> {
         val next = buckets.toMutableMap()
-        val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val zdt = Instant.ofEpochMilli(slotEpochMillis).atZone(zoneId)
         val bucketTime = TimeBucket.fromHour(zdt.hour)
-        val dayType = if (SchedulingFeedbackStore.isWeekendDay(nowMillis, zoneId)) "WKND" else "WKDY"
+        val dayType = if (SchedulingFeedbackStore.isWeekendDay(slotEpochMillis, zoneId)) "WKND" else "WKDY"
         val category = resolveCategory(task)
         val tag = resolvePrimaryTag(task)
 

@@ -11,6 +11,7 @@ import com.neuroflow.app.domain.engine.AutonomyNudgeEngine
 import com.neuroflow.app.domain.model.Recurrence
 import com.neuroflow.app.domain.model.StepByStepPlanCodec
 import com.neuroflow.app.domain.model.TaskStatus
+import com.neuroflow.app.domain.scheduler.determineCategory
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -463,5 +464,92 @@ class FlowViewModelV2RegressionTest {
             "Rest break energy boost should wake TOO_DRAINING cooldown for hero-drain",
             parsedAfterRest.taskCooldowns.containsKey("hero-drain")
         )
+    }
+
+    @Test
+    fun `skipNextUpTask bridges overlapping reasons to SchedulingFeedbackStore and undo restores cleanly`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val prefsFlow = MutableStateFlow(UserPreferences())
+
+        coEvery { prefsDataStore.saveNextUpMlStateJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(nextUpMlStateJson = firstArg())
+        }
+        coEvery { prefsDataStore.updatePreferences(any()) } coAnswers {
+            val transform = firstArg<(UserPreferences) -> UserPreferences>()
+            prefsFlow.value = transform(prefsFlow.value)
+        }
+        coEvery {
+            prefsDataStore.recordSchedulingFeedback(any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            val cat = arg<String>(0)
+            val hour = arg<Int>(1)
+            val isNeg = arg<Boolean>(2)
+            val ts = arg<Long>(3)
+            val reasonTag = arg<String?>(4)
+            val isWknd = arg<Boolean?>(5)
+            val nextJson = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.recordFeedback(
+                currentJson = prefsFlow.value.schedulingRejectionsJson,
+                category = cat,
+                hour = hour,
+                isNegative = isNeg,
+                timestampMillis = ts,
+                reasonTag = reasonTag,
+                isWeekend = isWknd
+            )
+            prefsFlow.value = prefsFlow.value.copy(schedulingRejectionsJson = nextJson)
+        }
+        every { prefsDataStore.preferencesFlow } returns prefsFlow
+
+        val morningClock = LocalDate.of(2026, 4, 15).atTime(9, 30)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+        val task = TaskEntity(
+            id = "bridge-task-1",
+            title = "Heavy refactoring sprint",
+            energyLevel = com.neuroflow.app.domain.model.EnergyLevel.HIGH,
+            plannedBlockMinutes = 45,
+            status = TaskStatus.ACTIVE
+        )
+
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(listOf(task))
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { morningClock }
+        )
+
+        vm.uiState.filter { !it.isLoading }.first()
+
+        // Skip for TOO_DRAINING -> should bridge TOO_LOW_ENERGY into SchedulingFeedbackStore at hour 9
+        vm.skipNextUpTask(task, com.neuroflow.app.domain.ml.SkipReason.TOO_DRAINING)
+        advanceUntilIdle()
+
+        val penaltyAfterSkip = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.computePenalty(
+            json = prefsFlow.value.schedulingRejectionsJson,
+            category = task.determineCategory().name,
+            hour = 9,
+            nowMillis = morningClock
+        )
+        assertTrue(
+            "TOO_DRAINING skip should teach SchedulingFeedbackStore a penalty at hour 9 (got $penaltyAfterSkip)",
+            penaltyAfterSkip > 5.0
+        )
+
+        // Undo skip -> must roll back both Next Up ML and SchedulingFeedbackStore cleanly
+        vm.undoSkipNextUpTask()
+        advanceUntilIdle()
+
+        val penaltyAfterUndo = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.computePenalty(
+            json = prefsFlow.value.schedulingRejectionsJson,
+            category = task.determineCategory().name,
+            hour = 9,
+            nowMillis = morningClock
+        )
+        assertEquals(0.0, penaltyAfterUndo, 0.001)
     }
 }
