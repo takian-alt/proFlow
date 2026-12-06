@@ -1765,6 +1765,13 @@ class PlanViewModelV2 @Inject constructor(
                         isNegative = false,
                         timestampMillis = nowMillis
                     )
+                    bridgeSchedulingFeedbackToNextUpMl(
+                        task = updatedTask,
+                        slotHour = startHour,
+                        isNegative = false,
+                        reasonTag = null,
+                        nowMillis = nowMillis
+                    )
                     preferencesDataStore.updatePreferences { prefs ->
                         prefs.copy(
                             weightCircadianMatch = (prefs.weightCircadianMatch + 0.03f).coerceIn(0.6f, 1.4f)
@@ -1797,6 +1804,13 @@ class PlanViewModelV2 @Inject constructor(
                 isNegative = true,
                 timestampMillis = nowMillis,
                 reasonTag = reasonTag
+            )
+            bridgeSchedulingFeedbackToNextUpMl(
+                task = task,
+                slotHour = startHour,
+                isNegative = true,
+                reasonTag = reasonTag,
+                nowMillis = nowMillis
             )
 
             when (reasonTag.uppercase()) {
@@ -1895,6 +1909,13 @@ class PlanViewModelV2 @Inject constructor(
                 isNegative = false,
                 timestampMillis = now
             )
+            bridgeSchedulingFeedbackToNextUpMl(
+                task = updatedTask,
+                slotHour = acceptedHour,
+                isNegative = false,
+                reasonTag = null,
+                nowMillis = now
+            )
 
             if (!directivePatch.isNullOrBlank()) {
                 val prefs = preferencesDataStore.preferencesFlow.first()
@@ -1938,6 +1959,13 @@ class PlanViewModelV2 @Inject constructor(
                         timestampMillis = now,
                         reasonTag = null
                     )
+                    bridgeSchedulingFeedbackToNextUpMl(
+                        task = dismissedTask,
+                        slotHour = rejectedHour,
+                        isNegative = true,
+                        reasonTag = null,
+                        nowMillis = now
+                    )
                 }
                 val prefs = preferencesDataStore.preferencesFlow.first()
                 if (prefs.autoSchedulingEnabled) {
@@ -1948,6 +1976,38 @@ class PlanViewModelV2 @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun bridgeSchedulingFeedbackToNextUpMl(
+        task: TaskEntity,
+        slotHour: Int,
+        isNegative: Boolean,
+        reasonTag: String?,
+        nowMillis: Long
+    ) {
+        val prefs = preferencesDataStore.preferencesFlow.first()
+        val zone = java.time.ZoneId.systemDefault()
+        val dayMillis = task.effectiveScheduledDateMillis() ?: uiState.value.selectedDateMillis
+        val activeContext = com.neuroflow.app.domain.ml.WorkContextPreset.fromName(prefs.activeWorkContextPreset)
+        val currentMlState = com.neuroflow.app.domain.ml.NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+        val updatedMlState = com.neuroflow.app.domain.ml.NextUpMlEngine.recordSchedulingFeedbackSignal(
+            mlState = currentMlState,
+            task = task,
+            slotHour = slotHour,
+            slotDayEpochMillis = dayMillis,
+            isNegative = isNegative,
+            reasonTag = reasonTag,
+            activeWorkContext = activeContext,
+            moodJson = prefs.dailyWillpowerMoodJson,
+            nowMillis = nowMillis,
+            wakeHour = prefs.wakeUpHour,
+            zoneId = zone
+        )
+        if (updatedMlState != currentMlState) {
+            preferencesDataStore.saveNextUpMlStateJson(
+                com.neuroflow.app.domain.ml.NextUpMlEngine.serializeState(updatedMlState)
+            )
         }
     }
 

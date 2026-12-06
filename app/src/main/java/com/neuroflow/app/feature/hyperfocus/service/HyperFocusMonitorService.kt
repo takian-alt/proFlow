@@ -42,6 +42,7 @@ class HyperFocusMonitorService : Service() {
     private var monitorJob: Job? = null
     private var activeTamperReason: String? = null
     private var lastRecoveryAttemptAt: Long = 0L
+    private var lastTaskCompletionCheckAt: Long = 0L
 
     companion object {
         private const val CHANNEL_ID = "hyperfocus_monitor"
@@ -91,6 +92,21 @@ class HyperFocusMonitorService : Service() {
                         )
                     ) {
                         hyperFocusManager.deactivate()
+                        stopSelf()
+                        break
+                    }
+                } else if (
+                    prefs.state == com.neuroflow.app.domain.model.HyperFocusState.FULL_REWARD_PENDING ||
+                    (now - lastTaskCompletionCheckAt) >= 4_000L
+                ) {
+                    lastTaskCompletionCheckAt = now
+                    runCatching { hyperFocusManager.onTaskCompleted() }
+                    val refreshedPrefs = runCatching { hyperFocusDataStore.current() }.getOrNull()
+                    if (refreshedPrefs != null && (
+                            !refreshedPrefs.isActive ||
+                                refreshedPrefs.state == com.neuroflow.app.domain.model.HyperFocusState.INACTIVE
+                            )
+                    ) {
                         stopSelf()
                         break
                     }

@@ -248,9 +248,16 @@ class FlowViewModelV2 @Inject constructor(
     private val _groupingMode = MutableStateFlow(FlowGroupingMode.PRIORITY_SCORE)
     private val _previewedBooster = MutableStateFlow<com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation?>(null)
     private val _energyBoostDeltaBanner = MutableStateFlow<com.neuroflow.app.domain.assistant.EnergyBoostDeltaBanner?>(null)
+    private data class PendingSkipUndo(
+        val task: TaskEntity,
+        val preSkipMlJson: String,
+        val preSkipSchedulingRejectionsJson: String
+    )
+
     private val _hasPendingSkipUndo = MutableStateFlow(false)
-    private var _pendingSkipUndoData: Pair<TaskEntity, String>? = null
+    private var _pendingSkipUndoData: PendingSkipUndo? = null
     private var _lastPreCompleteMlJson: String? = null
+    private var _lastPreCompleteSchedulingRejectionsJson: String? = null
     private var lastPredictionRecordedAt: Long = 0L
 
     internal var nowProvider: () -> Long = { System.currentTimeMillis() }
@@ -2170,7 +2177,11 @@ class FlowViewModelV2 @Inject constructor(
             _lastCompletedTask.value = null
             _lastDeferredTask.value = null
             _lastSpawnedRecurringTaskId.value = null
-            _pendingSkipUndoData = task to prefs.nextUpMlStateJson
+            _pendingSkipUndoData = PendingSkipUndo(
+                task = task,
+                preSkipMlJson = prefs.nextUpMlStateJson,
+                preSkipSchedulingRejectionsJson = prefs.schedulingRejectionsJson
+            )
             _hasPendingSkipUndo.value = true
 
             val currentUi = uiState.value
@@ -2200,6 +2211,32 @@ class FlowViewModelV2 @Inject constructor(
                 contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
             )
             preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(updatedMlState))
+
+            // Bidirectional ML bridge (Next Up -> Plan Schedule Feedback):
+            // Share overlapping time, energy, and place skip signals with SchedulingFeedbackStore.
+            val currentHour = java.time.Instant.ofEpochMilli(now).atZone(zone).hour
+            val bridgedReasonTag: String? = when (reason) {
+                SkipReason.WRONG_TIME_OF_DAY -> when {
+                    currentHour < 11 -> "TOO_EARLY"
+                    currentHour >= 16 -> "TOO_LATE"
+                    else -> ""
+                }
+                SkipReason.TOO_DRAINING -> "TOO_LOW_ENERGY"
+                SkipReason.WRONG_CONTEXT -> "WRONG_CONTEXT"
+                SkipReason.BEFORE_EVENING_ONLY -> if (currentHour >= 17) "TOO_LATE" else null
+                SkipReason.EVENING_ONLY -> if (currentHour < 17) "TOO_EARLY" else null
+                else -> null
+            }
+            if (bridgedReasonTag != null) {
+                preferencesDataStore.recordSchedulingFeedback(
+                    category = task.determineCategory().name,
+                    hour = currentHour,
+                    isNegative = true,
+                    timestampMillis = now,
+                    reasonTag = bridgedReasonTag.takeIf { it.isNotBlank() },
+                    isWeekend = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.isWeekendDay(now, zone)
+                )
+            }
 
             var updatedTask = task
             var needsTaskUpdate = false
@@ -2238,7 +2275,8 @@ class FlowViewModelV2 @Inject constructor(
     }
 
     fun undoSkipNextUpTask() {
-        val (originalTask, preSkipMlJson) = _pendingSkipUndoData ?: return
+        val pending = _pendingSkipUndoData ?: return
+        val originalTask = pending.task
         viewModelScope.launch {
             _pendingSkipUndoData = null
             _hasPendingSkipUndo.value = false
@@ -2248,7 +2286,10 @@ class FlowViewModelV2 @Inject constructor(
             if (restored.quadrant != Quadrant.ELIMINATE && restored.status == TaskStatus.ACTIVE) {
                 context?.let { AutonomyNudgeEngine.scheduleNudge(it, restored) }
             }
-            preferencesDataStore.saveNextUpMlStateJson(preSkipMlJson)
+            preferencesDataStore.saveNextUpMlStateJson(pending.preSkipMlJson)
+            preferencesDataStore.updatePreferences { prefs ->
+                prefs.copy(schedulingRejectionsJson = pending.preSkipSchedulingRejectionsJson)
+            }
             _lastActionMessage.value = "Restored: ${originalTask.title}"
         }
     }
@@ -2301,6 +2342,7 @@ class FlowViewModelV2 @Inject constructor(
             val zone = ZoneId.systemDefault()
             val prefs = preferencesDataStore.preferencesFlow.first()
             _lastPreCompleteMlJson = prefs.nextUpMlStateJson
+            _lastPreCompleteSchedulingRejectionsJson = prefs.schedulingRejectionsJson
             val affirmationSuffix = if (prefs.affirmations.isNotEmpty()) {
                 " • \"${prefs.affirmations.random()}\""
             } else ""
@@ -2329,6 +2371,15 @@ class FlowViewModelV2 @Inject constructor(
                 contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
             )
             val serializedMl = NextUpMlEngine.serializeState(updatedMl)
+            val completionHour = java.time.Instant.ofEpochMilli(now).atZone(zone).hour
+            val updatedSchedulingJson = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.recordFeedback(
+                currentJson = prefs.schedulingRejectionsJson,
+                category = task.determineCategory().name,
+                hour = completionHour,
+                isNegative = false,
+                timestampMillis = now,
+                isWeekend = com.neuroflow.app.domain.scheduler.SchedulingFeedbackStore.isWeekendDay(now, zone)
+            )
 
             val newCompleted = prefs.totalTasksCompleted + 1
             val lastActive = prefs.lastActiveDate
@@ -2347,7 +2398,8 @@ class FlowViewModelV2 @Inject constructor(
                     dailyStreak = newStreak,
                     longestStreak = longest,
                     lastActiveDate = now,
-                    nextUpMlStateJson = serializedMl
+                    nextUpMlStateJson = serializedMl,
+                    schedulingRejectionsJson = updatedSchedulingJson
                 )
             }
         }
@@ -2368,6 +2420,8 @@ class FlowViewModelV2 @Inject constructor(
             _hasLastPreCompleteHabitDate = false
             val preMlJson = _lastPreCompleteMlJson
             _lastPreCompleteMlJson = null
+            val preSchedJson = _lastPreCompleteSchedulingRejectionsJson
+            _lastPreCompleteSchedulingRejectionsJson = null
             val updated = task.copy(
                 status = TaskStatus.ACTIVE,
                 completedAt = null,
@@ -2383,7 +2437,8 @@ class FlowViewModelV2 @Inject constructor(
             preferencesDataStore.updatePreferences { prefs ->
                 prefs.copy(
                     totalTasksCompleted = maxOf(0, prefs.totalTasksCompleted - 1),
-                    nextUpMlStateJson = preMlJson ?: prefs.nextUpMlStateJson
+                    nextUpMlStateJson = preMlJson ?: prefs.nextUpMlStateJson,
+                    schedulingRejectionsJson = preSchedJson ?: prefs.schedulingRejectionsJson
                 )
             }
             _lastCompletedTask.value = null

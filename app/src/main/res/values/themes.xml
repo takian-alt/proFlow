@@ -23,7 +23,7 @@
         <item name="android:taskToBackExitAnimation">@null</item>
     </style>
 
-    <!-- HyperFocus black home: opaque dark surface matching ActiveSurface (#050505), edge-to-edge
+    <!-- HyperFocus home: opaque AMOLED black surface matching ActiveSurface (#050505), edge-to-edge
          transparent system bars, light-on-dark system bar icons, no wallpaper, instant preview. -->
     <style name="Theme.HyperFocusHome" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#FF050505</item>

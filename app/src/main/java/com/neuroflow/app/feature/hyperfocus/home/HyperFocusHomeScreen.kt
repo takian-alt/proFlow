@@ -31,9 +31,13 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +61,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +116,7 @@ fun HyperFocusHomeScreen(
     badgeCounts: Map<String, Int> = emptyMap(),
     isStrictLockActive: Boolean = false,
     onOpenNeuroFlow: () -> Unit = {},
+    onOpenTask: (String) -> Unit = { _ -> onOpenNeuroFlow() },
     homePressSignal: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -134,6 +140,7 @@ fun HyperFocusHomeScreen(
             emergencyAvailable = emergencyAvailable,
             onOpenEssential = onOpenEssential,
             onOpenNeuroFlow = onOpenNeuroFlow,
+            onOpenTask = onOpenTask,
             onOpenGate = onOpenGate,
             onEmergencyOpen = onEmergencyOpen,
             onDeactivate = onDeactivate,
@@ -152,6 +159,7 @@ private fun ActiveSurface(
     emergencyAvailable: Boolean,
     onOpenEssential: (String) -> Unit,
     onOpenNeuroFlow: () -> Unit,
+    onOpenTask: (String) -> Unit,
     onOpenGate: () -> Unit,
     onEmergencyOpen: (String) -> Unit,
     onDeactivate: () -> Unit,
@@ -192,6 +200,17 @@ private fun ActiveSurface(
                     onOpenNeuroFlow = onOpenNeuroFlow,
                     onDeactivate = onDeactivate
                 )
+            }
+            if (!state.isTimeBasedMode && (state.lockedTasks.isNotEmpty() || state.totalLockedTarget > 0)) {
+                item(key = "home_locked_tasks", span = { GridItemSpan(maxLineSpan) }) {
+                    LockedTasksCard(
+                        tasks = state.lockedTasks,
+                        completedCount = state.completedLockedCount,
+                        totalTarget = state.totalLockedTarget,
+                        onOpenTask = onOpenTask,
+                        onOpenNeuroFlow = onOpenNeuroFlow
+                    )
+                }
             }
             items(state.essentials, key = { it.packageName }) { tile ->
                 HomeTileView(
@@ -245,6 +264,7 @@ private fun Header(
 ) {
     val passSeconds = state.passSecondsRemaining
     val sessionSeconds = state.sessionRemainingSeconds
+    val remainingTasks = (state.totalLockedTarget - state.completedLockedCount).coerceAtLeast(0)
     val remainingLabel = when {
         state.isBreakPassActive && passSeconds != null ->
             "Break · ${formatShortCountdown(passSeconds)} left"
@@ -254,6 +274,9 @@ private fun Header(
             "${formatShortCountdown(passSeconds)} (${state.passPackage})"
         state.isTimeBasedMode && sessionSeconds != null ->
             "${formatShortCountdown(sessionSeconds)} remaining"
+        !state.isTimeBasedMode && state.totalLockedTarget > 0 ->
+            if (remainingTasks == 1) "1 task left to unlock"
+            else "$remainingTasks of ${state.totalLockedTarget} tasks left"
         else -> "Essentials Only"
     }
     Column(modifier = modifier.fillMaxWidth().padding(bottom = 12.dp)) {
@@ -330,6 +353,180 @@ private fun Header(
                         .testTag("home_end_session_btn")
                 ) {
                     Text("End session")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LockedTasksCard(
+    tasks: List<LockedTaskSummary>,
+    completedCount: Int,
+    totalTarget: Int,
+    onOpenTask: (String) -> Unit,
+    onOpenNeuroFlow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visibleTasks = remember(tasks) { tasks.take(4) }
+    val overflowCount = (tasks.size - visibleTasks.size).coerceAtLeast(0)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF11141C),
+        border = BorderStroke(1.dp, Color(0xFF28324A)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .testTag("home_locked_tasks_card")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "TASKS TO UNLOCK",
+                    color = Color(0xFF93A8C8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+                if (totalTarget > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF0F2B24),
+                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "$completedCount/$totalTarget done",
+                            color = Color(0xFF34D399),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (visibleTasks.isNotEmpty()) {
+                visibleTasks.forEachIndexed { index, task ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = Color(0xFF1E2433),
+                            thickness = 0.5.dp
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenTask(task.id) }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag("home_locked_task_${task.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (task.isCompleted) {
+                                Icons.Filled.CheckCircle
+                            } else {
+                                Icons.Outlined.RadioButtonUnchecked
+                            },
+                            contentDescription = if (task.isCompleted) "Completed task" else "Remaining task",
+                            tint = if (task.isCompleted) Color(0xFF10B981) else Color(0xFF8C9EFF),
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = task.title,
+                            color = if (task.isCompleted) Color(0xFF7B8498) else Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = if (task.isCompleted) FontWeight.Normal else FontWeight.Medium,
+                            textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (task.estimatedMinutes > 0 && !task.isCompleted) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF1B2030)
+                            ) {
+                                Text(
+                                    text = "${task.estimatedMinutes}m",
+                                    color = Color(0xFF9EAAC2),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = Color(0xFF6B7489),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (overflowCount > 0) {
+                    HorizontalDivider(color = Color(0xFF1E2433), thickness = 0.5.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenNeuroFlow)
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag("home_locked_tasks_overflow_btn")
+                    ) {
+                        Text(
+                            text = "+$overflowCount more in neuroFlow",
+                            color = Color(0xFF8C9EFF),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open all locked tasks in neuroFlow",
+                            tint = Color(0xFF8C9EFF),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenNeuroFlow)
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                        .testTag("home_locked_tasks_fallback_btn")
+                ) {
+                    Text(
+                        text = "Open neuroFlow to view remaining tasks",
+                        color = Color(0xFFD0D7E8),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open neuroFlow",
+                        tint = Color(0xFF8C9EFF),
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
         }

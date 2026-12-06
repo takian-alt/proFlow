@@ -126,4 +126,63 @@ class HomeSurfaceStateTest : StringSpec({
         breakState.passSecondsRemaining shouldBe 4 * 60L
         breakState.passPackage.shouldBeNull()
     }
+
+    "HFH-10: task-based session projects locked tasks with active tasks first and hides them in time-based mode" {
+        val tasks = listOf(
+            com.neuroflow.app.data.local.entity.TaskEntity(
+                id = "t-done",
+                title = "Alpha finished",
+                status = com.neuroflow.app.domain.model.TaskStatus.COMPLETED,
+                estimatedDurationMinutes = 15
+            ),
+            com.neuroflow.app.data.local.entity.TaskEntity(
+                id = "t-active-2",
+                title = "Write tests",
+                status = com.neuroflow.app.domain.model.TaskStatus.ACTIVE,
+                estimatedDurationMinutes = 30
+            ),
+            com.neuroflow.app.data.local.entity.TaskEntity(
+                id = "t-active-1",
+                title = "Build feature",
+                status = com.neuroflow.app.domain.model.TaskStatus.ACTIVE,
+                estimatedDurationMinutes = 45
+            ),
+            com.neuroflow.app.data.local.entity.TaskEntity(
+                id = "t-unlocked",
+                title = "Unrelated task",
+                status = com.neuroflow.app.domain.model.TaskStatus.ACTIVE
+            )
+        )
+        val taskPrefs = HyperFocusPreferences(
+            isActive = true,
+            sessionMode = com.neuroflow.app.domain.model.HyperFocusSessionMode.TASK_BASED,
+            dailyTaskTarget = 3,
+            lockedTaskIds = setOf("t-done", "t-active-1", "t-active-2"),
+            essentialPackages = setOf("com.todoist")
+        )
+        val progress = projectLockedTasks(taskPrefs, tasks)
+        progress.completedCount shouldBe 1
+        progress.totalTarget shouldBe 3
+        progress.tasks.map { it.id } shouldBe listOf("t-active-1", "t-active-2", "t-done")
+        progress.tasks.map { it.isCompleted } shouldBe listOf(false, false, true)
+
+        val surface = homeSurfaceStateOf(
+            prefs = taskPrefs,
+            labels = LABELS,
+            systemExempt = EXEMPT,
+            selfPackage = SELF,
+            nowMillis = NOW,
+            lockedTasks = progress.tasks,
+            completedLockedCount = progress.completedCount,
+            totalLockedTarget = progress.totalTarget
+        ) as HomeSurfaceState.Active
+        surface.lockedTasks.size shouldBe 3
+        surface.completedLockedCount shouldBe 1
+        surface.totalLockedTarget shouldBe 3
+
+        val timedPrefs = taskPrefs.copy(
+            sessionMode = com.neuroflow.app.domain.model.HyperFocusSessionMode.TIME_BASED
+        )
+        projectLockedTasks(timedPrefs, tasks).tasks shouldBe emptyList()
+    }
 })

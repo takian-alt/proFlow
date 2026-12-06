@@ -312,27 +312,50 @@ class HyperFocusManagerImpl @Inject constructor(
         if (!prefs.isActive) return
         if (prefs.sessionMode == HyperFocusSessionMode.TIME_BASED) return
 
+        // Legacy sessions left in FULL_REWARD_PENDING auto-unlock immediately.
+        if (prefs.state == HyperFocusState.FULL_REWARD_PENDING) {
+            Log.d(TAG, "Auto-deactivating HyperFocus session already in FULL_REWARD_PENDING")
+            deactivate()
+            return
+        }
+
+        val allTasks = taskRepository.getAllTasks()
         // Only count tasks that were active when the session started
         val completedLockedTasks = if (prefs.lockedTaskIds.isNotEmpty()) {
-            taskRepository.getAllTasks()
-                .count { it.id in prefs.lockedTaskIds && it.status == TaskStatus.COMPLETED }
+            allTasks.count { it.id in prefs.lockedTaskIds && it.status == TaskStatus.COMPLETED }
         } else {
-            // Fallback for sessions started before this fix (no lockedTaskIds stored)
-            taskRepository.getAllTasks().count { it.status == TaskStatus.COMPLETED } - prefs.tasksCompletedAtActivation
+            // Fallback for sessions started before lockedTaskIds was stored
+            allTasks.count { it.status == TaskStatus.COMPLETED } - prefs.tasksCompletedAtActivation
         }
         val completedSinceActivation = completedLockedTasks.coerceAtLeast(0)
-        val newTier = RewardEngine.computeTier(completedSinceActivation, prefs.dailyTaskTarget, prefs.emergencyUsed)
+        val remainingActiveLocked = if (prefs.lockedTaskIds.isNotEmpty()) {
+            allTasks.count { it.id in prefs.lockedTaskIds && it.status == TaskStatus.ACTIVE }
+        } else {
+            Int.MAX_VALUE
+        }
+        val effectiveTarget = if (prefs.lockedTaskIds.isNotEmpty()) {
+            prefs.lockedTaskIds.size.coerceAtMost(prefs.dailyTaskTarget.coerceAtLeast(1))
+        } else {
+            prefs.dailyTaskTarget.coerceAtLeast(1)
+        }
 
-        if (newTier.ordinal > prefs.currentTier.ordinal ||
-            (completedSinceActivation >= prefs.dailyTaskTarget &&
-             prefs.state != HyperFocusState.FULL_REWARD_PENDING)
-        ) {
+        val allLockedTasksDone = completedSinceActivation >= effectiveTarget ||
+            (prefs.lockedTaskIds.isNotEmpty() && remainingActiveLocked == 0)
+
+        if (allLockedTasksDone) {
+            Log.d(
+                TAG,
+                "All HyperFocus tasks completed ($completedSinceActivation/$effectiveTarget, remainingActive=$remainingActiveLocked) — auto-deactivating session"
+            )
+            deactivate()
+            return
+        }
+
+        val newTier = RewardEngine.computeTier(completedSinceActivation, effectiveTarget, prefs.emergencyUsed)
+        if (newTier.ordinal > prefs.currentTier.ordinal) {
             hyperFocusDataStore.update {
                 val updatedTier = if (newTier.ordinal > it.currentTier.ordinal) newTier else it.currentTier
-                val updatedState = if (completedSinceActivation >= prefs.dailyTaskTarget &&
-                    it.state != HyperFocusState.FULL_REWARD_PENDING
-                ) HyperFocusState.FULL_REWARD_PENDING else it.state
-                it.copy(currentTier = updatedTier, state = updatedState)
+                it.copy(currentTier = updatedTier)
             }
         }
     }

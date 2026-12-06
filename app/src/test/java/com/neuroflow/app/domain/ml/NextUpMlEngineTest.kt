@@ -800,4 +800,92 @@ class NextUpMlEngineTest {
         assertFalse("Pinned Out & About task must stay visible in Out & About", evalPinnedOutInOut.isHiddenByContextPreset)
         assertTrue("Pinned Out & About task must be hidden At Desk", evalPinnedOutInDesk.isHiddenByContextPreset)
     }
+
+    @Test
+    fun `recordSchedulingFeedbackSignal transfers Plan thumbs up and down into Next Up without adding cooldowns`() {
+        val now = epochAt(2026, 4, 15, 10, 0)
+        val eveningEpoch = epochAt(2026, 4, 15, 20, 0)
+        val morningEpoch = epochAt(2026, 4, 15, 9, 0)
+
+        val deepTask = TaskEntity(
+            id = "sched-bridge-deep",
+            title = "Write compiler architecture memo",
+            energyLevel = EnergyLevel.HIGH,
+            plannedBlockMinutes = 45,
+            contextTag = "deepwork"
+        )
+
+        var state = NextUpMlEngine.emptyState()
+        // Reject evening slots (20:00) on Plan as TOO_LATE / TOO_LOW_ENERGY
+        repeat(4) { idx ->
+            state = NextUpMlEngine.recordSchedulingFeedbackSignal(
+                mlState = state,
+                task = deepTask,
+                slotHour = 20,
+                slotDayEpochMillis = now,
+                isNegative = true,
+                reasonTag = if (idx % 2 == 0) "TOO_LATE" else "TOO_LOW_ENERGY",
+                nowMillis = now + idx * 60_000L,
+                wakeHour = 7,
+                zoneId = zone
+            )
+        }
+        // Approve morning slots (9:00) on Plan
+        repeat(4) { idx ->
+            state = NextUpMlEngine.recordSchedulingFeedbackSignal(
+                mlState = state,
+                task = deepTask,
+                slotHour = 9,
+                slotDayEpochMillis = now,
+                isNegative = false,
+                reasonTag = null,
+                nowMillis = now + (idx + 10) * 60_000L,
+                wakeHour = 7,
+                zoneId = zone
+            )
+        }
+
+        // Plan feedback must never put a Flow cooldown on the task or inflate skipEvents
+        assertTrue("Plan feedback should not create Flow task cooldowns", state.taskCooldowns.isEmpty())
+        assertTrue("Plan feedback should not pollute Flow skipEvents", state.skipEvents.isEmpty())
+        assertEquals(8, state.totalSignals)
+
+        // Non-overlapping NEEDS_LONGER_BLOCK must be ignored cleanly
+        val afterLongerBlock = NextUpMlEngine.recordSchedulingFeedbackSignal(
+            mlState = state,
+            task = deepTask,
+            slotHour = 9,
+            slotDayEpochMillis = now,
+            isNegative = true,
+            reasonTag = "NEEDS_LONGER_BLOCK",
+            nowMillis = now + 20 * 60_000L,
+            wakeHour = 7,
+            zoneId = zone
+        )
+        assertEquals(state, afterLongerBlock)
+
+        val psych = NextUpMlEngine.computePsychologicalState(state, "", morningEpoch, zone)
+        val evalMorning = NextUpMlEngine.evaluateTask(
+            task = deepTask,
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 75,
+            phase = EnergyPhase.PEAK,
+            nowMillis = morningEpoch,
+            zoneId = zone
+        )
+        val evalEvening = NextUpMlEngine.evaluateTask(
+            task = deepTask,
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 35,
+            phase = EnergyPhase.WIND_DOWN,
+            nowMillis = eveningEpoch,
+            zoneId = zone
+        )
+        assertTrue(
+            "Next Up should prefer morning (${evalMorning.mlDeltaPoints}) over evening (${evalEvening.mlDeltaPoints}) after Plan feedback",
+            evalMorning.mlDeltaPoints > evalEvening.mlDeltaPoints
+        )
+    }
 }
