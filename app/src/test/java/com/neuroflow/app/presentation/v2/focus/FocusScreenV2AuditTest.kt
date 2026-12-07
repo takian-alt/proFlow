@@ -1793,4 +1793,211 @@ class FocusScreenV2AuditTest {
             viewModel.clearForTest()
         }
     }
+
+    @Test
+    fun testStopTimerBeforeOneMinuteDiscardsOpenSessionAndResetsState() = runTest(testDispatcher) {
+        val task = makeTask(id = "stop-short-task", title = "Quick Cancel")
+        val savedStateHandle = SavedStateHandle(mapOf("taskId" to "stop-short-task"))
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val sessionRepo = mockk<SessionRepository>(relaxed = true)
+        val woopRepo = mockk<WoopRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+
+        coEvery { taskRepo.getById("stop-short-task") } returns task
+        coEvery { taskRepo.getActiveTasks() } returns listOf(task)
+        coEvery { sessionRepo.getOpenSessionForTask("stop-short-task") } returns null
+        every { prefsDataStore.preferencesFlow } returns MutableStateFlow(UserPreferences())
+
+        val viewModel = FocusViewModelV2(
+            savedStateHandle = savedStateHandle,
+            taskRepository = taskRepo,
+            sessionRepository = sessionRepo,
+            woopRepository = woopRepo,
+            preferencesDataStore = prefsDataStore,
+            context = mockContext
+        )
+
+        try {
+            testScheduler.runCurrent()
+
+            viewModel.startTimer()
+            testScheduler.runCurrent()
+            repeat(15) { viewModel.tickSecond() }
+            assertEquals(15L, viewModel.uiState.value.elapsedSeconds)
+            assertTrue(viewModel.uiState.value.isSessionActive)
+
+            viewModel.stopTimer()
+            testScheduler.runCurrent()
+
+            val state = viewModel.uiState.value
+            assertFalse(state.isRunning)
+            assertFalse(state.isPaused)
+            assertFalse(state.isSessionActive)
+            assertFalse(state.isCompleted)
+            assertFalse(state.isSprintCompleted)
+            assertEquals(0L, state.elapsedSeconds)
+            assertEquals(FocusTimerModeV2.POMODORO_25.durationSeconds, state.remainingSeconds)
+            assertNull(state.activeSessionId)
+
+            verify(atLeast = 1) { FocusService.stopService(mockContext) }
+            coVerify(exactly = 1) { sessionRepo.deleteOpenSessionsByTaskId("stop-short-task") }
+            coVerify(exactly = 0) { taskRepo.completeAndRecur(any(), any()) }
+            coVerify(exactly = 0) { taskRepo.update(any()) }
+        } finally {
+            viewModel.clearForTest()
+        }
+    }
+
+    @Test
+    fun testStopTimerWhilePausedAfterOneMinuteLogsSessionWithoutCompletingTask() = runTest(testDispatcher) {
+        val task = makeTask(id = "stop-paused-task", title = "Paused Session Stop")
+        val savedStateHandle = SavedStateHandle(mapOf("taskId" to "stop-paused-task"))
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val sessionRepo = mockk<SessionRepository>(relaxed = true)
+        val woopRepo = mockk<WoopRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+
+        coEvery { taskRepo.getById("stop-paused-task") } returns task
+        coEvery { taskRepo.getActiveTasks() } returns listOf(task)
+        coEvery { sessionRepo.getOpenSessionForTask("stop-paused-task") } returns null
+        every { prefsDataStore.preferencesFlow } returns MutableStateFlow(UserPreferences())
+
+        val viewModel = FocusViewModelV2(
+            savedStateHandle = savedStateHandle,
+            taskRepository = taskRepo,
+            sessionRepository = sessionRepo,
+            woopRepository = woopRepo,
+            preferencesDataStore = prefsDataStore,
+            context = mockContext
+        )
+
+        try {
+            testScheduler.runCurrent()
+            viewModel.startTimer()
+            testScheduler.runCurrent()
+
+            val insertedSlot = slot<TimeSessionEntity>()
+            coVerify { sessionRepo.insert(capture(insertedSlot)) }
+            coEvery { sessionRepo.getOpenSessionForTask("stop-paused-task") } returns insertedSlot.captured
+
+            repeat(120) { viewModel.tickSecond() }
+            viewModel.pauseTimer()
+            testScheduler.runCurrent()
+            assertTrue(viewModel.uiState.value.isPaused)
+            assertTrue(viewModel.uiState.value.isSessionActive)
+
+            viewModel.stopTimer()
+            testScheduler.runCurrent()
+
+            val state = viewModel.uiState.value
+            assertFalse(state.isRunning)
+            assertFalse(state.isPaused)
+            assertFalse(state.isSessionActive)
+            assertFalse(state.isCompleted)
+            assertEquals(0L, state.elapsedSeconds)
+            assertEquals(FocusTimerModeV2.POMODORO_25.durationSeconds, state.remainingSeconds)
+
+            verify(atLeast = 1) { FocusService.stopService(mockContext) }
+            coVerify(exactly = 0) { taskRepo.completeAndRecur(any(), any()) }
+            coVerify(atLeast = 1) {
+                sessionRepo.update(match { it.taskId == "stop-paused-task" && it.endedAt != null && it.pausedAt == null })
+            }
+            coVerify(atLeast = 1) {
+                taskRepo.update(match {
+                    it.id == "stop-paused-task" &&
+                        it.status == TaskStatus.ACTIVE &&
+                        it.sessionCount == 1 &&
+                        it.totalTimeTrackedMinutes >= 2f
+                })
+            }
+        } finally {
+            viewModel.clearForTest()
+        }
+    }
+
+    @Test
+    fun testStopTimerWithFinalizerClosesSessionWithoutCompletingTask() = runTest(testDispatcher) {
+        val task = makeTask(id = "stop-finalizer-task", title = "Finalizer Stop")
+        val savedStateHandle = SavedStateHandle(mapOf("taskId" to "stop-finalizer-task"))
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val sessionRepo = mockk<SessionRepository>(relaxed = true)
+        val woopRepo = mockk<WoopRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val finalizer = mockk<com.neuroflow.app.presentation.v2.focus.service.FocusSessionFinalizer>(relaxed = true)
+
+        coEvery { taskRepo.getById("stop-finalizer-task") } returns task
+        coEvery { taskRepo.getActiveTasks() } returns listOf(task)
+        coEvery { sessionRepo.getOpenSessionForTask("stop-finalizer-task") } returns null
+        every { prefsDataStore.preferencesFlow } returns MutableStateFlow(UserPreferences())
+        coEvery {
+            finalizer.finalize(
+                taskId = any(),
+                markComplete = any(),
+                now = any(),
+                fallbackStartedAt = any(),
+                fallbackAccumulatedPauseMs = any(),
+                fallbackPausedAtMs = any(),
+                fallbackIsPaused = any(),
+                fallbackDurationSeconds = any(),
+                fallbackPauseCount = any(),
+                fallbackSessionId = any(),
+                wasSprintAlreadyCompleted = any(),
+                context = any()
+            )
+        } returns com.neuroflow.app.presentation.v2.focus.service.FocusSessionFinalizer.FinalizationResult(
+            task = task.copy(totalTimeTrackedMinutes = 3f, sessionCount = 1),
+            durationMinutes = 3f,
+            didCreditSession = true,
+            didCompleteTask = false
+        )
+
+        val viewModel = FocusViewModelV2(
+            savedStateHandle = savedStateHandle,
+            taskRepository = taskRepo,
+            sessionRepository = sessionRepo,
+            woopRepository = woopRepo,
+            preferencesDataStore = prefsDataStore,
+            context = mockContext,
+            focusSessionFinalizer = finalizer
+        )
+
+        try {
+            testScheduler.runCurrent()
+            viewModel.selectTimerMode(FocusTimerModeV2.FLOW_STOPWATCH)
+            viewModel.startTimer()
+            testScheduler.runCurrent()
+            repeat(180) { viewModel.tickSecond() }
+
+            viewModel.stopTimer()
+            testScheduler.runCurrent()
+
+            val state = viewModel.uiState.value
+            assertFalse(state.isRunning)
+            assertFalse(state.isPaused)
+            assertFalse(state.isCompleted)
+            assertEquals(0L, state.elapsedSeconds)
+            assertEquals(0L, state.remainingSeconds)
+            assertEquals(1, state.task?.sessionCount)
+            assertEquals(3f, state.task?.totalTimeTrackedMinutes ?: 0f, 0.001f)
+
+            coVerify(exactly = 1) {
+                finalizer.finalize(
+                    taskId = "stop-finalizer-task",
+                    markComplete = false,
+                    now = any(),
+                    fallbackStartedAt = any(),
+                    fallbackAccumulatedPauseMs = any(),
+                    fallbackPausedAtMs = any(),
+                    fallbackIsPaused = false,
+                    fallbackDurationSeconds = 0L,
+                    fallbackPauseCount = any(),
+                    fallbackSessionId = any(),
+                    wasSprintAlreadyCompleted = false,
+                    context = mockContext
+                )
+            }
+        } finally {
+            viewModel.clearForTest()
+        }
+    }
 }

@@ -707,7 +707,7 @@ fun FlowScreenV2(
                 }
             }
 
-            // Exclude Spotlight task and active-context-mismatched tasks from the stream below
+            // Exclude Spotlight task, snoozed/window-hidden tasks, and active-context-mismatched tasks from the stream below
             val spotlightTaskId = if (activeTakeoverSlot == null) topTask?.id else null
             val visibleStreamTasks = remember(
                 state.filteredTasks,
@@ -719,6 +719,7 @@ fun FlowScreenV2(
                 state.filteredTasks.filterNot { task ->
                     task.id in locallyCompletedIds ||
                         task.id == spotlightTaskId ||
+                        state.mlEvaluationsByTaskId[task.id]?.isHiddenByWindowOrCooldown == true ||
                         (state.activeWorkContext != WorkContextPreset.ANYWHERE &&
                             state.mlEvaluationsByTaskId[task.id]?.isHiddenByContextPreset == true)
                 }
@@ -1098,6 +1099,25 @@ fun FlowScreenV2(
                         )
                     }
                 }
+            }
+
+            val visibleSnoozedTasks = remember(
+                state.snoozedTasks,
+                locallyCompletedIds,
+                topTask?.id
+            ) {
+                state.snoozedTasks.filterNot { task ->
+                    task.id in locallyCompletedIds || task.id == topTask?.id
+                }
+            }
+            if (visibleSnoozedTasks.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                SnoozedTasksSection(
+                    snoozedTasks = visibleSnoozedTasks,
+                    mlEvaluationsByTaskId = state.mlEvaluationsByTaskId,
+                    onBringBackTask = { task -> viewModel.bringBackSkippedTask(task) },
+                    onTaskClick = { task -> editingTask = task }
+                )
             }
 
             Spacer(modifier = Modifier.height(104.dp))

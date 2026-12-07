@@ -208,7 +208,8 @@ data class FlowUiStateV2(
     ),
     val lastSkippedTaskUndoAvailable: Boolean = false,
     val activeWorkContext: com.neuroflow.app.domain.ml.WorkContextPreset = com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE,
-    val hiddenByContextCount: Int = 0
+    val hiddenByContextCount: Int = 0,
+    val snoozedTasks: List<TaskEntity> = emptyList()
 )
 
 @HiltViewModel
@@ -726,7 +727,8 @@ class FlowViewModelV2 @Inject constructor(
                 isPinnedInFocus = pinnedFocusTask?.id == task.id,
                 isScheduledNow = activeScheduledWindowsById.containsKey(task.id),
                 zoneId = systemZone,
-                contextSnapshot = mlContextSnapshot
+                contextSnapshot = mlContextSnapshot,
+                activeScheduledWindowStartMillis = activeScheduledWindowsById[task.id]?.startMillis
             )
             rawMlEvaluationsByTaskId[task.id] = mlEval
             val unifiedScore = FlowCurrentTaskPolicy.computeUnifiedEnergyPriorityScore(
@@ -769,6 +771,12 @@ class FlowViewModelV2 @Inject constructor(
         val todayActiveTasks = syncResult.orderedTasks
         val tagFiltered = syncResult.tagFilteredTasks
         val totalReadyTaskCount = tagFiltered.size
+        val snoozedTasks = tagFiltered.filter { task ->
+            val eval = rawMlEvaluationsByTaskId[task.id]
+            eval?.isHiddenByWindowOrCooldown == true &&
+                eval.isHiddenByContextPreset != true &&
+                task.id != recommended?.id
+        }
         val filtered = tagFiltered.take(7)
 
         val isEvening = currentHour >= prefs.workDayEnd.coerceIn(12, 23)
@@ -1183,7 +1191,8 @@ class FlowViewModelV2 @Inject constructor(
             psychologicalState = psychState,
             lastSkippedTaskUndoAvailable = hasPendingSkipUndo,
             activeWorkContext = activeWorkContext,
-            hiddenByContextCount = hiddenByContextCount
+            hiddenByContextCount = hiddenByContextCount,
+            snoozedTasks = snoozedTasks
         )
     }.stateIn(
         viewModelScope,
@@ -2291,6 +2300,21 @@ class FlowViewModelV2 @Inject constructor(
                 prefs.copy(schedulingRejectionsJson = pending.preSkipSchedulingRejectionsJson)
             }
             _lastActionMessage.value = "Restored: ${originalTask.title}"
+        }
+    }
+
+    fun bringBackSkippedTask(task: TaskEntity) {
+        viewModelScope.launch {
+            val now = nowProvider()
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val currentMlState = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, now)
+            val updatedMlState = NextUpMlEngine.clearTaskCooldown(currentMlState, task.id)
+            preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(updatedMlState))
+            if (_pendingSkipUndoData?.task?.id == task.id) {
+                _pendingSkipUndoData = null
+                _hasPendingSkipUndo.value = false
+            }
+            _lastActionMessage.value = "Brought back '${task.title.take(22)}'"
         }
     }
 

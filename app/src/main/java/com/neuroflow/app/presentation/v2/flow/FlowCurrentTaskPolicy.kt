@@ -2,8 +2,12 @@ package com.neuroflow.app.presentation.v2.flow
 
 import com.neuroflow.app.data.local.entity.ONE_DAY_MILLIS
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.effectiveScheduledDateMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
+import com.neuroflow.app.data.local.entity.startOfLocalDay
+import com.neuroflow.app.data.local.entity.startOfNextLocalDay
 import com.neuroflow.app.domain.ml.MlTaskEvaluation
+import com.neuroflow.app.domain.ml.SkipReason
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.model.TaskType
@@ -140,8 +144,8 @@ object FlowCurrentTaskPolicy {
         nowMillis: Long,
         mlEvaluationsByTaskId: Map<String, MlTaskEvaluation> = emptyMap()
     ): FlowTaskSyncResult {
-        val comparator = compareByDescending<TaskEntity> { activeScheduledWindowsById.containsKey(it.id) }
-            .thenBy { mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown == true }
+        val comparator = compareBy<TaskEntity> { mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown == true }
+            .thenByDescending { activeScheduledWindowsById.containsKey(it.id) }
             .thenByDescending { unifiedScoresByTaskId[it.id] ?: 0.0 }
             .thenBy { it.scheduledTime == null }
             .thenBy { it.resolveScheduledEpochMillis(nowMillis) ?: Long.MAX_VALUE }
@@ -169,12 +173,38 @@ object FlowCurrentTaskPolicy {
             )
         }
 
-        val heroCandidate = tagFilteredQueue.firstOrNull {
+        val primaryHero = tagFilteredQueue.firstOrNull {
             it.id in actionableIds && mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown != true
         } ?: orderedQueue.firstOrNull {
             it.id in actionableIds &&
                 matchesTagFilter(it, selectedTag) &&
                 mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown != true
+        }
+
+        val heroCandidate = primaryHero ?: run {
+            val endOfTodayMillis = startOfNextLocalDay(startOfLocalDay(nowMillis)) - 1L
+            val isEligibleFallback: (TaskEntity) -> Boolean = { task ->
+                if (task.id !in actionableIds) {
+                    false
+                } else {
+                    val eval = mlEvaluationsByTaskId[task.id]
+                    val scheduledDate = task.effectiveScheduledDateMillis()
+                    eval?.isHiddenByContextPreset != true &&
+                        eval?.cooldownReason != SkipReason.MOVE_TO_TOMORROW &&
+                        (scheduledDate == null || scheduledDate <= endOfTodayMillis)
+                }
+            }
+            val fallbackComparator = compareBy<TaskEntity> {
+                mlEvaluationsByTaskId[it.id]?.isHiddenByCooldown != true
+            }
+                .thenBy { mlEvaluationsByTaskId[it.id]?.resurfaceAtMillis ?: Long.MAX_VALUE }
+                .thenBy { mlEvaluationsByTaskId[it.id]?.cooldownSkippedAtMillis ?: 0L }
+                .thenByDescending { unifiedScoresByTaskId[it.id] ?: 0.0 }
+
+            val fallbackPool = tagFilteredQueue.filter(isEligibleFallback).ifEmpty {
+                orderedQueue.filter { matchesTagFilter(it, selectedTag) && isEligibleFallback(it) }
+            }
+            fallbackPool.sortedWith(fallbackComparator).firstOrNull()
         }
 
         val heroWindow = heroCandidate?.let { activeScheduledWindowsById[it.id] }

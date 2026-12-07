@@ -552,4 +552,138 @@ class FlowViewModelV2RegressionTest {
         )
         assertEquals(0.0, penaltyAfterUndo, 0.001)
     }
+
+    @Test
+    fun `skipping a SCHEDULED_NOW task hides it and promotes the next task`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val prefsFlow = MutableStateFlow(UserPreferences())
+
+        coEvery { prefsDataStore.saveNextUpMlStateJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(nextUpMlStateJson = firstArg())
+        }
+        every { prefsDataStore.preferencesFlow } returns prefsFlow
+
+        val nowAt1415 = LocalDate.of(2026, 4, 15).atTime(14, 15)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+        val dayStart = startOfLocalDay(nowAt1415)
+
+        val scheduledNowTask = TaskEntity(
+            id = "sched-skip-1",
+            title = "Scheduled Architecture Sync",
+            scheduledDate = dayStart,
+            scheduledTime = 14 * 3_600_000L,
+            plannedBlockMinutes = 60,
+            priority = com.neuroflow.app.domain.model.Priority.LOW,
+            status = TaskStatus.ACTIVE
+        )
+        val nextTask = TaskEntity(
+            id = "next-unsched-2",
+            title = "Ship Hotfix PR",
+            priority = com.neuroflow.app.domain.model.Priority.HIGH,
+            status = TaskStatus.ACTIVE
+        )
+
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(listOf(scheduledNowTask, nextTask))
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { nowAt1415 }
+        )
+
+        val initial = vm.uiState.filter { !it.isLoading }.first()
+        assertEquals("sched-skip-1", initial.recommendedTask?.id)
+        assertEquals(FlowHeroSyncStatus.SCHEDULED_NOW, initial.heroSyncStatus)
+
+        vm.skipNextUpTask(scheduledNowTask, com.neuroflow.app.domain.ml.SkipReason.QUICK_SKIP)
+        advanceUntilIdle()
+
+        val afterSkip = vm.uiState.filter {
+            !it.isLoading && it.recommendedTask?.id == "next-unsched-2"
+        }.first()
+        assertEquals("next-unsched-2", afterSkip.recommendedTask?.id)
+        assertEquals(FlowHeroSyncStatus.UNIFIED_RANK, afterSkip.heroSyncStatus)
+        assertTrue(afterSkip.mlEvaluationsByTaskId["sched-skip-1"]?.isHiddenByCooldown == true)
+        assertTrue(afterSkip.snoozedTasks.any { it.id == "sched-skip-1" })
+    }
+
+    @Test
+    fun `snoozedTasks includes skipped tasks beyond 7-item filteredTasks cap and bringBackSkippedTask restores immediately`() = runTest(testDispatcher) {
+        val taskRepo = mockk<TaskRepository>(relaxed = true)
+        val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+        val prefsFlow = MutableStateFlow(UserPreferences())
+
+        coEvery { prefsDataStore.saveNextUpMlStateJson(any()) } coAnswers {
+            prefsFlow.value = prefsFlow.value.copy(nextUpMlStateJson = firstArg())
+        }
+        every { prefsDataStore.preferencesFlow } returns prefsFlow
+
+        val nowAt1000 = LocalDate.of(2026, 4, 15).atTime(10, 0)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+        val heroTask = TaskEntity(
+            id = "cap-task-1",
+            title = "Hero Task Beyond Cap",
+            isFrog = true,
+            priority = com.neuroflow.app.domain.model.Priority.HIGH,
+            quadrant = com.neuroflow.app.domain.model.Quadrant.DO_FIRST,
+            status = TaskStatus.ACTIVE
+        )
+        val otherTasks = (2..9).map { idx ->
+            TaskEntity(
+                id = "cap-task-$idx",
+                title = "Backlog Item $idx",
+                priority = com.neuroflow.app.domain.model.Priority.MEDIUM,
+                status = TaskStatus.ACTIVE
+            )
+        }
+        val allTasks = listOf(heroTask) + otherTasks
+
+        every { taskRepo.observeActiveTasks() } returns MutableStateFlow(allTasks)
+        every { taskRepo.observeCompletedTasks() } returns MutableStateFlow(emptyList())
+
+        val vm = FlowViewModelV2(
+            taskRepository = taskRepo,
+            preferencesDataStore = prefsDataStore,
+            nowProvider = { nowAt1000 }
+        )
+
+        val initial = vm.uiState.filter { !it.isLoading }.first()
+        assertEquals("cap-task-1", initial.recommendedTask?.id)
+        assertEquals(7, initial.filteredTasks.size)
+
+        vm.skipNextUpTask(heroTask, com.neuroflow.app.domain.ml.SkipReason.QUICK_SKIP)
+        advanceUntilIdle()
+
+        val afterSkip = vm.uiState.filter {
+            !it.isLoading && it.snoozedTasks.any { t -> t.id == "cap-task-1" }
+        }.first()
+        assertEquals(7, afterSkip.filteredTasks.size)
+        assertFalse(
+            "Skipped task drops past the 7-item filteredTasks cap",
+            afterSkip.filteredTasks.any { it.id == "cap-task-1" }
+        )
+        assertTrue(
+            "snoozedTasks must still expose skipped task beyond the 7-item filteredTasks cap",
+            afterSkip.snoozedTasks.any { it.id == "cap-task-1" }
+        )
+
+        vm.bringBackSkippedTask(heroTask)
+        advanceUntilIdle()
+
+        val afterBringBack = vm.uiState.filter {
+            !it.isLoading && it.recommendedTask?.id == "cap-task-1"
+        }.first()
+        assertFalse(afterBringBack.snoozedTasks.any { it.id == "cap-task-1" })
+        assertFalse(afterBringBack.mlEvaluationsByTaskId["cap-task-1"]?.isHiddenByCooldown == true)
+        assertFalse(afterBringBack.lastSkippedTaskUndoAvailable)
+        assertEquals("Brought back 'Hero Task Beyond Cap'", afterBringBack.lastActionMessage)
+        assertEquals(1, afterBringBack.mlSignalCount)
+    }
 }

@@ -2,9 +2,15 @@ package com.neuroflow.app.presentation.v2.flow
 
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.startOfLocalDay
+import com.neuroflow.app.data.local.entity.startOfNextLocalDay
+import com.neuroflow.app.domain.ml.MlTaskEvaluation
+import com.neuroflow.app.domain.ml.SkipReason
+import com.neuroflow.app.domain.ml.TimeWindowResolution
+import com.neuroflow.app.domain.ml.TimeWindowSource
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.model.Priority
 import com.neuroflow.app.domain.model.TaskStatus
+import com.neuroflow.app.domain.model.TaskTimeWindow
 import com.neuroflow.app.domain.scheduler.SchedulableTaskMapper
 import com.neuroflow.app.domain.service.TaskScoreBreakdown
 import com.neuroflow.app.presentation.v2.focus.service.FocusService
@@ -223,5 +229,211 @@ class FlowCurrentTaskPolicyTest {
 
         assertEquals("admin-1", result.heroTask?.id)
         assertEquals(listOf("admin-1"), result.tagFilteredTasks.map { it.id })
+    }
+
+    private fun evalFor(
+        taskId: String,
+        isHiddenByWindowOrCooldown: Boolean = false,
+        isHiddenByCooldown: Boolean = false,
+        isHiddenByWindow: Boolean = false,
+        isHiddenByContextPreset: Boolean = false,
+        cooldownReason: SkipReason? = null,
+        resurfaceAtMillis: Long? = null,
+        cooldownSkippedAtMillis: Long? = null
+    ) = MlTaskEvaluation(
+        taskId = taskId,
+        mlDeltaPoints = 0.0,
+        predictedProbability = 0.5,
+        ucbBonusPoints = 0.0,
+        bayesianDeltaPoints = 0.0,
+        reasonSummary = null,
+        timeWindowResolution = TimeWindowResolution(
+            window = TaskTimeWindow.ANYTIME,
+            source = TimeWindowSource.NONE,
+            isInWindow = !isHiddenByWindow,
+            isClosingSoon = false,
+            nextWindowStartMillis = resurfaceAtMillis
+        ),
+        isHiddenByWindowOrCooldown = isHiddenByWindowOrCooldown,
+        hiddenReason = null,
+        resurfaceAtMillis = resurfaceAtMillis,
+        recommend2mStarter = false,
+        isHiddenByContextPreset = isHiddenByContextPreset,
+        isHiddenByCooldown = isHiddenByCooldown,
+        isHiddenByWindow = isHiddenByWindow,
+        cooldownReason = cooldownReason,
+        cooldownSkippedAtMillis = cooldownSkippedAtMillis
+    )
+
+    @Test
+    fun `hidden scheduled-now task drops below active non-hidden task and promotes next task`() {
+        val now = epochAt(14, 20)
+        val dayStart = startOfLocalDay(now)
+
+        val scheduledNowTask = TaskEntity(
+            id = "sched-now",
+            title = "Scheduled Design Block",
+            scheduledDate = dayStart,
+            scheduledTime = 14 * 3_600_000L,
+            plannedBlockMinutes = 60,
+            status = TaskStatus.ACTIVE
+        )
+        val nextTask = TaskEntity(
+            id = "next-active",
+            title = "Write Release Notes",
+            priority = Priority.MEDIUM,
+            status = TaskStatus.ACTIVE
+        )
+
+        val tasks = listOf(scheduledNowTask, nextTask)
+        val windows = tasks.mapNotNull { t ->
+            FlowCurrentTaskPolicy.resolveActiveScheduledWindow(t, now, zone)?.let { t.id to it }
+        }.toMap()
+        val evals = mapOf(
+            "sched-now" to evalFor(
+                taskId = "sched-now",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = true,
+                cooldownReason = SkipReason.QUICK_SKIP,
+                resurfaceAtMillis = now + 3_600_000L,
+                cooldownSkippedAtMillis = now
+            ),
+            "next-active" to evalFor(taskId = "next-active")
+        )
+
+        val result = FlowCurrentTaskPolicy.resolveHeroAndQueue(
+            allActiveTasks = tasks,
+            actionableIds = tasks.map { it.id }.toSet(),
+            queuePool = tasks,
+            unifiedScoresByTaskId = mapOf("sched-now" to 85.0, "next-active" to 55.0),
+            activeScheduledWindowsById = windows,
+            activeFocusSession = null,
+            selectedTag = null,
+            nowMillis = now,
+            mlEvaluationsByTaskId = evals
+        )
+
+        assertEquals("next-active", result.heroTask?.id)
+        assertEquals(FlowHeroSyncStatus.UNIFIED_RANK, result.heroSyncStatus)
+        assertEquals(listOf("next-active", "sched-now"), result.orderedTasks.map { it.id })
+    }
+
+    @Test
+    fun `exhausting non-hidden tasks falls back to soonest cooldown excluding move-to-tomorrow and context mismatch and rotates`() {
+        val now = epochAt(11, 0)
+        val dayStart = startOfLocalDay(now)
+        val tomorrowStart = startOfNextLocalDay(dayStart)
+
+        val ctxMismatch = TaskEntity(id = "ctx-mismatch", title = "Errand", status = TaskStatus.ACTIVE)
+        val moveTomorrow = TaskEntity(
+            id = "move-tomorrow",
+            title = "Deferred Tomorrow",
+            scheduledDate = tomorrowStart,
+            status = TaskStatus.ACTIVE
+        )
+        val wrongWindow = TaskEntity(id = "wrong-window", title = "Evening Chores", status = TaskStatus.ACTIVE)
+        val laterCooldown = TaskEntity(id = "cd-later", title = "Later Cooldown", status = TaskStatus.ACTIVE)
+        val soonestA = TaskEntity(id = "cd-soon-a", title = "Soonest A", status = TaskStatus.ACTIVE)
+        val soonestB = TaskEntity(id = "cd-soon-b", title = "Soonest B", status = TaskStatus.ACTIVE)
+
+        val tasks = listOf(ctxMismatch, moveTomorrow, wrongWindow, laterCooldown, soonestA, soonestB)
+        val scores = mapOf(
+            "ctx-mismatch" to 99.0,
+            "move-tomorrow" to 98.0,
+            "wrong-window" to 95.0,
+            "cd-later" to 90.0,
+            "cd-soon-a" to 60.0,
+            "cd-soon-b" to 70.0
+        )
+
+        val evalsRound1 = mapOf(
+            "ctx-mismatch" to evalFor(
+                taskId = "ctx-mismatch",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = true,
+                isHiddenByContextPreset = true,
+                resurfaceAtMillis = now + 300_000L,
+                cooldownSkippedAtMillis = now - 10_000L
+            ),
+            "move-tomorrow" to evalFor(
+                taskId = "move-tomorrow",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = true,
+                cooldownReason = SkipReason.MOVE_TO_TOMORROW,
+                resurfaceAtMillis = now + 300_000L,
+                cooldownSkippedAtMillis = now - 10_000L
+            ),
+            "wrong-window" to evalFor(
+                taskId = "wrong-window",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = false,
+                isHiddenByWindow = true,
+                resurfaceAtMillis = now + 600_000L
+            ),
+            "cd-later" to evalFor(
+                taskId = "cd-later",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = true,
+                cooldownReason = SkipReason.LOWER_PRIORITY,
+                resurfaceAtMillis = now + 7_200_000L,
+                cooldownSkippedAtMillis = now - 600_000L
+            ),
+            "cd-soon-a" to evalFor(
+                taskId = "cd-soon-a",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = true,
+                cooldownReason = SkipReason.QUICK_SKIP,
+                resurfaceAtMillis = now + 1_800_000L,
+                cooldownSkippedAtMillis = now - 5_000L
+            ),
+            "cd-soon-b" to evalFor(
+                taskId = "cd-soon-b",
+                isHiddenByWindowOrCooldown = true,
+                isHiddenByCooldown = true,
+                cooldownReason = SkipReason.QUICK_SKIP,
+                resurfaceAtMillis = now + 1_800_000L,
+                cooldownSkippedAtMillis = now - 1_000L
+            )
+        )
+
+        val round1 = FlowCurrentTaskPolicy.resolveHeroAndQueue(
+            allActiveTasks = tasks,
+            actionableIds = tasks.map { it.id }.toSet(),
+            queuePool = tasks,
+            unifiedScoresByTaskId = scores,
+            activeScheduledWindowsById = emptyMap(),
+            activeFocusSession = null,
+            selectedTag = null,
+            nowMillis = now,
+            mlEvaluationsByTaskId = evalsRound1
+        )
+        assertEquals("cd-soon-a", round1.heroTask?.id)
+
+        // Simulate skipping cd-soon-a again so its cooldownSkippedAtMillis becomes newer than cd-soon-b
+        val evalsRound2 = evalsRound1.toMutableMap().apply {
+            put(
+                "cd-soon-a",
+                evalFor(
+                    taskId = "cd-soon-a",
+                    isHiddenByWindowOrCooldown = true,
+                    isHiddenByCooldown = true,
+                    cooldownReason = SkipReason.QUICK_SKIP,
+                    resurfaceAtMillis = now + 1_800_000L,
+                    cooldownSkippedAtMillis = now + 1_000L
+                )
+            )
+        }
+        val round2 = FlowCurrentTaskPolicy.resolveHeroAndQueue(
+            allActiveTasks = tasks,
+            actionableIds = tasks.map { it.id }.toSet(),
+            queuePool = tasks,
+            unifiedScoresByTaskId = scores,
+            activeScheduledWindowsById = emptyMap(),
+            activeFocusSession = null,
+            selectedTag = null,
+            nowMillis = now,
+            mlEvaluationsByTaskId = evalsRound2
+        )
+        assertEquals("cd-soon-b", round2.heroTask?.id)
     }
 }

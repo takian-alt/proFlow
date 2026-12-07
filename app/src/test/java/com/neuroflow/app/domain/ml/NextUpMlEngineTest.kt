@@ -888,4 +888,184 @@ class NextUpMlEngineTest {
             evalMorning.mlDeltaPoints > evalEvening.mlDeltaPoints
         )
     }
+
+    @Test
+    fun `skipping during active scheduled slot hides task while pre-slot skip or auto-plan reschedule wakes non-tomorrow cooldowns`() {
+        val slotStart = epochAt(2026, 4, 15, 10, 0)
+        val duringSlot = epochAt(2026, 4, 15, 10, 10)
+        val evalNow = epochAt(2026, 4, 15, 10, 15)
+        val preSlot = epochAt(2026, 4, 15, 9, 30)
+
+        val scheduledTask = TaskEntity(
+            id = "sched-task-1",
+            title = "Write architecture doc",
+            plannedBlockMinutes = 45
+        )
+        val preSlotTask = TaskEntity(
+            id = "sched-task-2",
+            title = "Review pull requests",
+            plannedBlockMinutes = 30
+        )
+        val autoPlannedTask = TaskEntity(
+            id = "auto-task-1",
+            title = "Prepare sprint demo",
+            plannedBlockMinutes = 30,
+            lastAutoScheduledAt = evalNow - 60_000L
+        )
+        val tomorrowTask = TaskEntity(
+            id = "tomorrow-task-1",
+            title = "File quarterly taxes",
+            plannedBlockMinutes = 60,
+            lastAutoScheduledAt = evalNow - 60_000L
+        )
+
+        var state = NextUpMlEngine.emptyState()
+        // (a) Skip during active slot
+        state = NextUpMlEngine.recordSkip(
+            mlState = state,
+            task = scheduledTask,
+            reason = SkipReason.LOWER_PRIORITY,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = duringSlot,
+            zoneId = zone
+        )
+        // (b1) Pre-slot skip before scheduled window start
+        state = NextUpMlEngine.recordSkip(
+            mlState = state,
+            task = preSlotTask,
+            reason = SkipReason.QUICK_SKIP,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = preSlot,
+            zoneId = zone
+        )
+        // (b2) Skip before Auto Plan rescheduled
+        state = NextUpMlEngine.recordSkip(
+            mlState = state,
+            task = autoPlannedTask,
+            reason = SkipReason.LOWER_PRIORITY,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = preSlot,
+            zoneId = zone
+        )
+        // (b3) MOVE_TO_TOMORROW before scheduled slot / Auto Plan
+        state = NextUpMlEngine.recordSkip(
+            mlState = state,
+            task = tomorrowTask,
+            reason = SkipReason.MOVE_TO_TOMORROW,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = preSlot,
+            zoneId = zone
+        )
+
+        val psych = NextUpMlEngine.computePsychologicalState(state, "", evalNow, zone)
+
+        val evalDuringSlot = NextUpMlEngine.evaluateTask(
+            task = scheduledTask,
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = evalNow,
+            isScheduledNow = true,
+            zoneId = zone,
+            activeScheduledWindowStartMillis = slotStart
+        )
+        assertTrue(evalDuringSlot.isHiddenByCooldown)
+        assertTrue(evalDuringSlot.isHiddenByWindowOrCooldown)
+        assertFalse(evalDuringSlot.isHiddenByWindow)
+        assertEquals(SkipReason.LOWER_PRIORITY, evalDuringSlot.cooldownReason)
+        assertEquals(duringSlot, evalDuringSlot.cooldownSkippedAtMillis)
+
+        val evalPreSlot = NextUpMlEngine.evaluateTask(
+            task = preSlotTask,
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = evalNow,
+            isScheduledNow = true,
+            zoneId = zone,
+            activeScheduledWindowStartMillis = slotStart
+        )
+        assertFalse(evalPreSlot.isHiddenByCooldown)
+        assertFalse(evalPreSlot.isHiddenByWindowOrCooldown)
+        assertNull(evalPreSlot.cooldownReason)
+        assertNull(evalPreSlot.cooldownSkippedAtMillis)
+
+        val evalAutoPlanned = NextUpMlEngine.evaluateTask(
+            task = autoPlannedTask,
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = evalNow,
+            isScheduledNow = false,
+            zoneId = zone
+        )
+        assertFalse(evalAutoPlanned.isHiddenByCooldown)
+        assertFalse(evalAutoPlanned.isHiddenByWindowOrCooldown)
+        assertNull(evalAutoPlanned.cooldownReason)
+        assertNull(evalAutoPlanned.cooldownSkippedAtMillis)
+
+        val evalTomorrow = NextUpMlEngine.evaluateTask(
+            task = tomorrowTask,
+            mlState = state,
+            psychState = psych,
+            availableEnergy = 70,
+            phase = EnergyPhase.PEAK,
+            nowMillis = evalNow,
+            isScheduledNow = true,
+            zoneId = zone,
+            activeScheduledWindowStartMillis = slotStart
+        )
+        assertTrue(evalTomorrow.isHiddenByCooldown)
+        assertTrue(evalTomorrow.isHiddenByWindowOrCooldown)
+        assertEquals(SkipReason.MOVE_TO_TOMORROW, evalTomorrow.cooldownReason)
+        assertEquals(preSlot, evalTomorrow.cooldownSkippedAtMillis)
+    }
+
+    @Test
+    fun `clearTaskCooldown removes only target task cooldown and preserves ML weights and signals`() {
+        val now = epochAt(2026, 4, 15, 11, 0)
+        val taskA = TaskEntity(id = "cd-a", title = "Draft design doc", contextTag = "writing")
+        val taskB = TaskEntity(id = "cd-b", title = "Audit billing logs", contextTag = "finance")
+
+        var state = NextUpMlEngine.emptyState()
+        state = NextUpMlEngine.recordSkip(
+            mlState = state,
+            task = taskA,
+            reason = SkipReason.LOWER_PRIORITY,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now,
+            zoneId = zone
+        )
+        state = NextUpMlEngine.recordSkip(
+            mlState = state,
+            task = taskB,
+            reason = SkipReason.QUICK_SKIP,
+            availableEnergy = 65,
+            phase = EnergyPhase.PEAK,
+            nowMillis = now + 1_000L,
+            zoneId = zone
+        )
+
+        val cleared = NextUpMlEngine.clearTaskCooldown(state, taskA.id)
+
+        assertNull(cleared.taskCooldowns[taskA.id])
+        assertNotNull(cleared.taskCooldowns[taskB.id])
+        assertEquals(state.totalSignals, cleared.totalSignals)
+        assertEquals(state.skipSignals, cleared.skipSignals)
+        assertEquals(state.positiveSignals, cleared.positiveSignals)
+        for (i in 0 until NextUpMlEngine.FEATURE_COUNT) {
+            assertEquals(state.weights[i], cleared.weights[i], 0.0)
+            assertEquals(state.diagGradSq[i], cleared.diagGradSq[i], 0.0)
+        }
+        assertEquals(state.bayesianBuckets, cleared.bayesianBuckets)
+        assertEquals(state.crossWeights, cleared.crossWeights)
+    }
 }

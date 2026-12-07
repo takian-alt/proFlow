@@ -451,7 +451,8 @@ object NextUpMlEngine {
         isPinnedInFocus: Boolean = false,
         isScheduledNow: Boolean = false,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        contextSnapshot: MlContextSnapshot = MlContextSnapshot()
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot(),
+        activeScheduledWindowStartMillis: Long? = null
     ): MlTaskEvaluation {
         val learnedWindow = inferLearnedTimeWindow(task, mlState, nowMillis)
         val windowResolution = TaskTimeWindowResolver.resolveForTask(
@@ -468,23 +469,29 @@ object NextUpMlEngine {
             nowMillis = nowMillis
         )
 
-        val cooldown = mlState.taskCooldowns[task.id]?.takeIf { it.resurfaceAtMillis > nowMillis }
+        val rawCooldown = mlState.taskCooldowns[task.id]?.takeIf { it.resurfaceAtMillis > nowMillis }
+        val wokenBySchedule = rawCooldown != null &&
+            rawCooldown.reason != SkipReason.MOVE_TO_TOMORROW &&
+            ((isScheduledNow && activeScheduledWindowStartMillis != null &&
+                rawCooldown.skippedAtMillis < activeScheduledWindowStartMillis) ||
+                (task.lastAutoScheduledAt != null && task.lastAutoScheduledAt > rawCooldown.skippedAtMillis))
+        val effectiveCooldown = if (wokenBySchedule) null else rawCooldown
         val hiddenByWindow = !windowResolution.isInWindow && !isPinnedInFocus && !isScheduledNow
-        val hiddenByCooldown = cooldown != null && !isPinnedInFocus && !isScheduledNow
+        val hiddenByCooldown = effectiveCooldown != null && !isPinnedInFocus
         val hiddenByContext = !contextResolution.isCompatibleWithActive && !isPinnedInFocus && !isScheduledNow
         val isHidden = hiddenByWindow || hiddenByCooldown || hiddenByContext
 
         val hiddenReason = when {
             hiddenByContext -> contextResolution.badgeLabel ?: "Hidden in ${contextSnapshot.activeWorkContext.label}"
-            hiddenByCooldown -> cooldown?.resurfaceLabel?.let { "Returns at $it" }
-                ?: cooldown?.reason?.label
+            hiddenByCooldown -> effectiveCooldown?.resurfaceLabel?.let { "Returns at $it" }
+                ?: effectiveCooldown?.reason?.label
                 ?: "Skipped temporarily"
             hiddenByWindow -> windowResolution.statusBadge ?: "Outside preferred time window"
             else -> null
         }
         val resurfaceAt = when {
-            hiddenByCooldown && hiddenByWindow -> maxOf(cooldown!!.resurfaceAtMillis, windowResolution.nextWindowStartMillis ?: 0L)
-            hiddenByCooldown -> cooldown!!.resurfaceAtMillis
+            hiddenByCooldown && hiddenByWindow -> maxOf(effectiveCooldown!!.resurfaceAtMillis, windowResolution.nextWindowStartMillis ?: 0L)
+            hiddenByCooldown -> effectiveCooldown!!.resurfaceAtMillis
             hiddenByWindow -> windowResolution.nextWindowStartMillis
             else -> null
         }
@@ -588,7 +595,11 @@ object NextUpMlEngine {
             crossDeltaPoints = crossDelta,
             topCrossReason = topCrossReason,
             contextResolution = contextResolution,
-            isHiddenByContextPreset = hiddenByContext
+            isHiddenByContextPreset = hiddenByContext,
+            isHiddenByCooldown = hiddenByCooldown,
+            isHiddenByWindow = hiddenByWindow,
+            cooldownReason = effectiveCooldown?.reason,
+            cooldownSkippedAtMillis = effectiveCooldown?.skippedAtMillis
         )
     }
 
@@ -1156,6 +1167,17 @@ object NextUpMlEngine {
         }
         if (wokenIds.isEmpty()) return mlState to emptyList()
         return mlState.copy(taskCooldowns = remaining) to wokenIds
+    }
+
+    /**
+     * Removes a single task's active skip cooldown without resetting learned ML weights or signals.
+     */
+    fun clearTaskCooldown(
+        mlState: NextUpMlState,
+        taskId: String
+    ): NextUpMlState {
+        if (!mlState.taskCooldowns.containsKey(taskId)) return mlState
+        return mlState.copy(taskCooldowns = mlState.taskCooldowns - taskId)
     }
 
     fun confidencePercent(state: NextUpMlState): Int =

@@ -1222,6 +1222,158 @@ class FocusViewModelV2 @Inject constructor(
         startTicker()
     }
 
+    /**
+     * Stops the active or paused focus session and resets the timer to idle without completing the task.
+     * Sessions of 60s or longer are finalized and credited; shorter cancelled starts are discarded cleanly.
+     */
+    fun stopTimer() {
+        val snapshotState = _uiState.value
+        if (!snapshotState.isRunning && !snapshotState.isPaused) return
+
+        autoTrackerJob?.cancel()
+        autoTrackerJob = null
+        timerJob?.cancel()
+        timerJob = null
+        hasNotifiedCompletion = false
+        twoMinuteWarningPlayed = false
+        lastBodyDoublingPulseBucket = 0
+        bodyDoublingPromptShownAtElapsed = 0L
+
+        disableDnd()
+        soundscapePlayer.pauseWithFadeOut()
+        FocusService.stopService(context)
+
+        if (hyperFocusArmedByFocusScreen && snapshotState.isHyperFocusActive) {
+            viewModelScope.launch {
+                val deactivated = runCatching { hyperFocusManager?.requestManualDeactivate() == true }.getOrDefault(false)
+                if (deactivated) {
+                    hyperFocusArmedByFocusScreen = false
+                }
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val timing = FocusTimingCalculator.calculate(
+            startedAtMillis = snapshotState.startedAtMillis,
+            accumulatedPauseMillis = snapshotState.accumulatedPauseMillis,
+            pausedAtMillis = snapshotState.pausedAtMillis,
+            nowMillis = now,
+            targetDurationSeconds = snapshotState.timerMode.durationSeconds
+        )
+        val calcElapsed = maxOf(snapshotState.elapsedSeconds, timing.elapsedSeconds)
+        val durationSec = if (snapshotState.timerMode != FocusTimerModeV2.FLOW_STOPWATCH && snapshotState.timerMode.durationSeconds > 0L) {
+            minOf(calcElapsed, snapshotState.timerMode.durationSeconds)
+        } else {
+            minOf(calcElapsed, (TimeSessionEntity.LIVE_SESSION_CEILING_MINUTES * 60f).toLong())
+        }
+        val capturedPauseCount = pauseCount
+        pauseCount = 0
+
+        _uiState.update {
+            val intervalSec = it.bodyDoublingIntervalMinutes.coerceIn(1, 30) * 60L
+            it.copy(
+                isRunning = false,
+                isPaused = false,
+                activeSessionId = null,
+                startedAtMillis = 0L,
+                accumulatedPauseMillis = 0L,
+                pausedAtMillis = null,
+                elapsedSeconds = 0L,
+                remainingSeconds = if (it.timerMode == FocusTimerModeV2.FLOW_STOPWATCH) 0L else it.timerMode.durationSeconds,
+                isSprintCompleted = false,
+                showSprintCompletionSheet = false,
+                isUltradianLimitExceeded = false,
+                ultradianWarning = null,
+                bodyDoublingPulseCount = 0,
+                bodyDoublingLockedCount = 0,
+                bodyDoublingPromptActive = false,
+                bodyDoublingNextPulseInSeconds = intervalSec,
+                bodyDoublingFeedbackMessage = null
+            )
+        }
+
+        viewModelScope.launch {
+            if (durationSec < 60L) {
+                sessionRepository.deleteOpenSessionsByTaskId(taskId)
+                return@launch
+            }
+
+            if (focusSessionFinalizer != null) {
+                val result = focusSessionFinalizer.finalize(
+                    taskId = taskId,
+                    markComplete = false,
+                    now = now,
+                    fallbackStartedAt = snapshotState.startedAtMillis,
+                    fallbackAccumulatedPauseMs = snapshotState.accumulatedPauseMillis,
+                    fallbackPausedAtMs = snapshotState.pausedAtMillis,
+                    fallbackIsPaused = snapshotState.isPaused,
+                    fallbackDurationSeconds = snapshotState.timerMode.durationSeconds,
+                    fallbackPauseCount = capturedPauseCount,
+                    fallbackSessionId = snapshotState.activeSessionId,
+                    context = context
+                )
+                result.task?.let { updatedTask ->
+                    _uiState.update { it.copy(task = updatedTask) }
+                }
+            } else {
+                val currentPause = if (snapshotState.isPaused && snapshotState.pausedAtMillis != null) {
+                    maxOf(0L, now - snapshotState.pausedAtMillis)
+                } else 0L
+                val totalPause = snapshotState.accumulatedPauseMillis + currentPause
+                val session = sessionRepository.getOpenSessionForTask(taskId)
+                if (session != null) {
+                    val mergedPauseCount = maxOf(capturedPauseCount, session.pauseResumeCount)
+                    sessionRepository.update(
+                        session.copy(
+                            endedAt = now,
+                            pausedAt = null,
+                            totalPausedMs = totalPause,
+                            durationMinutes = durationSec / 60f,
+                            pauseResumeCount = mergedPauseCount
+                        )
+                    )
+                }
+
+                val actualMinutes = max(1, (durationSec / 60).toInt())
+                val currentTask = _uiState.value.task
+                if (currentTask != null) {
+                    val updatedTask = currentTask.copy(
+                        totalTimeTrackedMinutes = currentTask.totalTimeTrackedMinutes + actualMinutes,
+                        actualDurationMinutes = currentTask.totalTimeTrackedMinutes + actualMinutes,
+                        sessionCount = currentTask.sessionCount + 1,
+                        lastSessionDurationMinutes = actualMinutes.toFloat()
+                    )
+                    taskRepository.update(updatedTask)
+                    _uiState.update { it.copy(task = updatedTask) }
+                }
+
+                creditFocusMinutesAndStreak(now = now, actualMinutes = actualMinutes)
+            }
+        }
+    }
+
+    private suspend fun creditFocusMinutesAndStreak(now: Long, actualMinutes: Int) {
+        preferencesDataStore.updatePreferences { prefs ->
+            val newFocusMinutes = prefs.totalFocusMinutes + actualMinutes
+            val lastActive = prefs.lastActiveDate
+            val todayStart = startOfLocalDay(now)
+            val isNewDay = lastActive < todayStart
+            val isConsecutive = lastActive >= startOfPreviousLocalDay(todayStart) && isNewDay
+            val newStreak = when {
+                isConsecutive -> prefs.dailyStreak + 1
+                isNewDay -> 1
+                else -> prefs.dailyStreak
+            }
+            val longest = maxOf(prefs.longestStreak, newStreak)
+            prefs.copy(
+                totalFocusMinutes = newFocusMinutes,
+                dailyStreak = newStreak,
+                longestStreak = longest,
+                lastActiveDate = now
+            )
+        }
+    }
+
     fun completeTask() {
         if (_uiState.value.isCompleted || _uiState.value.task?.status == TaskStatus.COMPLETED) return
         timerJob?.cancel()

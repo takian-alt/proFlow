@@ -184,7 +184,11 @@ data class MlTaskEvaluation(
     val crossDeltaPoints: Double = 0.0,
     val topCrossReason: String? = null,
     val contextResolution: ContextAffinityResolution = ContextAffinityResolution(),
-    val isHiddenByContextPreset: Boolean = false
+    val isHiddenByContextPreset: Boolean = false,
+    val isHiddenByCooldown: Boolean = false,
+    val isHiddenByWindow: Boolean = false,
+    val cooldownReason: SkipReason? = null,
+    val cooldownSkippedAtMillis: Long? = null
 )
 
 data class BetaBucket(

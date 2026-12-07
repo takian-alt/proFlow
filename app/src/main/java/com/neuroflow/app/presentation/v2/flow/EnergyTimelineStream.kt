@@ -1,5 +1,10 @@
 package com.neuroflow.app.presentation.v2.flow
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,9 +22,12 @@ import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreTime
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Star
@@ -42,6 +50,7 @@ import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.effectiveScheduledDateMillis
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.data.local.entity.timelineStartMinuteOfDay
+import com.neuroflow.app.domain.ml.MlTaskEvaluation
 import com.neuroflow.app.domain.model.EnergyLevel
 import com.neuroflow.app.domain.scheduler.TaskBlockPlan
 import com.neuroflow.app.presentation.common.ManualTimeLogSheet
@@ -1051,6 +1060,191 @@ internal fun shouldShowUltradianBufferAfter(tasks: List<TaskEntity>, index: Int)
         }
     }
     return false
+}
+
+@Composable
+fun SnoozedTasksSection(
+    snoozedTasks: List<TaskEntity>,
+    mlEvaluationsByTaskId: Map<String, MlTaskEvaluation>,
+    onBringBackTask: (TaskEntity) -> Unit,
+    onTaskClick: (TaskEntity) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    if (snoozedTasks.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("snoozed_section_container")
+    ) {
+        Surface(
+            onClick = { expanded = !expanded },
+            shape = RoundedCornerShape(14.dp),
+            color = NeuroFlowThemeV2Colors.SlateSurface.copy(alpha = 0.85f),
+            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("snoozed_section_header")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = NeuroFlowPaletteV2.PeakAmber,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Snoozed · ${snoozedTasks.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (expanded) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NeuroFlowThemeV2Colors.TextSecondary
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse snoozed tasks" else "Expand snoozed tasks",
+                    tint = NeuroFlowThemeV2Colors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                snoozedTasks.forEach { task ->
+                    key(task.id) {
+                        SnoozedTaskRow(
+                            task = task,
+                            evaluation = mlEvaluationsByTaskId[task.id],
+                            onBringBack = { onBringBackTask(task) },
+                            onTaskClick = { onTaskClick(task) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SnoozedTaskRow(
+    task: TaskEntity,
+    evaluation: MlTaskEvaluation?,
+    onBringBack: () -> Unit,
+    onTaskClick: () -> Unit
+) {
+    val canBringBack = evaluation?.isHiddenByCooldown == true || evaluation?.cooldownReason != null
+    val hiddenReason = evaluation?.hiddenReason
+    val badgeTint = if (canBringBack) {
+        NeuroFlowPaletteV2.PeakAmber
+    } else {
+        NeuroFlowPaletteV2.ReboundCyan
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = NeuroFlowPaletteV2.SurfaceCard,
+        border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("snoozed_task_row_${task.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onTaskClick)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!hiddenReason.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = badgeTint.copy(alpha = 0.14f),
+                        border = BorderStroke(0.75.dp, badgeTint.copy(alpha = 0.35f)),
+                        modifier = Modifier.testTag("snoozed_reason_badge_${task.id}")
+                    ) {
+                        Text(
+                            text = hiddenReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            if (canBringBack) {
+                OutlinedButton(
+                    onClick = onBringBack,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.9.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("snoozed_bring_back_${task.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Bring back",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 }
 
 
