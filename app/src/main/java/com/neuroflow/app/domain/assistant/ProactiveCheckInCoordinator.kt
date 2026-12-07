@@ -20,6 +20,7 @@ object ProactiveCheckInCoordinator {
     const val MAX_GENTLE_RETRIES = 2
     const val DEFAULT_QUICK_SNOOZE_MINUTES = 25
     const val DISMISS_FOLLOW_UP_MINUTES = 35
+    const val CATCH_UP_SNOOZE_MINUTES = 45
     private const val SNOOZE_EXPIRY_GRACE_MINUTES = 45
     private const val MAX_DAILY_CAFFEINE_MG_FOR_PROMPT = 250.0
     private const val MIN_MINUTES_BEFORE_BED_FOR_NAP = 360
@@ -263,6 +264,101 @@ object ProactiveCheckInCoordinator {
 
         // Prioritize the most recently opened active window so current meals/events take precedence.
         return activeDueCandidates.maxByOrNull { it.effectiveStartMinute }
+    }
+
+    /**
+     * Evaluates all enabled daily bio/meal/recovery check-ins whose scheduled window has already
+     * closed today without being logged (either via check-in or telemetry) or explicitly skipped.
+     * Supports persistent catch-up across all 8 [CheckInLogType]s and matured snooze follow-ups.
+     */
+    fun evaluateMissedCheckInCatchUp(
+        prefs: UserPreferences,
+        nowMillis: Long,
+        isFocusSessionActive: Boolean,
+        sleepLogs: List<SleepLogEntity> = emptyList(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        ignoreGlobalCooldown: Boolean = false
+    ): MissedCheckInsProposal? {
+        if (!prefs.checkInsMasterEnabled || isFocusSessionActive) return null
+
+        val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val epochDay = zdt.toLocalDate().toEpochDay()
+        val nowMinuteOfDay = zdt.hour * 60 + zdt.minute
+        val dayStartMillis = zdt.toLocalDate().atStartOfDay(zoneId).toInstant().toEpochMilli()
+
+        val configs = SmartAssistantCodecs.parseCheckInConfigs(prefs.checkInConfigJson)
+        val records = SmartAssistantCodecs.parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+        val physLogsToday = parsePhysiologicalLogs(prefs.quickPhysiologicalLogsJson)
+            .filter { it.timestampMillis >= dayStartMillis }
+        val stimLogsToday = parseStimulantLogs(prefs.stimulantLogsJson)
+            .filter { it.timestampMillis >= dayStartMillis }
+        val hasSleepLogToday = sleepLogs.any {
+            it.source != "AUTO_DEFAULT" && it.endAt >= dayStartMillis - 4 * 3600_000L
+        }
+
+        var hasMaturedSnooze = false
+        var isFollowUp = false
+
+        val missedItems = configs
+            .filter { it.enabled }
+            .mapNotNull { cfg ->
+                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs)
+                if (effectiveEnd < effectiveStart) return@mapNotNull null
+                if (nowMinuteOfDay <= effectiveEnd) return@mapNotNull null
+
+                val rec = records[cfg.type]
+                if (rec?.status == CheckInDailyStatus.LOGGED || rec?.status == CheckInDailyStatus.SKIPPED) {
+                    return@mapNotNull null
+                }
+                if (rec?.status == CheckInDailyStatus.SNOOZED &&
+                    rec.snoozedUntilMillis != null &&
+                    nowMillis < rec.snoozedUntilMillis
+                ) {
+                    return@mapNotNull null
+                }
+
+                if (isAlreadyCoveredByTelemetry(
+                        type = cfg.type,
+                        effectiveStartMinute = effectiveStart,
+                        physLogsToday = physLogsToday,
+                        stimLogsToday = stimLogsToday,
+                        hasSleepLogToday = hasSleepLogToday,
+                        zoneId = zoneId
+                    )
+                ) return@mapNotNull null
+
+                if (rec?.status == CheckInDailyStatus.SNOOZED &&
+                    (rec.snoozedUntilMillis == null || nowMillis >= rec.snoozedUntilMillis)
+                ) {
+                    hasMaturedSnooze = true
+                }
+                if ((rec?.retryCount ?: 0) > 0 || rec?.status == CheckInDailyStatus.SNOOZED) {
+                    isFollowUp = true
+                }
+
+                val timeLabel = if (cfg.type == CheckInLogType.SLEEP_RECAP) {
+                    "Last night"
+                } else {
+                    "~${SmartAssistantCodecs.formatMinuteOfDay(effectiveStart)}"
+                }
+                MissedCheckInItem(
+                    type = cfg.type,
+                    effectiveStartMinute = effectiveStart,
+                    effectiveEndMinute = effectiveEnd,
+                    scheduledTimeLabel = timeLabel
+                )
+            }
+            .sortedBy { it.effectiveStartMinute }
+
+        if (missedItems.isEmpty()) return null
+        if (!ignoreGlobalCooldown && !hasMaturedSnooze && isInGlobalPopupCooldown(prefs, nowMillis)) {
+            return null
+        }
+
+        return MissedCheckInsProposal(
+            items = missedItems,
+            isFollowUp = isFollowUp
+        )
     }
 
     fun buildTodayLogbookEntries(

@@ -1707,12 +1707,19 @@ class UserPreferencesDataStore @Inject constructor(
         epochDay: Long,
         record: com.neuroflow.app.domain.assistant.CheckInDailyRecord,
         promptHandledAtMillis: Long = System.currentTimeMillis()
+    ) = updateDailyCheckInRecords(epochDay, listOf(record), promptHandledAtMillis)
+
+    suspend fun updateDailyCheckInRecords(
+        epochDay: Long,
+        records: List<com.neuroflow.app.domain.assistant.CheckInDailyRecord>,
+        promptHandledAtMillis: Long = System.currentTimeMillis()
     ) {
+        if (records.isEmpty()) return
         updatePreferences { prefs ->
             val current = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
                 .parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
                 .toMutableMap()
-            current[record.type] = record
+            records.forEach { current[it.type] = it }
             prefs.copy(
                 dailyCheckInStateJson = com.neuroflow.app.domain.assistant.SmartAssistantCodecs
                     .encodeDailyCheckInState(epochDay, current),

@@ -34,6 +34,7 @@ class V2ColorTokenAuditTest {
         "com/neuroflow/app/presentation/v2/plan/PredictedDailyEnergyChart.kt",
         "com/neuroflow/app/presentation/v2/insights/VaultTimeUsageTab.kt",
         "com/neuroflow/app/presentation/v2/insights/VaultCalibrationDetailsSheet.kt",
+        "com/neuroflow/app/presentation/v2/insights/VaultHourlyDaySheet.kt",
         "com/neuroflow/app/presentation/common/LogTimeBlockSheet.kt",
     )
 

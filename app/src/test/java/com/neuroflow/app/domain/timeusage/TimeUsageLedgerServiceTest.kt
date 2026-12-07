@@ -300,4 +300,84 @@ class TimeUsageLedgerServiceTest {
         assertEquals(epochDay, bounds.endEpochDay)
         assertFalse(bounds.dayCount < 21)
     }
+
+    @Test
+    fun `single-day Invisible entries clip at wake time, include 10m+ gaps, and sort chronologically`() {
+        val now = at(18, 0)
+        // Wake default = 7 (07:00), no sleep log -> 00:00..07:00 must be clipped from gap list
+        // Focus blocks split awake day into chronological gaps:
+        // 07:00..09:00 (120m), 11:00..11:12 (12m), 12:00..16:00 (240m), 17:00..18:00 (60m)
+        val focus1 = TimeSessionEntity(
+            id = "f1",
+            taskId = "t1",
+            startedAt = at(9, 0),
+            endedAt = at(11, 0),
+            durationMinutes = 120f
+        )
+        val focus2 = TimeSessionEntity(
+            id = "f2",
+            taskId = "t1",
+            startedAt = at(11, 12),
+            endedAt = at(12, 0),
+            durationMinutes = 48f
+        )
+        val focus3 = TimeSessionEntity(
+            id = "f3",
+            taskId = "t1",
+            startedAt = at(16, 0),
+            endedAt = at(17, 0),
+            durationMinutes = 60f
+        )
+
+        val report = service.computeReport(
+            selection = TimeRangeSelection(TimeRangePreset.TODAY),
+            nowMillis = now,
+            zoneId = zone,
+            tasks = listOf(TaskEntity(id = "t1", title = "Build")),
+            timeSessions = listOf(focus1, focus2, focus3),
+            sleepLogs = emptyList(),
+            activityLogs = emptyList(),
+            appUsageSnapshots = emptyList(),
+            appCategoryRules = emptyList(),
+            protectedSlots = emptyList(),
+            prefs = UserPreferences(wakeUpHour = 7)
+        )
+
+        val gaps = report.groupedBucketItems[TimeBucket.INVISIBLE].orEmpty()
+        assertEquals(4, gaps.size)
+
+        val refs = gaps.map { it.editableRef as LedgerBlockRef.InvisibleGap }
+        // First gap starts at wake time (07:00), NOT midnight (00:00)
+        assertEquals(at(7, 0), refs[0].startMillis)
+        assertEquals(120, refs[0].durationMinutes)
+        // Includes 12m gap (>= 10m threshold) in chronological position
+        assertEquals(at(11, 0), refs[1].startMillis)
+        assertEquals(12, refs[1].durationMinutes)
+        // Chronological order: 07:00 < 11:00 < 12:00 < 17:00
+        assertEquals(at(12, 0), refs[2].startMillis)
+        assertEquals(at(17, 0), refs[3].startMillis)
+    }
+
+    @Test
+    fun `multi-day Invisible entries emit DayDrillDown rows instead of individual time gaps`() {
+        val now = at(15, 0)
+        val report = service.computeReport(
+            selection = TimeRangeSelection(TimeRangePreset.SEVEN_DAYS),
+            nowMillis = now,
+            zoneId = zone,
+            tasks = emptyList(),
+            timeSessions = emptyList(),
+            sleepLogs = emptyList(),
+            activityLogs = emptyList(),
+            appUsageSnapshots = emptyList(),
+            appCategoryRules = emptyList(),
+            protectedSlots = emptyList(),
+            prefs = UserPreferences()
+        )
+
+        val invEntries = report.groupedBucketItems[TimeBucket.INVISIBLE].orEmpty()
+        assertEquals(7, invEntries.size)
+        assertTrue(invEntries.all { it.editableRef is LedgerBlockRef.DayDrillDown })
+        assertEquals(epochDay, (invEntries.first().editableRef as LedgerBlockRef.DayDrillDown).epochDay)
+    }
 }

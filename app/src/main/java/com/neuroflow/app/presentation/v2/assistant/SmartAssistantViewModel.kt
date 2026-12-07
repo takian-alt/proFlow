@@ -34,6 +34,8 @@ import com.neuroflow.app.domain.assistant.CheckInDailyStatus
 import com.neuroflow.app.domain.assistant.CheckInLogType
 import com.neuroflow.app.domain.assistant.DailyLogbookEntry
 import com.neuroflow.app.domain.assistant.DueCheckInProposal
+import com.neuroflow.app.domain.assistant.MissedCheckInItem
+import com.neuroflow.app.domain.assistant.MissedCheckInsProposal
 import com.neuroflow.app.domain.assistant.ProactiveCheckInCoordinator
 import com.neuroflow.app.domain.assistant.RestBreakSource
 import com.neuroflow.app.domain.assistant.RestCheckInProposal
@@ -67,6 +69,7 @@ import javax.inject.Inject
 data class SmartAssistantUiState(
     val dueCheckInProposal: DueCheckInProposal? = null,
     val dueCheckIn: CheckInConfigEntry? = dueCheckInProposal?.config,
+    val missedCheckInsProposal: MissedCheckInsProposal? = null,
     val dueProtectedSlot: PendingProtectedSlotItem? = null,
     val activeGapCatchUp: SmartGapGuess? = null,
     val isEveningGapWrapUp: Boolean = false,
@@ -101,6 +104,7 @@ class SmartAssistantViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _sessionDismissedTypes = MutableStateFlow<Set<CheckInLogType>>(emptySet())
+    private val _catchUpFlowActive = MutableStateFlow(false)
     private val _snoozedProtectedSlotRefs = MutableStateFlow<Set<String>>(emptySet())
     private val _dismissedGapStarts = MutableStateFlow<Set<Long>>(emptySet())
     private val _toastMessage = MutableStateFlow<String?>(null)
@@ -145,9 +149,14 @@ class SmartAssistantViewModel @Inject constructor(
         combine(
             (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) },
             _sessionDismissedTypes,
+            _catchUpFlowActive,
             _toastMessage
-        ) { tick, dismissed, msg -> Triple(tick, dismissed, msg) }
-    ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), (activeFocus, breakTimer, timeUsage), (_, dismissedTypes, toast) ->
+        ) { tick, dismissed, catchUpActive, msg -> listOf(tick, dismissed, catchUpActive, msg) }
+    ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), (activeFocus, breakTimer, timeUsage), meta ->
+        @Suppress("UNCHECKED_CAST")
+        val dismissedTypes = meta[1] as Set<CheckInLogType>
+        val catchUpFlowActive = meta[2] as Boolean
+        val toast = meta[3] as String?
         val nowMillis = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         val epochDay = SmartAssistantCodecs.currentEpochDay(nowMillis, zoneId)
@@ -173,6 +182,19 @@ class SmartAssistantViewModel @Inject constructor(
         val dueCheckInProposal = rawDueProposal?.takeUnless { it.type in dismissedTypes }
         val dueCheckIn = dueCheckInProposal?.config
 
+        val missedCheckInsProposal = if (dueCheckIn == null && !breakTimer.isActive) {
+            ProactiveCheckInCoordinator.evaluateMissedCheckInCatchUp(
+                prefs = prefs,
+                nowMillis = nowMillis,
+                isFocusSessionActive = isFocusRunning,
+                sleepLogs = sleepLogs,
+                zoneId = zoneId,
+                ignoreGlobalCooldown = catchUpFlowActive
+            )
+        } else {
+            null
+        }
+
         val todayLogbook = ProactiveCheckInCoordinator.buildTodayLogbookEntries(
             prefs = prefs,
             nowMillis = nowMillis,
@@ -196,6 +218,7 @@ class SmartAssistantViewModel @Inject constructor(
             timeActivityLogRepository != null &&
             !isFocusRunning &&
             dueCheckIn == null &&
+            missedCheckInsProposal == null &&
             !breakTimer.isActive &&
             !inGlobalPopupCooldown
         ) {
@@ -213,6 +236,7 @@ class SmartAssistantViewModel @Inject constructor(
         val hasMaturedRestSnooze = prefs.nextRestCheckInAllowedAtMillis in 1L..nowMillis
         val activeRestCheckIn = if (
             dueCheckIn == null &&
+            missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
             (!inGlobalPopupCooldown || hasMaturedRestSnooze)
         ) {
@@ -231,6 +255,7 @@ class SmartAssistantViewModel @Inject constructor(
             timeActivityLogRepository != null &&
             !isFocusRunning &&
             dueCheckIn == null &&
+            missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
             activeRestCheckIn == null &&
             !breakTimer.isActive &&
@@ -321,6 +346,7 @@ class SmartAssistantViewModel @Inject constructor(
 
         val activeEnergyBoosterNudge = if (
             dueCheckIn == null &&
+            missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
             activeGapCatchUp == null &&
             activeRestCheckIn == null &&
@@ -367,6 +393,7 @@ class SmartAssistantViewModel @Inject constructor(
 
         val wellnessNudge = if (
             dueCheckIn == null &&
+            missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
             activeGapCatchUp == null &&
             activeRestCheckIn == null &&
@@ -392,6 +419,7 @@ class SmartAssistantViewModel @Inject constructor(
         SmartAssistantUiState(
             dueCheckInProposal = dueCheckInProposal,
             dueCheckIn = dueCheckIn,
+            missedCheckInsProposal = missedCheckInsProposal,
             dueProtectedSlot = dueProtectedSlot,
             activeGapCatchUp = activeGapCatchUp,
             isEveningGapWrapUp = isEveningGapWrapUp,
@@ -420,8 +448,14 @@ class SmartAssistantViewModel @Inject constructor(
      * pipeline, replacing any overlapping synthetic AUTO_DEFAULT or prior same-night manual log so
      * Sleep History, Borbély pressure, and Vault Logbook stay 100% consistent.
      */
-    fun logSleepInterval(bedtimeMillis: Long, wakeMillis: Long) {
+    fun logSleepInterval(bedtimeMillis: Long, wakeMillis: Long, fromCatchUp: Boolean = false) {
         viewModelScope.launch {
+            if (fromCatchUp) {
+                val remainingBefore = uiState.value.missedCheckInsProposal?.items?.count { it.type != CheckInLogType.SLEEP_RECAP } ?: 0
+                _catchUpFlowActive.value = remainingBefore > 0
+            } else {
+                _catchUpFlowActive.value = false
+            }
             val now = System.currentTimeMillis()
             val zoneId = ZoneId.systemDefault()
             val epochDay = SmartAssistantCodecs.currentEpochDay(now, zoneId)
@@ -483,9 +517,16 @@ class SmartAssistantViewModel @Inject constructor(
         type: CheckInLogType,
         occurredAtMillis: Long,
         intensityOrSubtype: String = "Normal",
-        durationMinutesOverride: Int? = null
+        durationMinutesOverride: Int? = null,
+        fromCatchUp: Boolean = false
     ) {
         viewModelScope.launch {
+            if (fromCatchUp) {
+                val remainingBefore = uiState.value.missedCheckInsProposal?.items?.count { it.type != type } ?: 0
+                _catchUpFlowActive.value = remainingBefore > 0
+            } else {
+                _catchUpFlowActive.value = false
+            }
             val now = System.currentTimeMillis()
             val zoneId = ZoneId.systemDefault()
             val epochDay = SmartAssistantCodecs.currentEpochDay(now, zoneId)
@@ -562,7 +603,7 @@ class SmartAssistantViewModel @Inject constructor(
                 CheckInLogType.SLEEP_RECAP -> {
                     // Fallback if called directly; prefer logSleepInterval(bedtimeMillis, wakeMillis)
                     val durMs = ((durationMinutesOverride ?: 450).coerceIn(15, 960)) * 60_000L
-                    logSleepInterval(bedtimeMillis = clampedTs - durMs, wakeMillis = clampedTs)
+                    logSleepInterval(bedtimeMillis = clampedTs - durMs, wakeMillis = clampedTs, fromCatchUp = fromCatchUp)
                     return@launch
                 }
             }
@@ -638,8 +679,14 @@ class SmartAssistantViewModel @Inject constructor(
         }
     }
 
-    fun skipCheckInToday(type: CheckInLogType) {
+    fun skipCheckInToday(type: CheckInLogType, fromCatchUp: Boolean = false) {
         viewModelScope.launch {
+            if (fromCatchUp) {
+                val remainingBefore = uiState.value.missedCheckInsProposal?.items?.count { it.type != type } ?: 0
+                _catchUpFlowActive.value = remainingBefore > 0
+            } else {
+                _catchUpFlowActive.value = false
+            }
             val now = System.currentTimeMillis()
             val epochDay = SmartAssistantCodecs.currentEpochDay(now)
             preferencesDataStore.updateDailyCheckInRecord(
@@ -657,6 +704,7 @@ class SmartAssistantViewModel @Inject constructor(
 
     fun dismissCheckInTemporarily(type: CheckInLogType) {
         viewModelScope.launch {
+            _catchUpFlowActive.value = false
             val now = System.currentTimeMillis()
             val zoneId = ZoneId.systemDefault()
             val zdt = java.time.Instant.ofEpochMilli(now).atZone(zoneId)
@@ -672,36 +720,118 @@ class SmartAssistantViewModel @Inject constructor(
             )[type]?.retryCount ?: 0
 
             val remainingMinutes = effectiveEnd - nowMinute
-            val followUpMinutes = ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES
-            val canScheduleFollowUp = existingRetry < ProactiveCheckInCoordinator.MAX_GENTLE_RETRIES &&
-                remainingMinutes >= followUpMinutes
-
-            if (canScheduleFollowUp) {
-                val followUpTarget = now + followUpMinutes * 60_000L
-                preferencesDataStore.updateDailyCheckInRecord(
-                    epochDay = epochDay,
-                    record = CheckInDailyRecord(
-                        type = type,
-                        status = CheckInDailyStatus.SNOOZED,
-                        snoozedUntilMillis = followUpTarget,
-                        retryCount = existingRetry + 1
-                    ),
-                    promptHandledAtMillis = now
-                )
-                _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
-                _toastMessage.value = "Okay — I'll check back about ${type.displayName.lowercase()} in ${followUpMinutes}m"
+            val followUpMinutes = if (remainingMinutes >= ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES) {
+                ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES
             } else {
-                preferencesDataStore.updateDailyCheckInRecord(
-                    epochDay = epochDay,
-                    record = CheckInDailyRecord(
-                        type = type,
-                        status = CheckInDailyStatus.SKIPPED,
-                        retryCount = existingRetry
-                    ),
-                    promptHandledAtMillis = now
-                )
-                _sessionDismissedTypes.value = _sessionDismissedTypes.value + type
+                ProactiveCheckInCoordinator.CATCH_UP_SNOOZE_MINUTES
             }
+            val followUpTarget = now + followUpMinutes * 60_000L
+            preferencesDataStore.updateDailyCheckInRecord(
+                epochDay = epochDay,
+                record = CheckInDailyRecord(
+                    type = type,
+                    status = CheckInDailyStatus.SNOOZED,
+                    snoozedUntilMillis = followUpTarget,
+                    retryCount = existingRetry + 1
+                ),
+                promptHandledAtMillis = now
+            )
+            _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
+            _toastMessage.value = "Okay — I'll check back about ${type.displayName.lowercase()} in ${followUpMinutes}m"
+        }
+    }
+
+    fun logMissedCheckInAtDefault(item: MissedCheckInItem) {
+        val now = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
+        if (item.type == CheckInLogType.SLEEP_RECAP) {
+            val prefs = uiState.value.preferences
+            val (bedMillis, wakeMillis) = SmartAssistantCodecs.resolveLastNightSleepInterval(
+                bedHour = prefs.sleepHour,
+                bedMinute = 0,
+                wakeHour = prefs.wakeUpHour,
+                wakeMinute = 0,
+                nowMillis = now,
+                zoneId = zoneId
+            )
+            logSleepInterval(bedtimeMillis = bedMillis, wakeMillis = wakeMillis, fromCatchUp = true)
+            return
+        }
+        val today = java.time.Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
+        val scheduledMillis = today
+            .atTime(
+                (item.effectiveStartMinute / 60).coerceIn(0, 23),
+                (item.effectiveStartMinute % 60).coerceIn(0, 59)
+            )
+            .atZone(zoneId)
+            .toInstant()
+            .toEpochMilli()
+            .coerceAtMost(now)
+        val defaultDetail = if (item.type.supportsStimulantSubtype) "Coffee" else "Normal"
+        val defaultDuration = when (item.type) {
+            CheckInLogType.NAP -> 20
+            CheckInLogType.WORKOUT -> 30
+            else -> null
+        }
+        logCheckInAtTime(
+            type = item.type,
+            occurredAtMillis = scheduledMillis,
+            intensityOrSubtype = defaultDetail,
+            durationMinutesOverride = defaultDuration,
+            fromCatchUp = true
+        )
+    }
+
+    fun snoozeMissedCatchUp(
+        types: List<CheckInLogType>,
+        minutes: Int = ProactiveCheckInCoordinator.CATCH_UP_SNOOZE_MINUTES
+    ) {
+        if (types.isEmpty()) return
+        viewModelScope.launch {
+            _catchUpFlowActive.value = false
+            val now = System.currentTimeMillis()
+            val zoneId = ZoneId.systemDefault()
+            val epochDay = SmartAssistantCodecs.currentEpochDay(now, zoneId)
+            val safeMins = minutes.coerceIn(15, 180)
+            val targetMillis = now + safeMins * 60_000L
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val existing = SmartAssistantCodecs.parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+            val updatedRecords = types.map { t ->
+                val prevRetry = existing[t]?.retryCount ?: 0
+                CheckInDailyRecord(
+                    type = t,
+                    status = CheckInDailyStatus.SNOOZED,
+                    snoozedUntilMillis = targetMillis,
+                    retryCount = prevRetry + 1
+                )
+            }
+            preferencesDataStore.updateDailyCheckInRecords(
+                epochDay = epochDay,
+                records = updatedRecords,
+                promptHandledAtMillis = now
+            )
+            _toastMessage.value = "Got it — I'll ask about those missed logs again in ${safeMins}m"
+        }
+    }
+
+    fun skipAllMissedCatchUp(types: List<CheckInLogType>) {
+        if (types.isEmpty()) return
+        viewModelScope.launch {
+            _catchUpFlowActive.value = false
+            val now = System.currentTimeMillis()
+            val epochDay = SmartAssistantCodecs.currentEpochDay(now)
+            val updatedRecords = types.map { t ->
+                CheckInDailyRecord(
+                    type = t,
+                    status = CheckInDailyStatus.SKIPPED
+                )
+            }
+            preferencesDataStore.updateDailyCheckInRecords(
+                epochDay = epochDay,
+                records = updatedRecords,
+                promptHandledAtMillis = now
+            )
+            _toastMessage.value = "Marked missed bio logs as skipped for today"
         }
     }
 

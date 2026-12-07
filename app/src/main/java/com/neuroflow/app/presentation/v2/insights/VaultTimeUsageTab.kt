@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -47,6 +52,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SelectableDates
@@ -64,11 +70,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -104,7 +113,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
-private fun bucketColor(bucket: TimeBucket): Color = when (bucket) {
+internal fun bucketColor(bucket: TimeBucket): Color = when (bucket) {
     TimeBucket.DEEP_FOCUS -> NeuroFlowThemeV2Colors.ElectricIndigo
     TimeBucket.SLEEP_RECOVERY -> NeuroFlowThemeV2Colors.DeepViolet
     TimeBucket.LIFE_ROUTINE -> NeuroFlowThemeV2Colors.BioMint
@@ -117,6 +126,7 @@ private fun bucketColor(bucket: TimeBucket): Color = when (bucket) {
 fun VaultTimeUsageTab(
     report: TimeUsageReport,
     selection: TimeRangeSelection,
+    appRulesCount: Int = 0,
     onSelectPreset: (TimeRangePreset) -> Unit,
     onSelectCustomDate: (Long) -> Unit,
     onSelectPastDaysCount: (Int) -> Unit,
@@ -127,6 +137,7 @@ fun VaultTimeUsageTab(
     onQuickTagGap: (SmartGapGuess) -> Unit,
     onConfirmEstimatedSleep: (startMillis: Long, endMillis: Long) -> Unit,
     onOpenCalibrationDetails: () -> Unit,
+    onOpenHourlySheet: () -> Unit = {},
     onInsightAction: (InsightAction) -> Unit
 ) {
     val context = LocalContext.current
@@ -363,8 +374,18 @@ fun VaultTimeUsageTab(
                 expandedBucketCode = if (expandedBucketCode == code) null else code
             },
             onOpenEntry = { entry ->
-                onOpenLogSheet(buildPrefillFromEntry(entry, zoneId))
+                val ref = entry.editableRef
+                if (ref is LedgerBlockRef.DayDrillDown) {
+                    onSelectCustomDate(ref.epochDay)
+                } else {
+                    onOpenLogSheet(buildPrefillFromEntry(entry, zoneId))
+                }
             },
+            onOpenSegment = { seg ->
+                onOpenLogSheet(buildPrefillFromSegment(seg, zoneId))
+            },
+            onOpenHourlySheet = onOpenHourlySheet,
+            onSelectDay = onSelectCustomDate,
             onQuickTagGap = onQuickTagGap
         )
 
@@ -372,6 +393,7 @@ fun VaultTimeUsageTab(
         SmartInsightsCard(
             insights = report.insights,
             paceLabel = report.intelligenceDetails.paceVsBaselineLabel,
+            appRulesCount = appRulesCount,
             onInsightAction = { action ->
                 when (action) {
                     is InsightAction.OpenCalibrationDetails -> onOpenCalibrationDetails()
@@ -410,6 +432,8 @@ fun VaultTimeUsageTab(
         if (report.topSinks.isNotEmpty()) {
             TopConsumersCard(
                 sinks = report.topSinks,
+                appRulesCount = appRulesCount,
+                onOpenAppRules = onOpenCalibrationDetails,
                 onTapSink = { sink ->
                     val defaultEpochDay = selection.customEpochDay ?: todayDate.toEpochDay()
                     onOpenLogSheet(
@@ -501,17 +525,52 @@ fun VaultTimeUsageTab(
 
 private fun buildPrefillFromEntry(entry: GroupedTimeEntry, zoneId: ZoneId): LogTimeBlockPrefill {
     val firstSeg = entry.children.firstOrNull()
-    val epochDay = firstSeg?.let {
-        Instant.ofEpochMilli(it.endMillis).atZone(zoneId).toLocalDate().toEpochDay()
+    return buildPrefillFromRef(
+        ref = entry.editableRef,
+        bucket = entry.bucket,
+        label = entry.label,
+        packageName = entry.packageName,
+        totalMinutes = entry.totalMinutes,
+        startMillis = firstSeg?.startMillis,
+        endMillis = firstSeg?.endMillis,
+        zoneId = zoneId
+    )
+}
+
+internal fun buildPrefillFromSegment(seg: TimeRibbonSegment, zoneId: ZoneId): LogTimeBlockPrefill {
+    return buildPrefillFromRef(
+        ref = seg.sourceRef,
+        bucket = seg.bucket,
+        label = seg.title,
+        packageName = seg.packageName,
+        totalMinutes = seg.durationMinutes.coerceAtLeast(1),
+        startMillis = seg.startMillis,
+        endMillis = seg.endMillis,
+        zoneId = zoneId
+    )
+}
+
+private fun buildPrefillFromRef(
+    ref: LedgerBlockRef?,
+    bucket: TimeBucket,
+    label: String,
+    packageName: String?,
+    totalMinutes: Int,
+    startMillis: Long?,
+    endMillis: Long?,
+    zoneId: ZoneId
+): LogTimeBlockPrefill {
+    val epochDay = endMillis?.let {
+        Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate().toEpochDay()
     }
-    return when (val ref = entry.editableRef) {
+    return when (ref) {
         is LedgerBlockRef.ActivityLog -> LogTimeBlockPrefill(
             epochDay = epochDay,
-            startMillis = firstSeg?.startMillis,
-            endMillis = firstSeg?.endMillis,
-            durationMinutes = entry.totalMinutes,
-            bucket = entry.bucket,
-            label = entry.label,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            durationMinutes = totalMinutes,
+            bucket = bucket,
+            label = label,
             packageName = ref.packageName,
             source = ref.source,
             sourceRefId = ref.sourceRefId,
@@ -519,9 +578,9 @@ private fun buildPrefillFromEntry(entry: GroupedTimeEntry, zoneId: ZoneId): LogT
         )
         is LedgerBlockRef.TaskSession -> LogTimeBlockPrefill(
             epochDay = epochDay,
-            startMillis = firstSeg?.startMillis,
-            endMillis = firstSeg?.endMillis,
-            durationMinutes = entry.totalMinutes,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            durationMinutes = totalMinutes,
             bucket = TimeBucket.DEEP_FOCUS,
             subtype = "TASK_FOCUS",
             label = ref.taskTitle,
@@ -530,8 +589,8 @@ private fun buildPrefillFromEntry(entry: GroupedTimeEntry, zoneId: ZoneId): LogT
         )
         is LedgerBlockRef.AppUsageSnapshot -> LogTimeBlockPrefill(
             epochDay = ref.epochDay,
-            durationMinutes = entry.totalMinutes,
-            bucket = entry.bucket,
+            durationMinutes = totalMinutes,
+            bucket = bucket,
             subtype = "APP_LEAK",
             label = ref.appLabel,
             packageName = ref.packageName,
@@ -547,12 +606,12 @@ private fun buildPrefillFromEntry(entry: GroupedTimeEntry, zoneId: ZoneId): LogT
         )
         else -> LogTimeBlockPrefill(
             epochDay = epochDay,
-            startMillis = firstSeg?.startMillis,
-            endMillis = firstSeg?.endMillis,
-            durationMinutes = entry.totalMinutes,
-            bucket = if (entry.bucket == TimeBucket.INVISIBLE) TimeBucket.LIFE_ROUTINE else entry.bucket,
-            label = entry.label,
-            packageName = entry.packageName
+            startMillis = startMillis,
+            endMillis = endMillis,
+            durationMinutes = totalMinutes,
+            bucket = if (bucket == TimeBucket.INVISIBLE) TimeBucket.LIFE_ROUTINE else bucket,
+            label = if (bucket == TimeBucket.INVISIBLE) "" else label,
+            packageName = packageName
         )
     }
 }
@@ -906,8 +965,12 @@ private fun AwakeTimeSpotlightCard(
     expandedBucketCode: String?,
     onToggleBucket: (String) -> Unit,
     onOpenEntry: (GroupedTimeEntry) -> Unit,
+    onOpenSegment: (TimeRibbonSegment) -> Unit,
+    onOpenHourlySheet: () -> Unit,
+    onSelectDay: (Long) -> Unit,
     onQuickTagGap: (SmartGapGuess) -> Unit
 ) {
+    val zoneId = remember { ZoneId.systemDefault() }
     val awakeBuckets = listOf(
         TimeBucket.DEEP_FOCUS,
         TimeBucket.LIFE_ROUTINE,
@@ -935,10 +998,14 @@ private fun AwakeTimeSpotlightCard(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Canvas Donut Ring
+                // Canvas Donut Ring (tappable to open Hour-by-Hour Day View)
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(134.dp)
+                    modifier = Modifier
+                        .size(134.dp)
+                        .clip(CircleShape)
+                        .testTag("vault_donut_hourly_btn")
+                        .clickable(onClick = onOpenHourlySheet)
                 ) {
                     val focusColor = bucketColor(TimeBucket.DEEP_FOCUS)
                     val lifeColor = bucketColor(TimeBucket.LIFE_ROUTINE)
@@ -1001,6 +1068,14 @@ private fun AwakeTimeSpotlightCard(
                             text = if (report.selection.isSingleDay) "Awake" else "Awake Total",
                             style = MaterialTheme.typography.labelSmall,
                             color = NeuroFlowThemeV2Colors.TextTertiary
+                        )
+                        Text(
+                            text = "Tap · Hourly",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
                         )
                     }
                 }
@@ -1109,8 +1184,22 @@ private fun AwakeTimeSpotlightCard(
                                         color = NeuroFlowThemeV2Colors.TextPrimary
                                     )
                                     if (bucket == TimeBucket.INVISIBLE && entries.isNotEmpty()) {
+                                        val invSubtitle = if (report.selection.isSingleDay) {
+                                            val wakeStr = formatCompactClock(report.awakeRibbonStartMillis, zoneId)
+                                            val sleepHint = if (
+                                                report.sleepSummary.totalMinutes == 0 &&
+                                                report.awakeRibbonStartMillis > report.windowStartMillis
+                                            ) {
+                                                " · night sleep unlogged"
+                                            } else {
+                                                ""
+                                            }
+                                            "${entries.size} unlogged window${if (entries.size == 1) "" else "s"} after $wakeStr$sleepHint"
+                                        } else {
+                                            "Tap a day below to inspect exact hours"
+                                        }
                                         Text(
-                                            text = "${entries.size} unlogged block${if (entries.size == 1) "" else "s"} · tap to tag",
+                                            text = invSubtitle,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = NeuroFlowThemeV2Colors.TextTertiary
                                         )
@@ -1159,7 +1248,8 @@ private fun AwakeTimeSpotlightCard(
                                         modifier = Modifier.padding(vertical = 4.dp)
                                     )
                                 } else {
-                                    entries.take(8).forEach { entry ->
+                                    val displayedEntries = if (bucket == TimeBucket.INVISIBLE) entries else entries.take(8)
+                                    displayedEntries.forEach { entry ->
                                         val gapGuess = (entry.editableRef as? LedgerBlockRef.InvisibleGap)?.let {
                                             report.smartGapGuesses[it.startMillis]
                                         }
@@ -1177,11 +1267,18 @@ private fun AwakeTimeSpotlightCard(
                 }
             }
 
-            // Bottom Visual: Awake Day Ribbon (single day) OR Stacked Trend Bars (multi-day)
+            // Bottom Visual: Interactive Awake Day Ribbon (single day) OR Clickable Stacked Trend Bars (multi-day)
             if (report.selection.isSingleDay) {
-                AwakeDayRibbonBar(report = report)
+                AwakeDayRibbonBar(
+                    report = report,
+                    onOpenSegment = onOpenSegment,
+                    onQuickTagGap = onQuickTagGap
+                )
             } else if (report.trendSlices.isNotEmpty()) {
-                MultiDayStackedTrendBars(slices = report.trendSlices)
+                MultiDayStackedTrendBars(
+                    slices = report.trendSlices,
+                    onSelectDay = onSelectDay
+                )
             }
         }
     }
@@ -1277,82 +1374,415 @@ private fun ExpandedBucketEntryRow(
     }
 }
 
+private fun formatCompactClock(millis: Long, zoneId: ZoneId): String {
+    val zdt = Instant.ofEpochMilli(millis).atZone(zoneId)
+    val h12 = (zdt.hour % 12).let { if (it == 0) 12 else it }
+    val suffix = if (zdt.hour < 12) "a" else "p"
+    return if (zdt.minute == 0) "$h12$suffix" else String.format(Locale.US, "%d:%02d%s", h12, zdt.minute, suffix)
+}
+
+private fun formatFullTimeRange(startMillis: Long, endMillis: Long, zoneId: ZoneId): String {
+    val fmt = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
+    val s = Instant.ofEpochMilli(startMillis).atZone(zoneId).format(fmt)
+    val e = Instant.ofEpochMilli(endMillis).atZone(zoneId).format(fmt)
+    return "$s – $e"
+}
+
 @Composable
-private fun AwakeDayRibbonBar(report: TimeUsageReport) {
+private fun AwakeDayRibbonBar(
+    report: TimeUsageReport,
+    onOpenSegment: (TimeRibbonSegment) -> Unit,
+    onQuickTagGap: (SmartGapGuess) -> Unit
+) {
     val startMs = report.awakeRibbonStartMillis
     val endMs = report.windowEndMillis
     val spanMs = (endMs - startMs).coerceAtLeast(60_000L)
     val zoneId = remember { ZoneId.systemDefault() }
-    val fmt = remember { DateTimeFormatter.ofPattern("h a", Locale.getDefault()) }
 
     val focusColor = bucketColor(TimeBucket.DEEP_FOCUS)
     val lifeColor = bucketColor(TimeBucket.LIFE_ROUTINE)
     val leakColor = bucketColor(TimeBucket.WASTED_LEAK)
     val sleepColor = bucketColor(TimeBucket.SLEEP_RECOVERY)
-    val invColor = bucketColor(TimeBucket.INVISIBLE).copy(alpha = 0.45f)
+    val invBgColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt
+    val invBorderColor = bucketColor(TimeBucket.INVISIBLE)
+    val tickColor = NeuroFlowThemeV2Colors.SlateBorder
+    val highlightLoggedColor = NeuroFlowThemeV2Colors.TextPrimary
+    val highlightGapColor = NeuroFlowThemeV2Colors.ElectricIndigoGlow
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "AWAKE DAY TIMELINE",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.7.sp
-            ),
-            color = NeuroFlowThemeV2Colors.TextTertiary
-        )
-        Canvas(
+    var selectedSegmentStartMillis by remember(report.windowStartMillis, report.windowEndMillis) {
+        mutableStateOf<Long?>(null)
+    }
+    val selectedSegment = remember(selectedSegmentStartMillis, report.ribbonSegments) {
+        selectedSegmentStartMillis?.let { target ->
+            report.ribbonSegments.firstOrNull { it.startMillis == target }
+        }
+    }
+    val unloggedWindows = remember(report.groupedBucketItems) {
+        report.groupedBucketItems[TimeBucket.INVISIBLE].orEmpty()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "AWAKE DAY TIMELINE",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.7.sp
+                ),
+                color = NeuroFlowThemeV2Colors.TextTertiary
+            )
+            Text(
+                text = "Tap any stretch to inspect",
+                style = MaterialTheme.typography.labelSmall,
+                color = NeuroFlowThemeV2Colors.TextTertiary
+            )
+        }
+
+        // Interactive 28dp visual bar inside a 48dp touch target
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(14.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(invColor)
+                .heightIn(min = 48.dp)
+                .testTag("vault_awake_day_ribbon")
         ) {
-            report.ribbonSegments.forEach { seg ->
-                val clampedStart = maxOf(seg.startMillis, startMs)
-                val clampedEnd = minOf(seg.endMillis, endMs)
-                if (clampedEnd <= clampedStart) return@forEach
-                val x0 = ((clampedStart - startMs).toFloat() / spanMs.toFloat()) * size.width
-                val w = ((clampedEnd - clampedStart).toFloat() / spanMs.toFloat()) * size.width
-                val col = when (seg.bucket) {
-                    TimeBucket.DEEP_FOCUS -> focusColor
-                    TimeBucket.LIFE_ROUTINE -> lifeColor
-                    TimeBucket.WASTED_LEAK -> leakColor
-                    TimeBucket.SLEEP_RECOVERY -> sleepColor
-                    TimeBucket.INVISIBLE -> invColor
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(invBgColor)
+                    .pointerInput(report.ribbonSegments, startMs, endMs, spanMs) {
+                        detectTapGestures { offset ->
+                            if (report.ribbonSegments.isEmpty()) return@detectTapGestures
+                            val width = size.width.coerceAtLeast(1).toFloat()
+                            val fraction = (offset.x / width).coerceIn(0f, 1f)
+                            val tappedMs = startMs + (fraction * spanMs.toFloat()).toLong()
+                            val hit = report.ribbonSegments.firstOrNull { seg ->
+                                val cs = maxOf(seg.startMillis, startMs)
+                                val ce = minOf(seg.endMillis, endMs)
+                                tappedMs in cs..ce
+                            } ?: report.ribbonSegments.minByOrNull { seg ->
+                                val mid = (maxOf(seg.startMillis, startMs) + minOf(seg.endMillis, endMs)) / 2L
+                                kotlin.math.abs(mid - tappedMs)
+                            }
+                            if (hit != null) {
+                                selectedSegmentStartMillis =
+                                    if (selectedSegmentStartMillis == hit.startMillis) null else hit.startMillis
+                            }
+                        }
+                    }
+            ) {
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                report.ribbonSegments.forEach { seg ->
+                    val clampedStart = maxOf(seg.startMillis, startMs)
+                    val clampedEnd = minOf(seg.endMillis, endMs)
+                    if (clampedEnd <= clampedStart) return@forEach
+                    val x0 = ((clampedStart - startMs).toFloat() / spanMs.toFloat()) * size.width
+                    val w = ((clampedEnd - clampedStart).toFloat() / spanMs.toFloat()) * size.width
+                    if (seg.bucket == TimeBucket.INVISIBLE) {
+                        drawRect(
+                            color = invBgColor,
+                            topLeft = Offset(x0, 0f),
+                            size = Size(w.coerceAtLeast(1.5f), size.height)
+                        )
+                        if (w >= 6f) {
+                            val pad = 2.dp.toPx()
+                            drawRoundRect(
+                                color = invBorderColor.copy(alpha = 0.75f),
+                                topLeft = Offset(x0 + 1f, pad),
+                                size = Size((w - 2f).coerceAtLeast(2f), (size.height - pad * 2f).coerceAtLeast(2f)),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                                style = Stroke(width = 1.25.dp.toPx(), pathEffect = dashEffect)
+                            )
+                        }
+                    } else {
+                        val col = when (seg.bucket) {
+                            TimeBucket.DEEP_FOCUS -> focusColor
+                            TimeBucket.LIFE_ROUTINE -> lifeColor
+                            TimeBucket.WASTED_LEAK -> leakColor
+                            TimeBucket.SLEEP_RECOVERY -> sleepColor
+                            TimeBucket.INVISIBLE -> invBgColor
+                        }
+                        drawRect(
+                            color = col,
+                            topLeft = Offset(x0, 0f),
+                            size = Size(w.coerceAtLeast(1.5f), size.height)
+                        )
+                    }
                 }
-                drawRect(
-                    color = col,
-                    topLeft = Offset(x0, 0f),
-                    size = Size(w.coerceAtLeast(1.5f), size.height)
-                )
+
+                // Subtle hourly guide notches along bottom edge
+                listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
+                    val x = size.width * frac
+                    drawLine(
+                        color = tickColor.copy(alpha = 0.7f),
+                        start = Offset(x, size.height - 4.dp.toPx()),
+                        end = Offset(x, size.height),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                // Highlight ring for active selection
+                selectedSegment?.let { sel ->
+                    val cs = maxOf(sel.startMillis, startMs)
+                    val ce = minOf(sel.endMillis, endMs)
+                    if (ce > cs) {
+                        val sx0 = ((cs - startMs).toFloat() / spanMs.toFloat()) * size.width
+                        val sw = (((ce - cs).toFloat() / spanMs.toFloat()) * size.width).coerceAtLeast(6f)
+                        val strokeCol = if (sel.bucket == TimeBucket.INVISIBLE) highlightGapColor else highlightLoggedColor
+                        drawRoundRect(
+                            color = strokeCol,
+                            topLeft = Offset(sx0.coerceAtMost((size.width - sw).coerceAtLeast(0f)), 1.dp.toPx()),
+                            size = Size(sw.coerceAtMost(size.width), size.height - 2.dp.toPx()),
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                }
             }
         }
+
+        // 5-tick hourly ruler row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            val midMs = startMs + spanMs / 2L
-            Text(
-                text = Instant.ofEpochMilli(startMs).atZone(zoneId).format(fmt),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = NeuroFlowThemeV2Colors.TextTertiary
-            )
-            Text(
-                text = Instant.ofEpochMilli(midMs).atZone(zoneId).format(fmt),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = NeuroFlowThemeV2Colors.TextTertiary
-            )
-            Text(
-                text = if (report.isTodayPartial) "Now" else Instant.ofEpochMilli(endMs).atZone(zoneId).format(fmt),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = NeuroFlowThemeV2Colors.TextTertiary
-            )
+            listOf(0.0, 0.25, 0.5, 0.75, 1.0).forEachIndexed { idx, frac ->
+                val tickMs = startMs + (spanMs * frac).toLong()
+                val label = if (idx == 4 && report.isTodayPartial) {
+                    "Now"
+                } else {
+                    formatCompactClock(tickMs, zoneId)
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = NeuroFlowThemeV2Colors.TextTertiary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Slim horizontal chronological strip of unlogged windows
+        if (unloggedWindows.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "UNLOGGED WINDOWS (${unloggedWindows.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = NeuroFlowThemeV2Colors.TextTertiary
+                    )
+                    Text(
+                        text = "Morning → Night",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = NeuroFlowThemeV2Colors.TextTertiary
+                    )
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_unlogged_windows_strip")
+                ) {
+                    items(unloggedWindows, key = { it.id }) { entry ->
+                        val ref = entry.editableRef as? LedgerBlockRef.InvisibleGap
+                        val gapStart = ref?.startMillis ?: entry.children.firstOrNull()?.startMillis
+                        val gapEnd = ref?.endMillis ?: entry.children.firstOrNull()?.endMillis
+                        val isSelected = gapStart != null && selectedSegmentStartMillis == gapStart
+                        val pillText = if (gapStart != null && gapEnd != null) {
+                            "${formatCompactClock(gapStart, zoneId)}–${formatCompactClock(gapEnd, zoneId)} · ${formatDurationBrief(entry.totalMinutes)}"
+                        } else {
+                            "${entry.label} · ${formatDurationBrief(entry.totalMinutes)}"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.16f)
+                            } else {
+                                NeuroFlowThemeV2Colors.SlateSurfaceAlt
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.25.dp else 1.dp,
+                                color = if (isSelected) {
+                                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                } else {
+                                    NeuroFlowThemeV2Colors.SlateBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (gapStart != null) {
+                                        selectedSegmentStartMillis =
+                                            if (selectedSegmentStartMillis == gapStart) null else gapStart
+                                    } else {
+                                        entry.children.firstOrNull()?.let(onOpenSegment)
+                                    }
+                                }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = pillText,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (isSelected) {
+                                        NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                                    } else {
+                                        NeuroFlowThemeV2Colors.TextPrimary
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Smooth inline callout when any timeline block or unlogged pill is selected
+        AnimatedVisibility(visible = selectedSegment != null) {
+            selectedSegment?.let { seg ->
+                val isGap = seg.bucket == TimeBucket.INVISIBLE
+                val calloutAccent = if (isGap) {
+                    NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                } else {
+                    bucketColor(seg.bucket)
+                }
+                val gapGuess = if (isGap) report.smartGapGuesses[seg.startMillis] else null
+                val clampedStart = maxOf(seg.startMillis, startMs)
+                val clampedEnd = minOf(seg.endMillis, endMs)
+                val displayMins = ((clampedEnd - clampedStart).coerceAtLeast(60_000L) / 60_000L).toInt()
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                    border = BorderStroke(1.dp, calloutAccent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_timeline_selection_callout")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${formatFullTimeRange(clampedStart, clampedEnd, zoneId)} · ${formatDurationBrief(displayMins)}",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = NeuroFlowThemeV2Colors.TextPrimary
+                                )
+                                Text(
+                                    text = when {
+                                        isGap && gapGuess != null -> "Unlogged window · Likely ${gapGuess.suggestedLabel}?"
+                                        isGap -> "Unlogged window"
+                                        else -> "${seg.bucket.displayName} · ${seg.title}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isGap) NeuroFlowThemeV2Colors.TextSecondary else calloutAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { selectedSegmentStartMillis = null },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear timeline selection",
+                                    tint = NeuroFlowThemeV2Colors.TextTertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isGap && gapGuess != null) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        onQuickTagGap(gapGuess)
+                                        selectedSegmentStartMillis = null
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text(
+                                        text = "Tag ${gapGuess.suggestedLabel}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onOpenSegment(seg)
+                                    selectedSegmentStartMillis = null
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, calloutAccent.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = calloutAccent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isGap) "Log Time" else "Edit Block",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = calloutAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun MultiDayStackedTrendBars(slices: List<TrendBucketSlice>) {
+private fun MultiDayStackedTrendBars(
+    slices: List<TrendBucketSlice>,
+    onSelectDay: (Long) -> Unit
+) {
     val maxAwake = slices.maxOfOrNull { it.awakeTotalMinutes }?.coerceAtLeast(60) ?: 60
     val focusColor = bucketColor(TimeBucket.DEEP_FOCUS)
     val lifeColor = bucketColor(TimeBucket.LIFE_ROUTINE)
@@ -1360,18 +1790,31 @@ private fun MultiDayStackedTrendBars(slices: List<TrendBucketSlice>) {
     val invColor = bucketColor(TimeBucket.INVISIBLE).copy(alpha = 0.35f)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "AWAKE TREND",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.7.sp
-            ),
-            color = NeuroFlowThemeV2Colors.TextTertiary
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "AWAKE TREND",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.7.sp
+                ),
+                color = NeuroFlowThemeV2Colors.TextTertiary
+            )
+            if (slices.any { it.isSingleDay }) {
+                Text(
+                    text = "Tap a day to inspect hours",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeuroFlowThemeV2Colors.TextTertiary
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(78.dp),
+                .height(82.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.Bottom
         ) {
@@ -1379,7 +1822,17 @@ private fun MultiDayStackedTrendBars(slices: List<TrendBucketSlice>) {
                 val total = slice.awakeTotalMinutes.coerceAtLeast(1)
                 val barHeightFraction = (total.toFloat() / maxAwake.toFloat()).coerceIn(0.12f, 1f)
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(
+                            if (slice.isSingleDay) {
+                                Modifier.clickable { onSelectDay(slice.startEpochDay) }
+                            } else {
+                                Modifier
+                            }
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Bottom
                 ) {
@@ -1439,6 +1892,7 @@ private fun MultiDayStackedTrendBars(slices: List<TrendBucketSlice>) {
 private fun SmartInsightsCard(
     insights: List<TimeLeakInsight>,
     paceLabel: String?,
+    appRulesCount: Int = 0,
     onInsightAction: (InsightAction) -> Unit,
     onOpenCalibrationDetails: () -> Unit
 ) {
@@ -1480,7 +1934,7 @@ private fun SmartInsightsCard(
                     onClick = onOpenCalibrationDetails,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("vault_calibration_details_btn")
                 ) {
                     Icon(
@@ -1491,7 +1945,7 @@ private fun SmartInsightsCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Details",
+                        text = if (appRulesCount > 0) "Rules ($appRulesCount) · Details" else "Details",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
@@ -1585,6 +2039,8 @@ private fun SmartInsightsCard(
 @Composable
 private fun TopConsumersCard(
     sinks: List<TopTimeSinkItem>,
+    appRulesCount: Int = 0,
+    onOpenAppRules: () -> Unit = {},
     onTapSink: (TopTimeSinkItem) -> Unit
 ) {
     Surface(
@@ -1600,11 +2056,33 @@ private fun TopConsumersCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Top Time Consumers",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                color = NeuroFlowThemeV2Colors.TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Top Time Consumers",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = NeuroFlowThemeV2Colors.TextPrimary
+                )
+                if (appRulesCount > 0) {
+                    TextButton(
+                        onClick = onOpenAppRules,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("vault_top_consumers_rules_btn")
+                    ) {
+                        Text(
+                            text = "App Rules ($appRulesCount)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
+                        )
+                    }
+                }
+            }
             sinks.take(5).forEach { sink ->
                 val accent = bucketColor(sink.bucket)
                 val iconBitmap = rememberAppIconBitmap(sink.packageName)

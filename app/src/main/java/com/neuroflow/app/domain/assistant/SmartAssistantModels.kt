@@ -172,6 +172,18 @@ data class DueCheckInProposal(
     val type: CheckInLogType get() = config.type
 }
 
+data class MissedCheckInItem(
+    val type: CheckInLogType,
+    val effectiveStartMinute: Int,
+    val effectiveEndMinute: Int,
+    val scheduledTimeLabel: String
+)
+
+data class MissedCheckInsProposal(
+    val items: List<MissedCheckInItem>,
+    val isFollowUp: Boolean = false
+)
+
 data class DailyLogbookEntry(
     val type: CheckInLogType,
     val status: CheckInDailyStatus,

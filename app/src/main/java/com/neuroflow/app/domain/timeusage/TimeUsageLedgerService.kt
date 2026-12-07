@@ -392,16 +392,28 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             bounds.startMillis
         }
 
-        // Group items per bucket + Top Consumers (merging auto + manual by packageName)
-        val groupedByBucket = buildGroupedBucketEntries(
-            resolved = resolved,
-            bucketTotals = bucketTotals,
-            zoneId = zoneId
-        )
-        val topSinks = buildTopSinks(
-            groupedByBucket = groupedByBucket,
-            awakeMinutes = awakeMinutes
-        )
+        // Awake-clipped segments used for single-day ribbon and awake unlogged gap extraction
+        val awakeSegments = if (selection.isSingleDay) {
+            resolved.segments.filter { it.endMillis > awakeRibbonStartMillis }
+                .map { seg ->
+                    if (seg.startMillis < awakeRibbonStartMillis) {
+                        val clippedRef = if (seg.sourceRef is LedgerBlockRef.InvisibleGap) {
+                            LedgerBlockRef.InvisibleGap(
+                                startMillis = awakeRibbonStartMillis,
+                                endMillis = seg.endMillis,
+                                durationMinutes = ((seg.endMillis - awakeRibbonStartMillis).coerceAtLeast(0L) / MINUTE_MS).toInt()
+                            )
+                        } else {
+                            seg.sourceRef
+                        }
+                        seg.copy(startMillis = awakeRibbonStartMillis, sourceRef = clippedRef)
+                    } else {
+                        seg
+                    }
+                }
+        } else {
+            resolved.segments
+        }
 
         // Multi-day Trend Slices & Period-over-Period Comparison
         val trendSlices = if (!selection.isSingleDay) {
@@ -421,6 +433,19 @@ class DefaultTimeUsageLedgerService @Inject constructor(
         } else {
             emptyList()
         }
+
+        // Group items per bucket + Top Consumers (merging auto + manual by packageName)
+        val groupedByBucket = buildGroupedBucketEntries(
+            resolved = resolved,
+            isSingleDay = selection.isSingleDay,
+            awakeSegments = awakeSegments,
+            trendSlices = trendSlices,
+            zoneId = zoneId
+        )
+        val topSinks = buildTopSinks(
+            groupedByBucket = groupedByBucket,
+            awakeMinutes = awakeMinutes
+        )
 
         val periodComparison = if (!selection.isSingleDay && selection.preset != TimeRangePreset.ALL_TIME) {
             computePeriodComparison(
@@ -444,16 +469,6 @@ class DefaultTimeUsageLedgerService @Inject constructor(
         val latestSleep = sleepLogs
             .filter { it.endAt <= bounds.endMillis + 3_600_000L && it.durationMinutes in 60..960 }
             .maxByOrNull { it.endAt }
-        val awakeSegments = if (selection.isSingleDay) {
-            resolved.segments.filter { it.endMillis > awakeRibbonStartMillis }
-                .map { seg ->
-                    if (seg.startMillis < awakeRibbonStartMillis) {
-                        seg.copy(startMillis = awakeRibbonStartMillis)
-                    } else seg
-                }
-        } else {
-            resolved.segments
-        }
 
         val smartGapGuesses = if (selection.isSingleDay) {
             TimeUsageIntelligenceEngine.buildSmartGapGuesses(
@@ -554,6 +569,7 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             topSinks = topSinks,
             trendSlices = trendSlices,
             ribbonSegments = awakeSegments,
+            allDaySegments = resolved.segments,
             groupedBucketItems = groupedByBucket,
             insights = insights,
             smartGapGuesses = smartGapGuesses,
@@ -1000,7 +1016,9 @@ class DefaultTimeUsageLedgerService @Inject constructor(
 
     private fun buildGroupedBucketEntries(
         resolved: CoreEvaluationResult,
-        bucketTotals: Map<TimeBucket, Int>,
+        isSingleDay: Boolean,
+        awakeSegments: List<TimeRibbonSegment>,
+        trendSlices: List<TrendBucketSlice>,
         zoneId: ZoneId
     ): Map<TimeBucket, List<GroupedTimeEntry>> {
         val result = TimeBucket.entries.associateWith { mutableListOf<GroupedTimeEntry>() }
@@ -1034,26 +1052,47 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             )
         }
 
-        // Invisible gaps >= 15m listed cleanly for 1-tap gap tagging
-        val invisibleGaps = resolved.segments
-            .filter { it.bucket == TimeBucket.INVISIBLE && it.durationMinutes >= 15 }
-            .sortedByDescending { it.durationMinutes }
-        for (gap in invisibleGaps) {
-            result[TimeBucket.INVISIBLE]?.add(
-                GroupedTimeEntry(
-                    id = "gap::${gap.startMillis}",
-                    label = formatIntervalRange(gap.startMillis, gap.endMillis, zoneId),
-                    subtitle = "Tap to log what happened",
-                    bucket = TimeBucket.INVISIBLE,
-                    totalMinutes = gap.durationMinutes,
-                    editableRef = gap.sourceRef,
-                    children = listOf(gap)
+        if (isSingleDay) {
+            // Single-day: awake unlogged stretches >= 10m, sorted chronologically morning -> night
+            val awakeGaps = awakeSegments
+                .filter { it.bucket == TimeBucket.INVISIBLE && it.durationMinutes >= 10 }
+                .sortedBy { it.startMillis }
+            for (gap in awakeGaps) {
+                result[TimeBucket.INVISIBLE]?.add(
+                    GroupedTimeEntry(
+                        id = "gap::${gap.startMillis}",
+                        label = formatIntervalRange(gap.startMillis, gap.endMillis, zoneId),
+                        subtitle = "Tap to log what happened",
+                        bucket = TimeBucket.INVISIBLE,
+                        totalMinutes = gap.durationMinutes,
+                        editableRef = gap.sourceRef,
+                        children = listOf(gap)
+                    )
                 )
-            )
+            }
+        } else {
+            // Multi-day: keep view focused on daily totals with 1-tap drilldown into each day
+            val dayDateFmt = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+            val multiDayRows = trendSlices
+                .filter { it.isSingleDay && it.invisibleMinutes > 0 }
+                .sortedByDescending { it.startEpochDay }
+            for (slice in multiDayRows) {
+                val dateLabel = LocalDate.ofEpochDay(slice.startEpochDay).format(dayDateFmt)
+                result[TimeBucket.INVISIBLE]?.add(
+                    GroupedTimeEntry(
+                        id = "day_inv::${slice.startEpochDay}",
+                        label = dateLabel,
+                        subtitle = "Tap to inspect unlogged hours",
+                        bucket = TimeBucket.INVISIBLE,
+                        totalMinutes = slice.invisibleMinutes,
+                        editableRef = LedgerBlockRef.DayDrillDown(slice.startEpochDay)
+                    )
+                )
+            }
         }
 
-        return result.mapValues { (_, list) ->
-            list.sortedByDescending { it.totalMinutes }
+        return result.mapValues { (bucket, list) ->
+            if (bucket == TimeBucket.INVISIBLE) list else list.sortedByDescending { it.totalMinutes }
         }
     }
 

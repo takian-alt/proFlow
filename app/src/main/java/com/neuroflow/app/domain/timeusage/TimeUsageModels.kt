@@ -84,6 +84,10 @@ sealed class LedgerBlockRef {
         val endMillis: Long,
         val durationMinutes: Int
     ) : LedgerBlockRef()
+
+    data class DayDrillDown(
+        val epochDay: Long
+    ) : LedgerBlockRef()
 }
 
 data class TimeRibbonSegment(
@@ -256,6 +260,28 @@ data class TimeIntelligenceDetails(
     val interruptionBurstCount: Int = 0
 )
 
+data class HourBlockSlice(
+    val startMillis: Long,
+    val endMillis: Long,
+    val durationMinutes: Int,
+    val bucket: TimeBucket,
+    val title: String,
+    val packageName: String? = null,
+    val isEstimated: Boolean = false,
+    val isContinuationFromPrevHour: Boolean = false,
+    val continuesIntoNextHour: Boolean = false,
+    val sourceSegment: TimeRibbonSegment
+)
+
+data class DayHourSlot(
+    val hourOfDay: Int,
+    val hourStartMillis: Long,
+    val hourEndMillis: Long,
+    val isOvernight: Boolean,
+    val isPartialCurrentHour: Boolean,
+    val blocks: List<HourBlockSlice>
+)
+
 data class TimeUsageReport(
     val selection: TimeRangeSelection = TimeRangeSelection(),
     val windowStartMillis: Long = 0L,
@@ -271,6 +297,7 @@ data class TimeUsageReport(
     val topSinks: List<TopTimeSinkItem> = emptyList(),
     val trendSlices: List<TrendBucketSlice> = emptyList(),
     val ribbonSegments: List<TimeRibbonSegment> = emptyList(),
+    val allDaySegments: List<TimeRibbonSegment> = emptyList(),
     val groupedBucketItems: Map<TimeBucket, List<GroupedTimeEntry>> = emptyMap(),
     val insights: List<TimeLeakInsight> = emptyList(),
     val smartGapGuesses: Map<Long, SmartGapGuess> = emptyMap(),

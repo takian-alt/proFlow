@@ -6,13 +6,18 @@ import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.TimeSessionEntity
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
+import com.neuroflow.app.data.repository.TimeActivityLogRepository
 import com.neuroflow.app.data.repository.UlyssesContractRepository
+import com.neuroflow.app.data.usage.DailyAppUsageSyncService
 import com.neuroflow.app.domain.model.EnergyLevel
+import com.neuroflow.app.domain.timeusage.TimeBucket
+import com.neuroflow.app.domain.timeusage.TimeRangePreset
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
@@ -130,6 +135,85 @@ class InsightsViewModelV2Test : StringSpec({
             metrics.velocity7d shouldBe 1
             metrics.velocity30d shouldBe 1
             metrics.hourlyDensity shouldHaveSize 24
+        }
+    }
+
+    "classifyApp and removeAppRule delegate to repository, trigger today sync, and emit feedback" {
+        every { taskRepository.observeAll() } returns flowOf(emptyList())
+        every { sessionRepository.observeAll() } returns flowOf(emptyList())
+        every { preferencesDataStore.preferencesFlow } returns flowOf(UserPreferences())
+        every { contractRepository.observeActive() } returns flowOf(emptyList())
+        val timeActivityLogRepository = mockk<TimeActivityLogRepository>(relaxed = true)
+        val syncService = mockk<DailyAppUsageSyncService>(relaxed = true)
+        every { timeActivityLogRepository.observeAllLogs() } returns flowOf(emptyList())
+        every { timeActivityLogRepository.observeAllSnapshots() } returns flowOf(emptyList())
+        every { timeActivityLogRepository.observeAllAppRules() } returns flowOf(emptyList())
+
+        val viewModel = InsightsViewModelV2(
+            taskRepository = taskRepository,
+            sessionRepository = sessionRepository,
+            preferencesDataStore = preferencesDataStore,
+            contractRepository = contractRepository,
+            timeActivityLogRepository = timeActivityLogRepository,
+            dailyAppUsageSyncService = syncService
+        )
+
+        runTest(testDispatcher) {
+            viewModel.classifyApp("com.instagram.android", "Instagram", TimeBucket.WASTED_LEAK.code)
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) {
+                timeActivityLogRepository.classifyApp("com.instagram.android", "Instagram", TimeBucket.WASTED_LEAK.code)
+            }
+            coVerify(atLeast = 1) {
+                syncService.syncRecentDays(lookbackDays = 7, forceToday = true)
+            }
+            viewModel.uiState.filter { it.feedbackMessage == "Instagram → Wasted / Leak" }.first()
+
+            viewModel.removeAppRule("com.instagram.android", "Instagram")
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) {
+                timeActivityLogRepository.removeAppRule("com.instagram.android")
+            }
+            viewModel.uiState.filter { it.feedbackMessage == "Removed rule for Instagram" }.first()
+        }
+    }
+
+    "openHourlySheet, stepHourlySheetDay, selectHourlySheetToday, and closeHourlySheet drive hourlyDayReport without altering main selection" {
+        every { taskRepository.observeAll() } returns flowOf(emptyList())
+        every { sessionRepository.observeAll() } returns flowOf(emptyList())
+        every { preferencesDataStore.preferencesFlow } returns flowOf(UserPreferences())
+        every { contractRepository.observeActive() } returns flowOf(emptyList())
+
+        val viewModel = InsightsViewModelV2(
+            taskRepository = taskRepository,
+            sessionRepository = sessionRepository,
+            preferencesDataStore = preferencesDataStore,
+            contractRepository = contractRepository
+        )
+
+        runTest(testDispatcher) {
+            viewModel.setRangePreset(TimeRangePreset.SEVEN_DAYS)
+            val todayEpoch = java.time.LocalDate.now().toEpochDay()
+
+            viewModel.openHourlySheet()
+            val opened = viewModel.uiState.filter { !it.isLoading && it.hourlyDayReport != null }.first()
+            opened.selectedRange.preset shouldBe TimeRangePreset.SEVEN_DAYS
+            opened.hourlyEpochDay shouldBe todayEpoch
+
+            viewModel.stepHourlySheetDay(-1L)
+            val prevDayState = viewModel.uiState.filter { it.hourlyEpochDay == todayEpoch - 1L }.first()
+            prevDayState.hourlyDayReport shouldNotBe null
+            prevDayState.hourlyDayReport!!.selection.preset shouldBe TimeRangePreset.CUSTOM_DATE
+
+            viewModel.selectHourlySheetToday()
+            val backToday = viewModel.uiState.filter { it.hourlyEpochDay == todayEpoch }.first()
+            backToday.hourlyDayReport shouldNotBe null
+
+            viewModel.closeHourlySheet()
+            val closed = viewModel.uiState.filter { it.hourlyDayReport == null }.first()
+            closed.hourlyEpochDay shouldBe null
         }
     }
 })

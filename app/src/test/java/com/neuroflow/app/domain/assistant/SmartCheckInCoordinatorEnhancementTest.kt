@@ -307,5 +307,116 @@ class SmartCheckInCoordinatorEnhancementTest {
             )
         }
     }
+
+    @Test
+    fun `evaluateMissedCheckInCatchUp surfaces closed unlogged bio items across all 8 types and excludes skipped or telemetry-covered ones`() {
+        val nowEvening = epochAt(20, 0) // 8:00 PM: Sleep, Breakfast, Caffeine, Lunch, Nap, Snack have closed; Dinner is open
+        val epochDay = testDate.toEpochDay()
+        val stateJson = SmartAssistantCodecs.encodeDailyCheckInState(
+            epochDay,
+            mapOf(
+                // Explicitly skipped Lunch -> must NOT be asked again
+                CheckInLogType.LUNCH to CheckInDailyRecord(CheckInLogType.LUNCH, CheckInDailyStatus.SKIPPED)
+            )
+        )
+        // Breakfast covered by telemetry meal at 9:15 AM
+        val breakfastPhysJson = JSONArray().apply {
+            put(JSONObject().apply {
+                put("id", "m1")
+                put("type", PhysiologicalEventType.MEAL.name)
+                put("timestampMillis", epochAt(9, 15))
+                put("durationMinutes", 30)
+                put("intensity", 1.0)
+                put("sourceCheckInType", CheckInLogType.BREAKFAST.name)
+            })
+        }.toString()
+
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            wakeUpHour = 7,
+            sleepHour = 23,
+            dailyCheckInStateJson = stateJson,
+            quickPhysiologicalLogsJson = breakfastPhysJson
+        )
+
+        val catchUp = ProactiveCheckInCoordinator.evaluateMissedCheckInCatchUp(
+            prefs = prefs,
+            nowMillis = nowEvening,
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+
+        assertNotNull(catchUp)
+        val missedTypes = catchUp!!.items.map { it.type }
+        // Breakfast (telemetry) and Lunch (skipped) excluded; Workout (18:00..22:00) and Dinner (20:00..23:30) still active/open
+        assertFalse(CheckInLogType.BREAKFAST in missedTypes)
+        assertFalse(CheckInLogType.LUNCH in missedTypes)
+        assertFalse(CheckInLogType.DINNER in missedTypes)
+        // Sleep, Caffeine, Nap, Snacks all closed unlogged and must appear chronologically
+        assertEquals(
+            listOf(CheckInLogType.SLEEP_RECAP, CheckInLogType.CAFFEINE, CheckInLogType.NAP, CheckInLogType.SNACKS),
+            missedTypes
+        )
+    }
+
+    @Test
+    fun `snoozed missed catch-up pauses until snoozedUntilMillis then resurfaces persistently as follow-up`() {
+        val nowAfternoon = epochAt(16, 0)
+        val snoozeTarget = epochAt(16, 45)
+        val epochDay = testDate.toEpochDay()
+        val stateJson = SmartAssistantCodecs.encodeDailyCheckInState(
+            epochDay,
+            mapOf(
+                CheckInLogType.BREAKFAST to CheckInDailyRecord(
+                    type = CheckInLogType.BREAKFAST,
+                    status = CheckInDailyStatus.SNOOZED,
+                    snoozedUntilMillis = snoozeTarget,
+                    retryCount = 1
+                ),
+                CheckInLogType.CAFFEINE to CheckInDailyRecord(
+                    type = CheckInLogType.CAFFEINE,
+                    status = CheckInDailyStatus.SNOOZED,
+                    snoozedUntilMillis = snoozeTarget,
+                    retryCount = 1
+                )
+            )
+        )
+        val configsJson = SmartAssistantCodecs.encodeCheckInConfigs(
+            CheckInLogType.entries.map {
+                CheckInConfigEntry(
+                    type = it,
+                    enabled = it == CheckInLogType.BREAKFAST || it == CheckInLogType.CAFFEINE
+                )
+            }
+        )
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = configsJson,
+            dailyCheckInStateJson = stateJson,
+            wakeUpHour = 7,
+            sleepHour = 23,
+            lastCheckInPromptAtMillis = nowAfternoon - 5 * 60_000L // within 20m global cooldown
+        )
+
+        // Before snooze expires -> suppressed
+        val beforeExpiry = ProactiveCheckInCoordinator.evaluateMissedCheckInCatchUp(
+            prefs = prefs,
+            nowMillis = epochAt(16, 20),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull(beforeExpiry)
+
+        // After snooze expires -> resurfaces even if another popup cooldown hasn't passed, marked as follow-up
+        val afterExpiry = ProactiveCheckInCoordinator.evaluateMissedCheckInCatchUp(
+            prefs = prefs,
+            nowMillis = epochAt(16, 46),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNotNull(afterExpiry)
+        assertTrue(afterExpiry!!.isFollowUp)
+        assertEquals(listOf(CheckInLogType.BREAKFAST, CheckInLogType.CAFFEINE), afterExpiry.items.map { it.type })
+    }
 }
 

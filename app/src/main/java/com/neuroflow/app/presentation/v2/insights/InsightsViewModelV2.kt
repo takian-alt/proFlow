@@ -82,6 +82,8 @@ data class InsightsUiStateV2(
     val assistantBrief: SmartAssistantBriefModel = SmartAssistantBriefModel(),
     val selectedRange: TimeRangeSelection = TimeRangeSelection(),
     val timeUsageReport: TimeUsageReport = TimeUsageReport(),
+    val hourlyEpochDay: Long? = null,
+    val hourlyDayReport: TimeUsageReport? = null,
     val allTasks: List<TaskEntity> = emptyList(),
     val appUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
     val appCategoryRules: List<AppCategoryRuleEntity> = emptyList(),
@@ -114,6 +116,7 @@ class InsightsViewModelV2 @Inject constructor(
     private val _selectedRange = MutableStateFlow(TimeRangeSelection())
     val selectedRange: StateFlow<TimeRangeSelection> = _selectedRange.asStateFlow()
 
+    private val _hourlySheetEpochDay = MutableStateFlow<Long?>(null)
     private val _feedbackMessage = MutableStateFlow<String?>(null)
 
     init {
@@ -153,6 +156,30 @@ class InsightsViewModelV2 @Inject constructor(
         }
     }
 
+    fun openHourlySheet(epochDay: Long? = null) {
+        val todayEpoch = java.time.LocalDate.now(ZoneId.systemDefault()).toEpochDay()
+        val sel = _selectedRange.value
+        val resolved = epochDay ?: when {
+            sel.preset == TimeRangePreset.CUSTOM_DATE && sel.customEpochDay != null -> sel.customEpochDay
+            else -> todayEpoch
+        }
+        _hourlySheetEpochDay.value = resolved.coerceAtMost(todayEpoch)
+    }
+
+    fun stepHourlySheetDay(deltaDays: Long) {
+        val todayEpoch = java.time.LocalDate.now(ZoneId.systemDefault()).toEpochDay()
+        val current = _hourlySheetEpochDay.value ?: todayEpoch
+        _hourlySheetEpochDay.value = (current + deltaDays).coerceAtMost(todayEpoch)
+    }
+
+    fun selectHourlySheetToday() {
+        _hourlySheetEpochDay.value = java.time.LocalDate.now(ZoneId.systemDefault()).toEpochDay()
+    }
+
+    fun closeHourlySheet() {
+        _hourlySheetEpochDay.value = null
+    }
+
     fun confirmProtectedSlot(item: PendingProtectedSlotItem) {
         viewModelScope.launch {
             timeActivityLogRepository?.confirmProtectedSlot(item)
@@ -170,6 +197,9 @@ class InsightsViewModelV2 @Inject constructor(
     fun classifyApp(packageName: String, appLabel: String, bucketCode: String) {
         viewModelScope.launch {
             timeActivityLogRepository?.classifyApp(packageName, appLabel, bucketCode)
+            if (bucketCode != "IGNORED") {
+                runCatching { dailyAppUsageSyncService?.syncRecentDays(lookbackDays = 7, forceToday = true) }
+            }
             val label = when (bucketCode) {
                 TimeBucket.DEEP_FOCUS.code -> "Deep Focus"
                 TimeBucket.LIFE_ROUTINE.code -> "Life & Routine"
@@ -177,6 +207,16 @@ class InsightsViewModelV2 @Inject constructor(
                 else -> "Ignored"
             }
             _feedbackMessage.value = "$appLabel → $label"
+        }
+    }
+
+    fun removeAppRule(packageName: String, appLabel: String? = null) {
+        viewModelScope.launch {
+            timeActivityLogRepository?.removeAppRule(packageName)
+            runCatching { dailyAppUsageSyncService?.syncRecentDays(lookbackDays = 7, forceToday = true) }
+            val resolvedLabel = appLabel?.takeIf { it.isNotBlank() }
+                ?: packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            _feedbackMessage.value = "Removed rule for $resolvedLabel"
         }
     }
 
@@ -323,6 +363,7 @@ class InsightsViewModelV2 @Inject constructor(
 
     private data class TimeUsageSourcesBundle(
         val selection: TimeRangeSelection = TimeRangeSelection(),
+        val hourlyEpochDay: Long? = null,
         val activityLogs: List<TimeActivityLogEntity> = emptyList(),
         val snapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
         val appRules: List<AppCategoryRuleEntity> = emptyList(),
@@ -330,13 +371,13 @@ class InsightsViewModelV2 @Inject constructor(
     )
 
     private val timeUsageSourcesFlow = combine(
-        _selectedRange,
+        combine(_selectedRange, _hourlySheetEpochDay) { sel, hDay -> sel to hDay },
         (timeActivityLogRepository?.observeAllLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
         (timeActivityLogRepository?.observeAllSnapshots() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
         (timeActivityLogRepository?.observeAllAppRules() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
         _feedbackMessage
-    ) { selection, logs, snapshots, rules, msg ->
-        TimeUsageSourcesBundle(selection, logs, snapshots, rules, msg)
+    ) { (selection, hDay), logs, snapshots, rules, msg ->
+        TimeUsageSourcesBundle(selection, hDay, logs, snapshots, rules, msg)
     }
 
     val uiState: StateFlow<InsightsUiStateV2> = combine(
@@ -498,6 +539,44 @@ class InsightsViewModelV2 @Inject constructor(
             planningCalibrationFactor = planningCalibrationFactor
         )
 
+        val todayEpoch = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate().toEpochDay()
+        val hourlyEpoch = timeUsageBundle.hourlyEpochDay?.coerceAtMost(todayEpoch)
+        val hourlyDayReport = if (hourlyEpoch != null) {
+            val matchesMainReport =
+                (hourlyEpoch == todayEpoch && timeUsageBundle.selection.preset == TimeRangePreset.TODAY) ||
+                    (timeUsageBundle.selection.preset == TimeRangePreset.CUSTOM_DATE &&
+                        timeUsageBundle.selection.customEpochDay == hourlyEpoch)
+            if (matchesMainReport) {
+                timeUsageReport
+            } else {
+                val hourlySelection = if (hourlyEpoch == todayEpoch) {
+                    TimeRangeSelection(TimeRangePreset.TODAY)
+                } else {
+                    TimeRangeSelection(TimeRangePreset.CUSTOM_DATE, customEpochDay = hourlyEpoch)
+                }
+                timeUsageLedgerService.computeReport(
+                    selection = hourlySelection,
+                    nowMillis = now,
+                    zoneId = zoneId,
+                    tasks = allTasks,
+                    goals = allGoals,
+                    timeSessions = allSessions,
+                    sleepLogs = sleepLogs,
+                    activityLogs = timeUsageBundle.activityLogs,
+                    appUsageSnapshots = timeUsageBundle.snapshots,
+                    appCategoryRules = timeUsageBundle.appRules,
+                    protectedSlots = prefs.protectedTimeSlots,
+                    prefs = prefs,
+                    activeFocusSession = activeFocus,
+                    weightedSmape = weightedSmape,
+                    smapeGrade = smapeGrade,
+                    planningCalibrationFactor = planningCalibrationFactor
+                )
+            }
+        } else {
+            null
+        }
+
         val interventions = mutableListOf<String>()
         val pressure = energyUi.sleepPressurePoints
         val zone = energyUi.fatigueZone
@@ -592,6 +671,8 @@ class InsightsViewModelV2 @Inject constructor(
             assistantBrief = assistantBrief,
             selectedRange = timeUsageBundle.selection,
             timeUsageReport = timeUsageReport,
+            hourlyEpochDay = hourlyEpoch,
+            hourlyDayReport = hourlyDayReport,
             allTasks = allTasks,
             appUsageSnapshots = timeUsageBundle.snapshots,
             appCategoryRules = timeUsageBundle.appRules,

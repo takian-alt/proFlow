@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
@@ -47,6 +48,8 @@ import com.neuroflow.app.domain.assistant.ActiveBreakTimerState
 import com.neuroflow.app.domain.assistant.BurnoutRiskLevel
 import com.neuroflow.app.domain.assistant.CheckInLogType
 import com.neuroflow.app.domain.assistant.DueCheckInProposal
+import com.neuroflow.app.domain.assistant.MissedCheckInItem
+import com.neuroflow.app.domain.assistant.MissedCheckInsProposal
 import com.neuroflow.app.domain.assistant.ProactiveCheckInCoordinator
 import com.neuroflow.app.domain.assistant.RestCheckInProposal
 import com.neuroflow.app.domain.assistant.SmartAssistantCodecs
@@ -1920,6 +1923,174 @@ fun SmartGapCatchUpCard(
 }
 
 @Composable
+fun MissedCheckInsCatchUpCard(
+    proposal: MissedCheckInsProposal,
+    onQuickLogItem: (MissedCheckInItem) -> Unit,
+    onEditItemTime: (MissedCheckInItem) -> Unit,
+    onSkipItem: (CheckInLogType) -> Unit,
+    onSnoozeAll: (List<CheckInLogType>) -> Unit,
+    onSkipAll: (List<CheckInLogType>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = NeuroFlowThemeV2Colors.WarmAmber
+    val count = proposal.items.size
+    val title = if (count == 1) {
+        "Did you log ${proposal.items.first().type.displayName.lowercase()}?"
+    } else {
+        "Forgot to log $count bio items earlier?"
+    }
+    val allTypes = remember(proposal) { proposal.items.map { it.type } }
+
+    UnifiedAssistantPopupCard(
+        eyebrow = "MISSED BIO LOGS",
+        title = title,
+        accentColor = accent,
+        badgeIcon = Icons.Default.Schedule,
+        contextPillText = if (proposal.isFollowUp) "FOLLOW-UP" else "$count PENDING",
+        subtitle = "1 tap logs at its usual time, tap clock to adjust, or ✕ if skipped.",
+        onClose = { onSnoozeAll(allTypes) },
+        closeContentDescription = "Remind later about missed bio logs",
+        cardTestTag = "missed_checkins_catchup_card",
+        closeTestTag = "missed_checkins_dismiss_btn",
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 228.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            proposal.items.forEach { item ->
+                val itemAccent = checkInSemanticAccent(item.type)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("missed_checkin_row_${item.type.name.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(text = item.type.emoji, fontSize = 18.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.type.displayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.scheduledTimeLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = NeuroFlowThemeV2Colors.TextTertiary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onQuickLogItem(item) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = itemAccent.copy(alpha = 0.16f),
+                                    contentColor = itemAccent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("missed_checkin_log_${item.type.name.lowercase()}")
+                            ) {
+                                Text("Log", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                            IconButton(
+                                onClick = { onEditItemTime(item) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("missed_checkin_time_${item.type.name.lowercase()}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccessTime,
+                                    contentDescription = "Adjust ${item.type.displayName} time",
+                                    tint = NeuroFlowThemeV2Colors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onSkipItem(item.type) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("missed_checkin_skip_${item.type.name.lowercase()}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Skip ${item.type.displayName} today",
+                                    tint = NeuroFlowThemeV2Colors.TextTertiary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { onSnoozeAll(allTypes) },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("missed_checkins_later_btn")
+            ) {
+                Text(
+                    text = "Later · ${ProactiveCheckInCoordinator.CATCH_UP_SNOOZE_MINUTES}m",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                    maxLines = 1
+                )
+            }
+            TextButton(
+                onClick = { onSkipAll(allTypes) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("missed_checkins_skip_all_btn")
+            ) {
+                Text(
+                    text = "Skip All",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NeuroFlowThemeV2Colors.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun SmartAssistantOverlayHost(
     state: SmartAssistantUiState,
     visible: Boolean,
@@ -1932,6 +2103,12 @@ fun SmartAssistantOverlayHost(
     onOpenEasyWins: () -> Unit,
     onDismissWellnessNudge: () -> Unit,
     modifier: Modifier = Modifier,
+    onQuickLogMissedCheckIn: (MissedCheckInItem) -> Unit = {},
+    onLogMissedCheckInCustom: (CheckInLogType, Long, String, Int?) -> Unit = { _, _, _, _ -> },
+    onLogMissedSleepCustom: (bedtimeMillis: Long, wakeMillis: Long) -> Unit = { _, _ -> },
+    onSkipMissedCheckIn: (CheckInLogType) -> Unit = {},
+    onSnoozeAllMissedCheckIns: (List<CheckInLogType>) -> Unit = {},
+    onSkipAllMissedCheckIns: (List<CheckInLogType>) -> Unit = {},
     onLogRestBreak: (Int) -> Unit = {},
     onStartBreakTimer: (Int) -> Unit = {},
     onSnoozeRestCheckIn: () -> Unit = {},
@@ -1951,6 +2128,7 @@ fun SmartAssistantOverlayHost(
 ) {
     val dueProposal = state.dueCheckInProposal
     val due = dueProposal?.config ?: state.dueCheckIn
+    val missedProposal = state.missedCheckInsProposal
     val dueSlot = state.dueProtectedSlot
     val gapCatchUp = state.activeGapCatchUp
     val restCheckIn = state.activeRestCheckIn
@@ -1958,9 +2136,11 @@ fun SmartAssistantOverlayHost(
     val nudge = state.activeWellnessNudge
     val hasBreakTimer = state.breakTimer.isActive
     val hasCard = visible && (
-        hasBreakTimer || due != null || dueSlot != null || gapCatchUp != null ||
-            restCheckIn != null || boosterNudge != null || nudge != null
+        hasBreakTimer || due != null || missedProposal != null || dueSlot != null ||
+            gapCatchUp != null || restCheckIn != null || boosterNudge != null || nudge != null
         )
+
+    var editingMissedItem by remember(missedProposal) { mutableStateOf<MissedCheckInItem?>(null) }
 
     AnimatedVisibility(
         visible = hasCard,
@@ -1992,6 +2172,59 @@ fun SmartAssistantOverlayHost(
                     defaultBedHour = state.preferences.sleepHour,
                     defaultWakeHour = state.preferences.wakeUpHour
                 )
+            } else if (missedProposal != null && !hasBreakTimer) {
+                val activeEdit = editingMissedItem
+                if (activeEdit != null) {
+                    val zoneId = remember { ZoneId.systemDefault() }
+                    val nowMs = remember { System.currentTimeMillis() }
+                    val suggestedMs = remember(activeEdit, nowMs) {
+                        if (activeEdit.type == CheckInLogType.SLEEP_RECAP) {
+                            null
+                        } else {
+                            Instant.ofEpochMilli(nowMs)
+                                .atZone(zoneId)
+                                .toLocalDate()
+                                .atTime(
+                                    (activeEdit.effectiveStartMinute / 60).coerceIn(0, 23),
+                                    (activeEdit.effectiveStartMinute % 60).coerceIn(0, 59)
+                                )
+                                .atZone(zoneId)
+                                .toInstant()
+                                .toEpochMilli()
+                                .coerceAtMost(nowMs)
+                        }
+                    }
+                    SmartCheckInPopupCard(
+                        type = activeEdit.type,
+                        initialStep = if (activeEdit.type == CheckInLogType.SLEEP_RECAP) 0 else 1,
+                        existingLoggedMillis = suggestedMs,
+                        onLogAtTime = { ts, detail, dur ->
+                            onLogMissedCheckInCustom(activeEdit.type, ts, detail, dur)
+                            editingMissedItem = null
+                        },
+                        onLogSleep = { bed, wake ->
+                            onLogMissedSleepCustom(bed, wake)
+                            editingMissedItem = null
+                        },
+                        onSnoozeUntil = { editingMissedItem = null },
+                        onSkipToday = {
+                            onSkipMissedCheckIn(activeEdit.type)
+                            editingMissedItem = null
+                        },
+                        onDismiss = { editingMissedItem = null },
+                        defaultBedHour = state.preferences.sleepHour,
+                        defaultWakeHour = state.preferences.wakeUpHour
+                    )
+                } else {
+                    MissedCheckInsCatchUpCard(
+                        proposal = missedProposal,
+                        onQuickLogItem = onQuickLogMissedCheckIn,
+                        onEditItemTime = { item -> editingMissedItem = item },
+                        onSkipItem = onSkipMissedCheckIn,
+                        onSnoozeAll = onSnoozeAllMissedCheckIns,
+                        onSkipAll = onSkipAllMissedCheckIns
+                    )
+                }
             } else if (dueSlot != null && !hasBreakTimer) {
                 ProtectedSlotConfirmationCard(
                     item = dueSlot,

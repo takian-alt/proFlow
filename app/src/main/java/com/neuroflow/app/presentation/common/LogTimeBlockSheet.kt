@@ -168,6 +168,111 @@ private fun bucketAccent(bucket: TimeBucket): Color = when (bucket) {
     TimeBucket.INVISIBLE -> NeuroFlowThemeV2Colors.TextTertiary
 }
 
+data class AppRuleChoice(
+    val code: String,
+    val shortLabel: String,
+    val fullLabel: String
+)
+
+val APP_RULE_CHOICES: List<AppRuleChoice> = listOf(
+    AppRuleChoice(TimeBucket.DEEP_FOCUS.code, "Focus", "Deep Focus"),
+    AppRuleChoice(TimeBucket.LIFE_ROUTINE.code, "Life", "Life & Routine"),
+    AppRuleChoice(TimeBucket.WASTED_LEAK.code, "Leak", "Wasted / Leak"),
+    AppRuleChoice("IGNORED", "Ignore", "Ignored")
+)
+
+fun appRuleBucketDisplayLabel(code: String): String =
+    APP_RULE_CHOICES.firstOrNull { it.code == code }?.fullLabel ?: "Uncategorized"
+
+@Composable
+fun appRuleAccentColor(code: String): Color = when (code) {
+    TimeBucket.DEEP_FOCUS.code -> NeuroFlowThemeV2Colors.ElectricIndigo
+    TimeBucket.LIFE_ROUTINE.code -> NeuroFlowThemeV2Colors.BioMint
+    TimeBucket.WASTED_LEAK.code -> NeuroFlowThemeV2Colors.PulseCoral
+    "IGNORED" -> NeuroFlowThemeV2Colors.WarmAmber
+    else -> NeuroFlowThemeV2Colors.TextTertiary
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AppRuleChipBar(
+    currentBucketCode: String?,
+    hasSavedRule: Boolean,
+    onSelectBucket: (String) -> Unit,
+    onRemoveRule: (() -> Unit)? = null,
+    tagPrefix: String = "app_rule",
+    modifier: Modifier = Modifier
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        APP_RULE_CHOICES.forEach { choice ->
+            val isSelected = currentBucketCode == choice.code
+            val chipAccent = appRuleAccentColor(choice.code)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSelected) chipAccent.copy(alpha = 0.18f) else NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                border = BorderStroke(
+                    width = if (isSelected) 1.25.dp else 1.dp,
+                    color = if (isSelected) chipAccent else NeuroFlowThemeV2Colors.SlateBorder
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .testTag("${tagPrefix}_${choice.code.lowercase()}")
+                    .clickable { onSelectBucket(choice.code) }
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = choice.shortLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                        ),
+                        color = if (isSelected) chipAccent else NeuroFlowThemeV2Colors.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (hasSavedRule && onRemoveRule != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = NeuroFlowThemeV2Colors.PulseCoral.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.PulseCoral.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .testTag("${tagPrefix}_reset")
+                    .clickable(onClick = onRemoveRule)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Reset app rule",
+                        tint = NeuroFlowThemeV2Colors.PulseCoral,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Reset Rule",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = NeuroFlowThemeV2Colors.PulseCoral,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LogTimeBlockSheet(
@@ -181,6 +286,8 @@ fun LogTimeBlockSheet(
     smartDefaultGap: Pair<Long, Long>? = null,
     onSave: (SavedTimeBlockRequest) -> Unit,
     onDelete: ((editLogId: String?, editSessionId: String?) -> Unit)? = null,
+    onClassifyApp: ((packageName: String, appLabel: String, bucketCode: String) -> Unit)? = null,
+    onRemoveAppRule: ((packageName: String, appLabel: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -465,6 +572,94 @@ fun LogTimeBlockSheet(
                         contentDescription = "Close log time sheet",
                         tint = NeuroFlowPaletteV2.TextSecondary
                     )
+                }
+            }
+
+            // Quick App Auto-Track Rule Switcher / Reset (shown when inspecting or tagging an app)
+            val inspectedPkg = selectedPackageName?.takeIf { it.isNotBlank() }
+            if (inspectedPkg != null && (onClassifyApp != null || onRemoveAppRule != null)) {
+                val existingRule = remember(inspectedPkg, appCategoryRules) {
+                    appCategoryRules.firstOrNull { it.packageName == inspectedPkg }
+                }
+                val isDefaultDistracting = inspectedPkg in distractingPackages
+                val effectiveStatusCode = existingRule?.bucket ?: if (isDefaultDistracting) {
+                    TimeBucket.WASTED_LEAK.code
+                } else {
+                    "UNCLASSIFIED"
+                }
+                val effectiveAppLabel = remember(inspectedPkg, existingRule, installedAppTiles, labelText, prefill) {
+                    existingRule?.appLabel?.takeIf { it.isNotBlank() }
+                        ?: installedAppTiles.firstOrNull { it.packageName == inspectedPkg }?.appLabel
+                        ?: prefill.label.takeIf { it.isNotBlank() }
+                        ?: labelText.takeIf { it.isNotBlank() }
+                        ?: inspectedPkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+                }
+                val ruleIconBitmap = rememberAppIconBitmap(inspectedPkg)
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NeuroFlowPaletteV2.SurfaceElevated,
+                    border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("log_time_app_rule_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (ruleIconBitmap != null) {
+                                Image(
+                                    bitmap = ruleIconBitmap,
+                                    contentDescription = effectiveAppLabel,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$effectiveAppLabel · Auto-Track Rule",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = NeuroFlowPaletteV2.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val statusDescription = when {
+                                    existingRule != null ->
+                                        "Saved rule: ${appRuleBucketDisplayLabel(existingRule.bucket)} across all days"
+                                    isDefaultDistracting ->
+                                        "Default distracting app (Wasted / Leak)"
+                                    else ->
+                                        "No saved rule yet — tap to classify"
+                                }
+                                Text(
+                                    text = statusDescription,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeuroFlowPaletteV2.TextSecondary
+                                )
+                            }
+                        }
+
+                        AppRuleChipBar(
+                            currentBucketCode = effectiveStatusCode,
+                            hasSavedRule = existingRule != null,
+                            onSelectBucket = { code ->
+                                onClassifyApp?.invoke(inspectedPkg, effectiveAppLabel, code)
+                            },
+                            onRemoveRule = if (existingRule != null && onRemoveAppRule != null) {
+                                { onRemoveAppRule(inspectedPkg, effectiveAppLabel) }
+                            } else {
+                                null
+                            },
+                            tagPrefix = "log_app_rule"
+                        )
+                    }
                 }
             }
 

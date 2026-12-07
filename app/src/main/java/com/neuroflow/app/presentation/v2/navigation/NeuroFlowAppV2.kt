@@ -642,6 +642,24 @@ fun NeuroFlowAppV2(
                         onDismissCheckIn = { type ->
                             smartAssistantViewModel.dismissCheckInTemporarily(type)
                         },
+                        onQuickLogMissedCheckIn = { item ->
+                            smartAssistantViewModel.logMissedCheckInAtDefault(item)
+                        },
+                        onLogMissedCheckInCustom = { type, ts, detail, dur ->
+                            smartAssistantViewModel.logCheckInAtTime(type, ts, detail, dur, fromCatchUp = true)
+                        },
+                        onLogMissedSleepCustom = { bed, wake ->
+                            smartAssistantViewModel.logSleepInterval(bed, wake, fromCatchUp = true)
+                        },
+                        onSkipMissedCheckIn = { type ->
+                            smartAssistantViewModel.skipCheckInToday(type, fromCatchUp = true)
+                        },
+                        onSnoozeAllMissedCheckIns = { types ->
+                            smartAssistantViewModel.snoozeMissedCatchUp(types)
+                        },
+                        onSkipAllMissedCheckIns = { types ->
+                            smartAssistantViewModel.skipAllMissedCatchUp(types)
+                        },
                         onDrinkWater = {
                             smartAssistantViewModel.logHydrationDrink()
                         },

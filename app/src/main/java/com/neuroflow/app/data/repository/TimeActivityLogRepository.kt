@@ -12,6 +12,7 @@ import com.neuroflow.app.data.local.parsePhysiologicalLogs
 import com.neuroflow.app.domain.assistant.CheckInLogType
 import com.neuroflow.app.domain.assistant.RestBreakSource
 import com.neuroflow.app.domain.assistant.SmartAssistantCodecs
+import com.neuroflow.app.domain.service.BehavioralSupportService
 import com.neuroflow.app.domain.timeusage.PendingProtectedSlotItem
 import com.neuroflow.app.domain.timeusage.TimeBucket
 import kotlinx.coroutines.flow.Flow
@@ -227,6 +228,29 @@ class TimeActivityLogRepository @Inject constructor(
             packageName = packageName,
             isDistracting = bucketCode == TimeBucket.WASTED_LEAK.code
         )
+    }
+
+    /**
+     * Removes a learned app classification rule and reverts persisted daily app usage snapshots
+     * and distracting-package defaults back to default behavior.
+     */
+    suspend fun removeAppRule(packageName: String) {
+        appRuleDao.deleteByPackage(packageName)
+        if (packageName in BehavioralSupportService.DEFAULT_DISTRACTING_PACKAGES) {
+            preferencesDataStore.updateDistractingPackage(
+                packageName = packageName,
+                isDistracting = true
+            )
+            snapshotDao.updateBucketForPackage(packageName, TimeBucket.WASTED_LEAK.code)
+        } else {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val fallbackBucket = if (packageName in prefs.distractingPackages) {
+                TimeBucket.WASTED_LEAK.code
+            } else {
+                "UNCLASSIFIED"
+            }
+            snapshotDao.updateBucketForPackage(packageName, fallbackBucket)
+        }
     }
 
     /**

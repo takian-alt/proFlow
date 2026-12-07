@@ -239,6 +239,7 @@ fun InsightsScreenV2(
                     VaultTimeUsageTab(
                         report = state.timeUsageReport,
                         selection = state.selectedRange,
+                        appRulesCount = state.appCategoryRules.size,
                         onSelectPreset = { viewModel.setRangePreset(it) },
                         onSelectCustomDate = { viewModel.selectCustomDate(it) },
                         onSelectPastDaysCount = { viewModel.setPastDaysCount(it) },
@@ -249,6 +250,7 @@ fun InsightsScreenV2(
                         onQuickTagGap = { viewModel.quickTagGap(it) },
                         onConfirmEstimatedSleep = { s, e -> viewModel.confirmEstimatedSleep(s, e) },
                         onOpenCalibrationDetails = { showCalibrationDetails = true },
+                        onOpenHourlySheet = { viewModel.openHourlySheet() },
                         onInsightAction = { action ->
                             when (action) {
                                 is InsightAction.StartDoorwayFocus -> onStartDoorwayFocus(action.taskId)
@@ -414,7 +416,30 @@ fun InsightsScreenV2(
                 viewModel.deleteTimeBlock(editLogId, editSessionId)
                 activeLogBlockPrefill = null
             },
+            onClassifyApp = { pkg, label, bucket ->
+                viewModel.classifyApp(pkg, label, bucket)
+                activeLogBlockPrefill = null
+            },
+            onRemoveAppRule = { pkg, label ->
+                viewModel.removeAppRule(pkg, label)
+                activeLogBlockPrefill = null
+            },
             onDismiss = { activeLogBlockPrefill = null }
+        )
+    }
+
+    // Hour-by-Hour Day View Sheet (opened by tapping the Vault donut circle)
+    val hourlyReport = state.hourlyDayReport
+    val hourlyDay = state.hourlyEpochDay
+    if (hourlyReport != null && hourlyDay != null) {
+        VaultHourlyDaySheet(
+            epochDay = hourlyDay,
+            report = hourlyReport,
+            onPreviousDay = { viewModel.stepHourlySheetDay(-1L) },
+            onNextDay = { viewModel.stepHourlySheetDay(+1L) },
+            onJumpToday = { viewModel.selectHourlySheetToday() },
+            onOpenPrefill = { prefill -> activeLogBlockPrefill = prefill },
+            onDismiss = { viewModel.closeHourlySheet() }
         )
     }
 
@@ -424,6 +449,9 @@ fun InsightsScreenV2(
             details = state.timeUsageReport.intelligenceDetails,
             underestimatedPct = state.analyticsSummary?.underestimatedPct ?: 0f,
             overestimatedPct = state.analyticsSummary?.overestimatedPct ?: 0f,
+            appCategoryRules = state.appCategoryRules,
+            onClassifyApp = { pkg, label, bucket -> viewModel.classifyApp(pkg, label, bucket) },
+            onRemoveAppRule = { pkg, label -> viewModel.removeAppRule(pkg, label) },
             onResetEstimationData = { viewModel.resetEstimationData() },
             onDismiss = { showCalibrationDetails = false }
         )
