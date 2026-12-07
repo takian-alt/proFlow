@@ -5,10 +5,26 @@ import androidx.lifecycle.viewModelScope
 import com.neuroflow.app.data.local.PhysiologicalEventType
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.entity.AppCategoryRuleEntity
+import com.neuroflow.app.data.local.entity.DailyAppUsageSnapshotEntity
+import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.SleepLogRepository
 import com.neuroflow.app.data.repository.TaskRepository
+import com.neuroflow.app.data.repository.TimeActivityLogRepository
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
+import com.neuroflow.app.domain.timeusage.DefaultTimeUsageLedgerService
+import com.neuroflow.app.domain.timeusage.LedgerBlockRef
+import com.neuroflow.app.domain.timeusage.PendingProtectedSlotItem
+import com.neuroflow.app.domain.timeusage.SavedTimeBlockRequest
+import com.neuroflow.app.domain.timeusage.SmartGapGuess
+import com.neuroflow.app.domain.timeusage.TimeBlockPersistenceCoordinator
+import com.neuroflow.app.domain.timeusage.TimeBucket
+import com.neuroflow.app.domain.timeusage.TimeRangePreset
+import com.neuroflow.app.domain.timeusage.TimeRangeSelection
+import com.neuroflow.app.domain.timeusage.TimeUsageLedgerService
+import com.neuroflow.app.domain.timeusage.formatDurationBrief
 import com.neuroflow.app.domain.assistant.ActiveBreakTimerState
 import com.neuroflow.app.domain.assistant.BurnoutGuardEngine
 import com.neuroflow.app.domain.assistant.BurnoutRiskState
@@ -51,6 +67,9 @@ import javax.inject.Inject
 data class SmartAssistantUiState(
     val dueCheckInProposal: DueCheckInProposal? = null,
     val dueCheckIn: CheckInConfigEntry? = dueCheckInProposal?.config,
+    val dueProtectedSlot: PendingProtectedSlotItem? = null,
+    val activeGapCatchUp: SmartGapGuess? = null,
+    val isEveningGapWrapUp: Boolean = false,
     val activeRestCheckIn: RestCheckInProposal? = null,
     val burnoutRiskState: BurnoutRiskState = BurnoutRiskState(),
     val breakTimer: ActiveBreakTimerState = ActiveBreakTimerState(),
@@ -59,7 +78,11 @@ data class SmartAssistantUiState(
     val todayLogbook: List<DailyLogbookEntry> = emptyList(),
     val todayHydrationCount: Int = 0,
     val preferences: UserPreferences = UserPreferences(),
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val allTasks: List<TaskEntity> = emptyList(),
+    val appUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
+    val appCategoryRules: List<AppCategoryRuleEntity> = emptyList(),
+    val recentActivityLogs: List<TimeActivityLogEntity> = emptyList()
 )
 
 @HiltViewModel
@@ -71,18 +94,41 @@ class SmartAssistantViewModel @Inject constructor(
     private val sessionRepository: SessionRepository? = null,
     private val taskRepository: TaskRepository? = null,
     private val circadianEnergyService: CircadianEnergyService = DefaultCircadianEnergyService(),
-    private val clockTicker: ClockTicker? = null
+    private val clockTicker: ClockTicker? = null,
+    private val timeActivityLogRepository: TimeActivityLogRepository? = null,
+    private val timeUsageLedgerService: TimeUsageLedgerService = DefaultTimeUsageLedgerService(),
+    private val timeBlockPersistenceCoordinator: TimeBlockPersistenceCoordinator? = null
 ) : ViewModel() {
 
     private val _sessionDismissedTypes = MutableStateFlow<Set<CheckInLogType>>(emptySet())
+    private val _snoozedProtectedSlotRefs = MutableStateFlow<Set<String>>(emptySet())
+    private val _dismissedGapStarts = MutableStateFlow<Set<Long>>(emptySet())
     private val _toastMessage = MutableStateFlow<String?>(null)
     private val _breakTimer = MutableStateFlow(ActiveBreakTimerState())
     private var breakTimerJob: Job? = null
+
+    private data class TimeUsageBundle(
+        val logs: List<TimeActivityLogEntity> = emptyList(),
+        val snapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
+        val rules: List<AppCategoryRuleEntity> = emptyList(),
+        val snoozedSlotRefs: Set<String> = emptySet(),
+        val dismissedGapStarts: Set<Long> = emptySet()
+    )
 
     private val tasksBundleFlow = combine(
         (taskRepository?.observeActiveTasks() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
         (taskRepository?.observeCompletedTasks() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) }
     ) { active, completed -> active to completed }
+
+    private val timeUsageBundleFlow = combine(
+        (timeActivityLogRepository?.observeAllLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+        (timeActivityLogRepository?.observeAllSnapshots() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+        (timeActivityLogRepository?.observeAllAppRules() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+        _snoozedProtectedSlotRefs,
+        _dismissedGapStarts
+    ) { logs, snapshots, rules, snoozedSlots, dismissedGaps ->
+        TimeUsageBundle(logs, snapshots, rules, snoozedSlots, dismissedGaps)
+    }
 
     val uiState: StateFlow<SmartAssistantUiState> = combine(
         preferencesDataStore.preferencesFlow.onEmpty { emit(UserPreferences()) },
@@ -93,14 +139,15 @@ class SmartAssistantViewModel @Inject constructor(
         ) { sessions, tasksPair -> Triple(sessions, tasksPair.first, tasksPair.second) },
         combine(
             FocusService.activeSession,
-            _breakTimer
-        ) { activeFocus, breakTimer -> activeFocus to breakTimer },
+            _breakTimer,
+            timeUsageBundleFlow
+        ) { activeFocus, breakTimer, timeUsage -> Triple(activeFocus, breakTimer, timeUsage) },
         combine(
             (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) },
             _sessionDismissedTypes,
             _toastMessage
         ) { tick, dismissed, msg -> Triple(tick, dismissed, msg) }
-    ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), (activeFocus, breakTimer), (_, dismissedTypes, toast) ->
+    ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), (activeFocus, breakTimer, timeUsage), (_, dismissedTypes, toast) ->
         val nowMillis = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         val epochDay = SmartAssistantCodecs.currentEpochDay(nowMillis, zoneId)
@@ -145,8 +192,30 @@ class SmartAssistantViewModel @Inject constructor(
             zoneId = zoneId
         )
 
+        val dueProtectedSlot = if (
+            timeActivityLogRepository != null &&
+            !isFocusRunning &&
+            dueCheckIn == null &&
+            !breakTimer.isActive &&
+            !inGlobalPopupCooldown
+        ) {
+            timeUsageLedgerService.evaluateDueProtectedSlotPopup(
+                protectedSlots = prefs.protectedTimeSlots,
+                activityLogs = timeUsage.logs,
+                nowMillis = nowMillis,
+                zoneId = zoneId,
+                snoozedRefIds = timeUsage.snoozedSlotRefs
+            )
+        } else {
+            null
+        }
+
         val hasMaturedRestSnooze = prefs.nextRestCheckInAllowedAtMillis in 1L..nowMillis
-        val activeRestCheckIn = if (dueCheckIn == null && (!inGlobalPopupCooldown || hasMaturedRestSnooze)) {
+        val activeRestCheckIn = if (
+            dueCheckIn == null &&
+            dueProtectedSlot == null &&
+            (!inGlobalPopupCooldown || hasMaturedRestSnooze)
+        ) {
             BurnoutGuardEngine.evaluatePersistentRestCheckIn(
                 prefs = prefs,
                 riskState = burnoutRiskState,
@@ -156,6 +225,76 @@ class SmartAssistantViewModel @Inject constructor(
             )
         } else {
             null
+        }
+
+        val (activeGapCatchUp, isEveningGapWrapUp) = if (
+            timeActivityLogRepository != null &&
+            !isFocusRunning &&
+            dueCheckIn == null &&
+            dueProtectedSlot == null &&
+            activeRestCheckIn == null &&
+            !breakTimer.isActive &&
+            !inGlobalPopupCooldown
+        ) {
+            val zdtNow = java.time.Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+            val nowMinute = zdtNow.hour * 60 + zdtNow.minute
+            val eveningThresholdMinute = (prefs.sleepHour * 60 - 60).coerceIn(18 * 60, 23 * 60)
+            val isEveningCandidate = nowMinute >= eveningThresholdMinute &&
+                prefs.lastEveningGapWrapUpEpochDay < epochDay
+            val minGapMinutes = if (isEveningCandidate) 60 else 90
+
+            val todayReport = timeUsageLedgerService.computeReport(
+                selection = TimeRangeSelection(TimeRangePreset.TODAY),
+                nowMillis = nowMillis,
+                zoneId = zoneId,
+                tasks = activeTasks + completedTasks,
+                timeSessions = sessions,
+                sleepLogs = sleepLogs,
+                activityLogs = timeUsage.logs,
+                appUsageSnapshots = timeUsage.snapshots,
+                appCategoryRules = timeUsage.rules,
+                protectedSlots = prefs.protectedTimeSlots,
+                prefs = prefs,
+                activeFocusSession = activeFocus
+            )
+
+            val handledGapRefs = timeUsage.logs
+                .mapNotNull { it.sourceRefId }
+                .filter { it.startsWith("gap_${epochDay}_") }
+                .toSet()
+
+            val candidateGaps = todayReport.ribbonSegments
+                .filter { seg ->
+                    seg.sourceRef is LedgerBlockRef.InvisibleGap &&
+                        seg.durationMinutes >= minGapMinutes &&
+                        seg.startMillis >= todayReport.awakeRibbonStartMillis &&
+                        seg.startMillis !in timeUsage.dismissedGapStarts &&
+                        "gap_${epochDay}_${seg.startMillis}" !in handledGapRefs
+                }
+
+            val chosenGap = if (isEveningCandidate) {
+                candidateGaps.maxByOrNull { it.durationMinutes }
+            } else {
+                candidateGaps.maxByOrNull { it.endMillis }
+            }
+
+            if (chosenGap != null) {
+                val guess = todayReport.smartGapGuesses[chosenGap.startMillis] ?: SmartGapGuess(
+                    gapStartMillis = chosenGap.startMillis,
+                    gapEndMillis = chosenGap.endMillis,
+                    durationMinutes = chosenGap.durationMinutes,
+                    suggestedBucket = TimeBucket.LIFE_ROUTINE,
+                    suggestedLabel = "Life & Routine",
+                    suggestedSubtype = "CUSTOM",
+                    confidence = 0.5f,
+                    reason = "Unlogged block"
+                )
+                guess to isEveningCandidate
+            } else {
+                null to false
+            }
+        } else {
+            null to false
         }
 
         val twoHoursAgo = nowMillis - 2 * 3600_000L
@@ -182,6 +321,8 @@ class SmartAssistantViewModel @Inject constructor(
 
         val activeEnergyBoosterNudge = if (
             dueCheckIn == null &&
+            dueProtectedSlot == null &&
+            activeGapCatchUp == null &&
             activeRestCheckIn == null &&
             !breakTimer.isActive &&
             !inGlobalPopupCooldown
@@ -226,6 +367,8 @@ class SmartAssistantViewModel @Inject constructor(
 
         val wellnessNudge = if (
             dueCheckIn == null &&
+            dueProtectedSlot == null &&
+            activeGapCatchUp == null &&
             activeRestCheckIn == null &&
             activeEnergyBoosterNudge == null &&
             !breakTimer.isActive &&
@@ -249,6 +392,9 @@ class SmartAssistantViewModel @Inject constructor(
         SmartAssistantUiState(
             dueCheckInProposal = dueCheckInProposal,
             dueCheckIn = dueCheckIn,
+            dueProtectedSlot = dueProtectedSlot,
+            activeGapCatchUp = activeGapCatchUp,
+            isEveningGapWrapUp = isEveningGapWrapUp,
             activeRestCheckIn = activeRestCheckIn,
             burnoutRiskState = burnoutRiskState,
             breakTimer = breakTimer,
@@ -257,7 +403,11 @@ class SmartAssistantViewModel @Inject constructor(
             todayLogbook = todayLogbook,
             todayHydrationCount = hydrationCount,
             preferences = prefs,
-            toastMessage = toast
+            toastMessage = toast,
+            allTasks = activeTasks + completedTasks,
+            appUsageSnapshots = timeUsage.snapshots,
+            appCategoryRules = timeUsage.rules,
+            recentActivityLogs = timeUsage.logs
         )
     }.stateIn(
         viewModelScope,
@@ -751,6 +901,92 @@ class SmartAssistantViewModel @Inject constructor(
     fun snoozeEnergyBoosterNudge(snoozeMinutes: Int = 45) {
         viewModelScope.launch {
             preferencesDataStore.snoozeEnergyBoosterNudge(snoozeMinutes = snoozeMinutes)
+        }
+    }
+
+    fun confirmProtectedSlot(item: PendingProtectedSlotItem) {
+        viewModelScope.launch {
+            timeActivityLogRepository?.confirmProtectedSlot(item)
+            _snoozedProtectedSlotRefs.value = _snoozedProtectedSlotRefs.value - item.sourceRefId
+            _toastMessage.value = "Logged ${item.slot.label.ifBlank { item.mappedBucket.displayName }} (${formatDurationBrief(item.slot.durationMinutes)})"
+        }
+    }
+
+    fun skipProtectedSlot(item: PendingProtectedSlotItem) {
+        viewModelScope.launch {
+            timeActivityLogRepository?.skipProtectedSlot(item)
+            _snoozedProtectedSlotRefs.value = _snoozedProtectedSlotRefs.value - item.sourceRefId
+            _toastMessage.value = "Skipped ${item.slot.label.ifBlank { "slot" }} for today"
+        }
+    }
+
+    fun snoozeProtectedSlot(refId: String) {
+        _snoozedProtectedSlotRefs.value = _snoozedProtectedSlotRefs.value + refId
+    }
+
+    fun logGapCatchUpQuick(
+        guess: SmartGapGuess,
+        bucket: TimeBucket = guess.suggestedBucket,
+        label: String = guess.suggestedLabel,
+        subtype: String = guess.suggestedSubtype,
+        isEveningWrapUp: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val epochDay = SmartAssistantCodecs.currentEpochDay(guess.gapEndMillis)
+            timeActivityLogRepository?.logGapCatchUp(
+                epochDay = epochDay,
+                gapStartMillis = guess.gapStartMillis,
+                gapEndMillis = guess.gapEndMillis,
+                bucket = bucket,
+                label = label,
+                subtype = subtype
+            )
+            if (isEveningWrapUp) {
+                preferencesDataStore.markEveningGapWrapUpShown(epochDay)
+            }
+            _dismissedGapStarts.value = _dismissedGapStarts.value + guess.gapStartMillis
+            _toastMessage.value = "Logged ${formatDurationBrief(guess.durationMinutes)} · $label"
+        }
+    }
+
+    fun leaveGapInvisible(guess: SmartGapGuess, isEveningWrapUp: Boolean = false) {
+        viewModelScope.launch {
+            val epochDay = SmartAssistantCodecs.currentEpochDay(guess.gapEndMillis)
+            timeActivityLogRepository?.skipGapCatchUp(
+                epochDay = epochDay,
+                gapStartMillis = guess.gapStartMillis,
+                gapEndMillis = guess.gapEndMillis
+            )
+            if (isEveningWrapUp) {
+                preferencesDataStore.markEveningGapWrapUpShown(epochDay)
+            }
+            _dismissedGapStarts.value = _dismissedGapStarts.value + guess.gapStartMillis
+        }
+    }
+
+    fun dismissGapPromptTemporarily(gapStartMillis: Long, isEveningWrapUp: Boolean = false) {
+        viewModelScope.launch {
+            if (isEveningWrapUp) {
+                val epochDay = SmartAssistantCodecs.currentEpochDay(System.currentTimeMillis())
+                preferencesDataStore.markEveningGapWrapUpShown(epochDay)
+            }
+            _dismissedGapStarts.value = _dismissedGapStarts.value + gapStartMillis
+        }
+    }
+
+    fun saveTimeBlockFromOverlay(request: SavedTimeBlockRequest) {
+        viewModelScope.launch {
+            val msg = timeBlockPersistenceCoordinator?.saveTimeBlock(request)
+                ?: "Saved ${formatDurationBrief(request.durationMinutes)}"
+            _toastMessage.value = msg
+        }
+    }
+
+    fun deleteTimeBlockFromOverlay(editLogId: String?, editSessionId: String?) {
+        viewModelScope.launch {
+            val msg = timeBlockPersistenceCoordinator?.deleteTimeBlock(editLogId, editSessionId)
+                ?: "Removed time block"
+            _toastMessage.value = msg
         }
     }
 

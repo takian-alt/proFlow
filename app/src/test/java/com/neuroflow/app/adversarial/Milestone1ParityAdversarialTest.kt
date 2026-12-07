@@ -37,7 +37,6 @@ class Milestone1ParityAdversarialTest {
     private val targetParityRoutes = listOf(
         "notes",
         "weekly_schedule",
-        "analytics",
         "history",
         "priority_weights",
         "account_sync",

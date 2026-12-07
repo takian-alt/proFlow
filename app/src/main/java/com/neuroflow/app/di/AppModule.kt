@@ -35,9 +35,13 @@ import com.neuroflow.app.data.local.MIGRATION_27_28
 import com.neuroflow.app.data.local.MIGRATION_28_29
 import com.neuroflow.app.data.local.MIGRATION_29_30
 import com.neuroflow.app.data.local.MIGRATION_30_31
+import com.neuroflow.app.data.local.MIGRATION_31_32
 import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
+import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
@@ -107,7 +111,8 @@ object AppModule {
                 MIGRATION_27_28,
                 MIGRATION_28_29,
                 MIGRATION_29_30,
-                MIGRATION_30_31
+                MIGRATION_30_31,
+                MIGRATION_31_32
             )
             .addCallback(object : androidx.room.RoomDatabase.Callback() {
                 override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -159,6 +164,15 @@ object AppModule {
     fun provideEventReminderDao(database: NeuroFlowDatabase): EventReminderDao = database.eventReminderDao()
 
     @Provides
+    fun provideTimeActivityLogDao(database: NeuroFlowDatabase): TimeActivityLogDao = database.timeActivityLogDao()
+
+    @Provides
+    fun provideDailyAppUsageSnapshotDao(database: NeuroFlowDatabase): DailyAppUsageSnapshotDao = database.dailyAppUsageSnapshotDao()
+
+    @Provides
+    fun provideAppCategoryRuleDao(database: NeuroFlowDatabase): AppCategoryRuleDao = database.appCategoryRuleDao()
+
+    @Provides
     @Singleton
     fun provideNoteRepository(dao: NoteDao): NoteRepository = NoteRepository(dao)
 
@@ -174,8 +188,9 @@ object AppModule {
     @Singleton
     fun provideUserPreferencesDataStore(
         @ApplicationContext context: Context,
-        protectedSlotDao: ProtectedSlotDao
-    ): UserPreferencesDataStore = UserPreferencesDataStore(context, protectedSlotDao)
+        protectedSlotDao: ProtectedSlotDao,
+        timeActivityLogDao: TimeActivityLogDao
+    ): UserPreferencesDataStore = UserPreferencesDataStore(context, protectedSlotDao, timeActivityLogDao)
 
     @Provides
     @Singleton

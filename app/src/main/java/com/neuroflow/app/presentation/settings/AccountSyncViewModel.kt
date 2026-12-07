@@ -222,10 +222,12 @@ class AccountSyncViewModel @Inject constructor(
         }
     }
 
+    @android.annotation.SuppressLint("DiscouragedApi")
     private fun resolveWebClientId(): String? = try {
-        context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
     } catch (e: Exception) {
-        Log.e(TAG, "Missing R.string.default_web_client_id", e)
+        Log.e(TAG, "Missing default_web_client_id", e)
         null
     }
 

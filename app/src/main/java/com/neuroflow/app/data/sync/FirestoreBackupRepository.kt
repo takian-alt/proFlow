@@ -17,6 +17,9 @@ import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.SleepLogEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.TaskMicroStepEntity
+import com.neuroflow.app.data.local.entity.AppCategoryRuleEntity
+import com.neuroflow.app.data.local.entity.DailyAppUsageSnapshotEntity
+import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.data.local.entity.TimeSessionEntity
 import com.neuroflow.app.data.local.entity.UlyssesContractEntity
 import com.neuroflow.app.data.local.entity.WoopEntity
@@ -58,7 +61,10 @@ data class BackupPayload(
     val taskMicroSteps: List<TaskMicroStepEntity> = emptyList(),
     val quickNotes: List<QuickNoteEntity> = emptyList(),
     val focusSessions: List<FocusSessionEntity> = emptyList(),
-    val eventReminders: List<EventReminderEntity> = emptyList()
+    val eventReminders: List<EventReminderEntity> = emptyList(),
+    val timeActivityLogs: List<TimeActivityLogEntity> = emptyList(),
+    val dailyAppUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
+    val appCategoryRules: List<AppCategoryRuleEntity> = emptyList()
 )
 
 // ---------------------------------------------------------------------------
@@ -124,7 +130,10 @@ class FirestoreBackupRepository @Inject constructor(
                 "taskMicroStepCount" to payload.taskMicroSteps.size,
                 "quickNoteCount" to payload.quickNotes.size,
                 "focusSessionCount" to payload.focusSessions.size,
-                "eventReminderCount" to payload.eventReminders.size
+                "eventReminderCount" to payload.eventReminders.size,
+                "timeActivityLogCount" to payload.timeActivityLogs.size,
+                "dailyAppUsageSnapshotCount" to payload.dailyAppUsageSnapshots.size,
+                "appCategoryRuleCount" to payload.appCategoryRules.size
             )
 
             // 1. Write document directly at users/{uid}/backups/{backupId} so it is never virtual
@@ -146,7 +155,10 @@ class FirestoreBackupRepository @Inject constructor(
                     async { uploadCollection(backupRef.collection("taskMicroSteps"), payload.taskMicroSteps.map { it.toMap() }) },
                     async { uploadCollection(backupRef.collection("quickNotes"), payload.quickNotes.map { it.toMap() }) },
                     async { uploadCollection(backupRef.collection("focusSessions"), payload.focusSessions.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("eventReminders"), payload.eventReminders.map { it.toMap() }) }
+                    async { uploadCollection(backupRef.collection("eventReminders"), payload.eventReminders.map { it.toMap() }) },
+                    async { uploadCollection(backupRef.collection("timeActivityLogs"), payload.timeActivityLogs.map { it.toMap() }) },
+                    async { uploadCollection(backupRef.collection("dailyAppUsageSnapshots"), payload.dailyAppUsageSnapshots.map { it.toMap() }) },
+                    async { uploadCollection(backupRef.collection("appCategoryRules"), payload.appCategoryRules.map { it.toMap() }) }
                 )
                 if (payload.preferences.isNotEmpty()) {
                     jobs.add(async {
@@ -319,7 +331,8 @@ class FirestoreBackupRepository @Inject constructor(
                 "meta", "tasks", "goals", "timeSessions", "woopData",
                 "ulyssesContracts", "sleepLogs", "hyperFocusSessions",
                 "energyPredictions", "notes", "protectedSlots", "taskMicroSteps", "quickNotes",
-                "focusSessions", "eventReminders", "preferences"
+                "focusSessions", "eventReminders", "timeActivityLogs", "dailyAppUsageSnapshots",
+                "appCategoryRules", "preferences"
             )
             coroutineScope {
                 subCollections.map { colName ->
@@ -375,6 +388,7 @@ class FirestoreBackupRepository @Inject constructor(
             for (item in chunk) {
                 val docId = (item["id"] as? String)?.takeIf { it.isNotBlank() }
                     ?: (item["taskId"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: (item["packageName"] as? String)?.takeIf { it.isNotBlank() }
                     ?: UUID.randomUUID().toString()
                 val cleanItem = item.filterValues { it != null }
                 batch.set(colRef.document(docId), cleanItem)
@@ -483,6 +497,18 @@ class FirestoreBackupRepository @Inject constructor(
                 backupRef.collection("eventReminders").get().await()
                     .documents.mapNotNull { it.data?.toEventReminderEntity() }
             }
+            val timeActivityLogsDeferred = async {
+                backupRef.collection("timeActivityLogs").get().await()
+                    .documents.mapNotNull { it.data?.toTimeActivityLogEntity() }
+            }
+            val dailyAppUsageSnapshotsDeferred = async {
+                backupRef.collection("dailyAppUsageSnapshots").get().await()
+                    .documents.mapNotNull { it.data?.toDailyAppUsageSnapshotEntity() }
+            }
+            val appCategoryRulesDeferred = async {
+                backupRef.collection("appCategoryRules").get().await()
+                    .documents.mapNotNull { it.data?.toAppCategoryRuleEntity() }
+            }
             val preferencesDeferred = async {
                 backupRef.collection("preferences").document("data")
                     .get().await().data?.mapValues { it.value?.toString() ?: "" }
@@ -504,7 +530,10 @@ class FirestoreBackupRepository @Inject constructor(
                 taskMicroSteps = taskMicroStepsDeferred.await(),
                 quickNotes = quickNotesDeferred.await(),
                 focusSessions = focusSessionsDeferred.await(),
-                eventReminders = eventRemindersDeferred.await()
+                eventReminders = eventRemindersDeferred.await(),
+                timeActivityLogs = timeActivityLogsDeferred.await(),
+                dailyAppUsageSnapshots = dailyAppUsageSnapshotsDeferred.await(),
+                appCategoryRules = appCategoryRulesDeferred.await()
             )
         }
     }
@@ -1043,6 +1072,95 @@ private fun Map<String, Any?>.toEventReminderEntity(): EventReminderEntity? = ru
         alertOffsetsMinutes = str("alertOffsetsMinutes") ?: "1440,60",
         isCompleted = bool("isCompleted") ?: false,
         createdAt = long("createdAt") ?: System.currentTimeMillis(),
+        updatedAt = long("updatedAt") ?: System.currentTimeMillis()
+    )
+}.getOrNull()
+
+// ---------------------------------------------------------------------------
+// TimeActivityLogEntity
+// ---------------------------------------------------------------------------
+private fun TimeActivityLogEntity.toMap(): Map<String, Any?> = mapOf(
+    "id" to id,
+    "bucket" to bucket,
+    "subtype" to subtype,
+    "label" to label,
+    "packageName" to packageName,
+    "overrideAutoSnapshot" to overrideAutoSnapshot,
+    "startedAt" to startedAt,
+    "endedAt" to endedAt,
+    "durationMinutes" to durationMinutes,
+    "source" to source,
+    "sourceRefId" to sourceRefId,
+    "status" to status,
+    "notes" to notes,
+    "createdAt" to createdAt,
+    "updatedAt" to updatedAt
+)
+
+private fun Map<String, Any?>.toTimeActivityLogEntity(): TimeActivityLogEntity? = runCatching {
+    TimeActivityLogEntity(
+        id = str("id") ?: return null,
+        bucket = str("bucket") ?: "LIFE_ROUTINE",
+        subtype = str("subtype") ?: "CUSTOM",
+        label = str("label") ?: "",
+        packageName = str("packageName"),
+        overrideAutoSnapshot = bool("overrideAutoSnapshot") ?: false,
+        startedAt = long("startedAt") ?: return null,
+        endedAt = long("endedAt") ?: return null,
+        durationMinutes = int("durationMinutes") ?: 0,
+        source = str("source") ?: TimeActivityLogEntity.SOURCE_MANUAL,
+        sourceRefId = str("sourceRefId"),
+        status = str("status") ?: TimeActivityLogEntity.STATUS_LOGGED,
+        notes = str("notes") ?: "",
+        createdAt = long("createdAt") ?: System.currentTimeMillis(),
+        updatedAt = long("updatedAt") ?: System.currentTimeMillis()
+    )
+}.getOrNull()
+
+// ---------------------------------------------------------------------------
+// DailyAppUsageSnapshotEntity
+// ---------------------------------------------------------------------------
+private fun DailyAppUsageSnapshotEntity.toMap(): Map<String, Any?> = mapOf(
+    "id" to id,
+    "epochDay" to epochDay,
+    "packageName" to packageName,
+    "appLabel" to appLabel,
+    "bucket" to bucket,
+    "totalDurationMinutes" to totalDurationMinutes,
+    "peakWindowMinutes" to peakWindowMinutes,
+    "intervalsJson" to intervalsJson,
+    "syncedAtMillis" to syncedAtMillis
+)
+
+private fun Map<String, Any?>.toDailyAppUsageSnapshotEntity(): DailyAppUsageSnapshotEntity? = runCatching {
+    DailyAppUsageSnapshotEntity(
+        id = str("id") ?: return null,
+        epochDay = long("epochDay") ?: return null,
+        packageName = str("packageName") ?: return null,
+        appLabel = str("appLabel") ?: "",
+        bucket = str("bucket") ?: "UNCLASSIFIED",
+        totalDurationMinutes = int("totalDurationMinutes") ?: 0,
+        peakWindowMinutes = int("peakWindowMinutes") ?: 0,
+        intervalsJson = str("intervalsJson") ?: "[]",
+        syncedAtMillis = long("syncedAtMillis") ?: System.currentTimeMillis()
+    )
+}.getOrNull()
+
+// ---------------------------------------------------------------------------
+// AppCategoryRuleEntity
+// ---------------------------------------------------------------------------
+private fun AppCategoryRuleEntity.toMap(): Map<String, Any?> = mapOf(
+    "packageName" to packageName,
+    "appLabel" to appLabel,
+    "bucket" to bucket,
+    "updatedAt" to updatedAt
+)
+
+private fun Map<String, Any?>.toAppCategoryRuleEntity(): AppCategoryRuleEntity? = runCatching {
+    AppCategoryRuleEntity(
+        packageName = str("packageName") ?: return null,
+        appLabel = str("appLabel") ?: "",
+        bucket = str("bucket") ?: "WASTED_LEAK",
         updatedAt = long("updatedAt") ?: System.currentTimeMillis()
     )
 }.getOrNull()

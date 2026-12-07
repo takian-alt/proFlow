@@ -27,7 +27,6 @@ object NeuroFlowV2Harness {
         const val ROUTE_FOCUS_PATTERN = "focus_v2/{taskId}"
         const val ROUTE_NOTES = "notes"
         const val ROUTE_WEEKLY_SCHEDULE = "weekly_schedule"
-        const val ROUTE_ANALYTICS = "analytics"
         const val ROUTE_HISTORY = "history"
         const val ROUTE_PRIORITY_WEIGHTS = "priority_weights"
         const val ROUTE_ACCOUNT_SYNC = "account_sync"
@@ -44,7 +43,6 @@ object NeuroFlowV2Harness {
             ROUTE_SETTINGS,
             ROUTE_NOTES,
             ROUTE_WEEKLY_SCHEDULE,
-            ROUTE_ANALYTICS,
             ROUTE_HISTORY,
             ROUTE_PRIORITY_WEIGHTS,
             ROUTE_ACCOUNT_SYNC,
@@ -66,7 +64,7 @@ object NeuroFlowV2Harness {
             return when (route) {
                 ROUTE_NOTES -> ROUTE_FLOW
                 ROUTE_WEEKLY_SCHEDULE -> ROUTE_PLAN
-                ROUTE_ANALYTICS, ROUTE_HISTORY, ROUTE_IDENTITY -> ROUTE_INSIGHTS
+                ROUTE_HISTORY, ROUTE_IDENTITY -> ROUTE_INSIGHTS
                 ROUTE_PRIORITY_WEIGHTS, ROUTE_ACCOUNT_SYNC, ROUTE_HYPERFOCUS_ALLOWLIST,
                 ROUTE_PRIVACY_PERMISSIONS, ROUTE_APP_GUIDE -> ROUTE_SETTINGS
                 ROUTE_LOG_TIME -> ROUTE_FLOW

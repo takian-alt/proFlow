@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Flag
@@ -61,8 +60,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.service.EnergyPhase
-import com.neuroflow.app.presentation.analytics.AnalyticsScreen
 import com.neuroflow.app.presentation.common.HyperFocusAllowlistRoute
+import com.neuroflow.app.presentation.common.LogTimeBlockPrefill
+import com.neuroflow.app.presentation.common.LogTimeBlockSheet
 import com.neuroflow.app.presentation.history.HistoryScreen
 import com.neuroflow.app.presentation.identity.IdentityScreen
 import com.neuroflow.app.presentation.logtime.LogTimeScreen
@@ -219,6 +219,7 @@ fun NeuroFlowAppV2(
     val session = activeFocusSessionState
     val showMiniFocusBar = session != null && !currentRoute.startsWith("focus_v2") && !currentRoute.startsWith("focus/")
     var showToolsSheet by remember { mutableStateOf(false) }
+    var overlayLogBlockPrefill by remember { mutableStateOf<LogTimeBlockPrefill?>(null) }
 
     NeuroFlowThemeV2(
         darkTheme = darkTheme,
@@ -410,11 +411,23 @@ fun NeuroFlowAppV2(
                             InsightsScreenV2(
                                 onNavigateToMEQ = { navController.navigate("meq_quiz") { launchSingleTop = true } },
                                 onNavigateToSleepLogs = { navController.navigate("sleep_logs") { launchSingleTop = true } },
-                                onNavigateToAnalytics = { navController.navigate("analytics") { launchSingleTop = true } },
                                 onNavigateToHistory = { navController.navigate("history") { launchSingleTop = true } },
                                 onNavigateToIdentity = { navController.navigate("identity") { launchSingleTop = true } },
                                 onNavigateToNotes = { navController.navigate("notes") { launchSingleTop = true } },
                                 onNavigateToSettings = { navController.navigate("settings") { launchSingleTop = true } },
+                                onStartDoorwayFocus = { taskId ->
+                                    if (taskId.isNotBlank()) {
+                                        navController.navigate("focus_v2/${android.net.Uri.encode(taskId)}?mode=JUST_5_MIN") {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onOpenHyperFocus = {
+                                    navController.navigate("hyperfocus_allowlist") { launchSingleTop = true }
+                                },
+                                onStartBreakTimer = { mins ->
+                                    smartAssistantViewModel.startBreakTimer(mins)
+                                },
                                 smartAssistantViewModel = smartAssistantViewModel
                             )
                         }
@@ -466,33 +479,6 @@ fun NeuroFlowAppV2(
                             }
                         }
                     )
-                }
-
-                composable("analytics") {
-                    Scaffold(
-                        topBar = {
-                            TopAppBar(
-                                title = { Text("Analytics") },
-                                navigationIcon = {
-                                    IconButton(onClick = { navController.popBackStack() }) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                            contentDescription = "Back"
-                                        )
-                                    }
-                                },
-                                colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface
-                                )
-                            )
-                        }
-                    ) { innerPadding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                            AnalyticsScreen(hideTopBar = true)
-                        }
-                    }
                 }
 
                 composable("history") {
@@ -698,6 +684,60 @@ fun NeuroFlowAppV2(
                         onSnoozeEnergyBoosterNudge = {
                             smartAssistantViewModel.snoozeEnergyBoosterNudge()
                         },
+                        onConfirmProtectedSlot = { item ->
+                            smartAssistantViewModel.confirmProtectedSlot(item)
+                        },
+                        onAdjustProtectedSlot = { item ->
+                            overlayLogBlockPrefill = LogTimeBlockPrefill(
+                                epochDay = item.epochDay,
+                                startMillis = item.startMillis,
+                                endMillis = item.endMillis,
+                                bucket = item.mappedBucket,
+                                subtype = "PROTECTED_SLOT",
+                                label = item.slot.label.ifBlank { item.mappedBucket.displayName },
+                                source = com.neuroflow.app.data.local.entity.TimeActivityLogEntity.SOURCE_PROTECTED_SLOT,
+                                sourceRefId = item.sourceRefId
+                            )
+                        },
+                        onSkipProtectedSlot = { item ->
+                            smartAssistantViewModel.skipProtectedSlot(item)
+                        },
+                        onSnoozeProtectedSlot = { item ->
+                            smartAssistantViewModel.snoozeProtectedSlot(item.sourceRefId)
+                        },
+                        onQuickLogGap = { guess, bucket, label, subtype, isEvening ->
+                            smartAssistantViewModel.logGapCatchUpQuick(
+                                guess = guess,
+                                bucket = bucket,
+                                label = label,
+                                subtype = subtype,
+                                isEveningWrapUp = isEvening
+                            )
+                        },
+                        onEditSplitGap = { guess ->
+                            val epochDay = java.time.Instant.ofEpochMilli(guess.gapEndMillis)
+                                .atZone(java.time.ZoneId.systemDefault())
+                                .toLocalDate()
+                                .toEpochDay()
+                            overlayLogBlockPrefill = LogTimeBlockPrefill(
+                                epochDay = epochDay,
+                                startMillis = guess.gapStartMillis,
+                                endMillis = guess.gapEndMillis,
+                                durationMinutes = guess.durationMinutes,
+                                bucket = guess.suggestedBucket,
+                                subtype = guess.suggestedSubtype,
+                                label = guess.suggestedLabel,
+                                taskId = guess.taskId,
+                                source = com.neuroflow.app.data.local.entity.TimeActivityLogEntity.SOURCE_GAP_CATCHUP,
+                                sourceRefId = "gap_${epochDay}_${guess.gapStartMillis}"
+                            )
+                        },
+                        onLeaveGapInvisible = { guess, isEvening ->
+                            smartAssistantViewModel.leaveGapInvisible(guess, isEvening)
+                        },
+                        onDismissGapCatchUp = { guess, isEvening ->
+                            smartAssistantViewModel.dismissGapPromptTemporarily(guess.gapStartMillis, isEvening)
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 8.dp)
@@ -705,6 +745,26 @@ fun NeuroFlowAppV2(
                 }
             }
         }
+
+    overlayLogBlockPrefill?.let { prefill ->
+        LogTimeBlockSheet(
+            prefill = prefill,
+            tasks = assistantState.allTasks,
+            distractingPackages = assistantState.preferences.distractingPackages,
+            appCategoryRules = assistantState.appCategoryRules,
+            appUsageSnapshots = assistantState.appUsageSnapshots,
+            recentLogs = assistantState.recentActivityLogs,
+            onSave = { req ->
+                smartAssistantViewModel.saveTimeBlockFromOverlay(req)
+                overlayLogBlockPrefill = null
+            },
+            onDelete = { editLogId, editSessionId ->
+                smartAssistantViewModel.deleteTimeBlockFromOverlay(editLogId, editSessionId)
+                overlayLogBlockPrefill = null
+            },
+            onDismiss = { overlayLogBlockPrefill = null }
+        )
+    }
 
     if (showToolsSheet) {
         ToolsSheet(
@@ -733,13 +793,11 @@ fun ToolsSheet(
     onDismiss: () -> Unit,
     onNavigate: (String) -> Unit
 ) {
-    val surgeAccent = phaseAccentColor(EnergyPhase.SURGE)
     val tools = listOf(
         ToolHubEntry("notes", "Notes", Icons.AutoMirrored.Filled.Notes, NeuroFlowThemeV2Colors.ElectricIndigoGlow),
         ToolHubEntry("weekly_schedule", "Weekly Plan", Icons.Default.DateRange, NeuroFlowThemeV2Colors.BioMint),
         ToolHubEntry("sleep_logs", "Sleep Logs", Icons.Default.Bedtime, NeuroFlowThemeV2Colors.DeepViolet),
         ToolHubEntry("meq_quiz", "Chronotype", Icons.Default.WbSunny, NeuroFlowThemeV2Colors.SolarAmber),
-        ToolHubEntry("analytics", "Analytics", Icons.Default.Analytics, surgeAccent),
         ToolHubEntry("history", "History", Icons.Default.History, NeuroFlowThemeV2Colors.BioMint),
         ToolHubEntry("log_time", "Log Time", Icons.Default.Schedule, NeuroFlowThemeV2Colors.ElectricIndigo),
         ToolHubEntry("identity", "Objectives", Icons.Default.Flag, NeuroFlowThemeV2Colors.SolarAmber),

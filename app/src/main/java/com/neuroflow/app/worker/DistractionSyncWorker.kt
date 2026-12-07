@@ -31,13 +31,15 @@ class DistractionSyncWorker @AssistedInject constructor(
     private val sessionDao: TimeSessionDao,
     private val behavioralSupportService: BehavioralSupportService,
     private val circadianEnergyService: CircadianEnergyService,
-    private val preferencesDataStore: UserPreferencesDataStore
+    private val preferencesDataStore: UserPreferencesDataStore,
+    private val dailyAppUsageSyncService: com.neuroflow.app.data.usage.DailyAppUsageSyncService
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
         if (!BehavioralSupportService.hasUsagePermission(applicationContext)) return Result.success()
 
         return try {
+            runCatching { dailyAppUsageSyncService.syncRecentDays(lookbackDays = 7, forceToday = true) }
             val tasks = taskDao.getActiveTasks()
             val sessions = sessionDao.getAll()
             val usm = applicationContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager

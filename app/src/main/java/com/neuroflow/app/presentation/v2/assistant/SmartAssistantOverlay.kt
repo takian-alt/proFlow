@@ -53,11 +53,16 @@ import com.neuroflow.app.domain.assistant.SmartAssistantCodecs
 import com.neuroflow.app.domain.assistant.WellnessNudgeProposal
 import com.neuroflow.app.domain.assistant.WellnessNudgeType
 import com.neuroflow.app.domain.repository.SleepPressureRepository
+import com.neuroflow.app.domain.timeusage.PendingProtectedSlotItem
+import com.neuroflow.app.domain.timeusage.SmartGapGuess
+import com.neuroflow.app.domain.timeusage.TimeBucket
+import com.neuroflow.app.domain.timeusage.formatDurationBrief
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private enum class CheckInPromptStep {
@@ -1694,6 +1699,227 @@ fun EnergyBoosterNudgeCard(
 }
 
 @Composable
+fun ProtectedSlotConfirmationCard(
+    item: PendingProtectedSlotItem,
+    onConfirm: (PendingProtectedSlotItem) -> Unit,
+    onAdjust: (PendingProtectedSlotItem) -> Unit,
+    onSkip: (PendingProtectedSlotItem) -> Unit,
+    onSnooze: (PendingProtectedSlotItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zoneId = remember { ZoneId.systemDefault() }
+    val fmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) }
+    val startStr = remember(item.startMillis) { Instant.ofEpochMilli(item.startMillis).atZone(zoneId).format(fmt) }
+    val endStr = remember(item.endMillis) { Instant.ofEpochMilli(item.endMillis).atZone(zoneId).format(fmt) }
+    val accent = when (item.mappedBucket) {
+        TimeBucket.DEEP_FOCUS -> NeuroFlowThemeV2Colors.ElectricIndigo
+        TimeBucket.SLEEP_RECOVERY -> NeuroFlowThemeV2Colors.DeepViolet
+        TimeBucket.LIFE_ROUTINE -> NeuroFlowThemeV2Colors.BioMint
+        TimeBucket.WASTED_LEAK -> NeuroFlowThemeV2Colors.PulseCoral
+        TimeBucket.INVISIBLE -> NeuroFlowThemeV2Colors.TextSecondary
+    }
+    val slotTitle = item.slot.label.ifBlank { item.mappedBucket.displayName }
+
+    UnifiedAssistantPopupCard(
+        eyebrow = "PROTECTED SLOT",
+        title = "Did you complete $slotTitle?",
+        accentColor = accent,
+        badgeIcon = Icons.Default.Schedule,
+        contextPillText = formatDurationBrief(item.slot.durationMinutes),
+        subtitle = "$startStr – $endStr · logs as ${item.mappedBucket.displayName}",
+        onClose = { onSnooze(item) },
+        closeContentDescription = "Dismiss slot confirmation",
+        cardTestTag = "protected_slot_confirmation_card",
+        closeTestTag = "protected_slot_dismiss_btn",
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onConfirm(item) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = NeuroFlowPaletteV2.onAccentColor(accent)
+                ),
+                modifier = Modifier
+                    .weight(1.25f)
+                    .heightIn(min = 48.dp)
+                    .testTag("protected_slot_confirm_btn")
+            ) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Yes, Log It", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { onAdjust(item) },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                modifier = Modifier
+                    .weight(0.9f)
+                    .heightIn(min = 48.dp)
+                    .testTag("protected_slot_adjust_btn")
+            ) {
+                Text("Adjust", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = NeuroFlowThemeV2Colors.TextPrimary)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = { onSkip(item) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("protected_slot_skip_btn")
+            ) {
+                Text(
+                    text = "Skip today",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeuroFlowThemeV2Colors.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SmartGapCatchUpCard(
+    guess: SmartGapGuess,
+    isEveningWrapUp: Boolean,
+    onQuickLog: (SmartGapGuess, TimeBucket, String, String) -> Unit,
+    onEditSplit: (SmartGapGuess) -> Unit,
+    onLeaveInvisible: (SmartGapGuess) -> Unit,
+    onDismiss: (SmartGapGuess) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zoneId = remember { ZoneId.systemDefault() }
+    val fmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) }
+    val startStr = remember(guess.gapStartMillis) { Instant.ofEpochMilli(guess.gapStartMillis).atZone(zoneId).format(fmt) }
+    val endStr = remember(guess.gapEndMillis) { Instant.ofEpochMilli(guess.gapEndMillis).atZone(zoneId).format(fmt) }
+    val accent = when (guess.suggestedBucket) {
+        TimeBucket.DEEP_FOCUS -> NeuroFlowThemeV2Colors.ElectricIndigo
+        TimeBucket.SLEEP_RECOVERY -> NeuroFlowThemeV2Colors.DeepViolet
+        TimeBucket.LIFE_ROUTINE -> NeuroFlowThemeV2Colors.BioMint
+        TimeBucket.WASTED_LEAK -> NeuroFlowThemeV2Colors.PulseCoral
+        TimeBucket.INVISIBLE -> NeuroFlowThemeV2Colors.ElectricIndigo
+    }
+
+    UnifiedAssistantPopupCard(
+        eyebrow = if (isEveningWrapUp) "EVENING WRAP-UP" else "TIME CATCH-UP",
+        title = if (isEveningWrapUp) {
+            "Tag your ${formatDurationBrief(guess.durationMinutes)} unlogged gap?"
+        } else {
+            "You were away ${formatDurationBrief(guess.durationMinutes)} ($startStr – $endStr)"
+        },
+        accentColor = accent,
+        badgeIcon = Icons.Default.AccessTime,
+        contextPillText = formatDurationBrief(guess.durationMinutes),
+        subtitle = guess.reason.ifBlank { "1-tap to keep your time ledger accurate, or leave invisible." },
+        onClose = { onDismiss(guess) },
+        closeContentDescription = "Dismiss gap catch-up",
+        cardTestTag = "smart_gap_catchup_card",
+        closeTestTag = "smart_gap_dismiss_btn",
+        modifier = modifier
+    ) {
+        // Primary 1-tap smart suggestion
+        Button(
+            onClick = {
+                onQuickLog(guess, guess.suggestedBucket, guess.suggestedLabel, guess.suggestedSubtype)
+            },
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = NeuroFlowPaletteV2.onAccentColor(accent)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("smart_gap_primary_btn")
+        ) {
+            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Log as ${guess.suggestedLabel}",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Quick alternative category chips
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (guess.suggestedBucket != TimeBucket.DEEP_FOCUS) {
+                OutlinedButton(
+                    onClick = { onQuickLog(guess, TimeBucket.DEEP_FOCUS, "Work / Study", "STANDALONE_FOCUS") },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Work / Study", fontSize = 12.sp) }
+            }
+            if (guess.suggestedBucket != TimeBucket.LIFE_ROUTINE) {
+                OutlinedButton(
+                    onClick = { onQuickLog(guess, TimeBucket.LIFE_ROUTINE, "Life & Routine", "CUSTOM") },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Life / Routine", fontSize = 12.sp) }
+            }
+            if (guess.suggestedBucket != TimeBucket.SLEEP_RECOVERY) {
+                OutlinedButton(
+                    onClick = { onQuickLog(guess, TimeBucket.SLEEP_RECOVERY, "Rest / Nap", "NAP") },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Rest / Nap", fontSize = 12.sp) }
+            }
+            if (guess.suggestedBucket != TimeBucket.WASTED_LEAK) {
+                OutlinedButton(
+                    onClick = { onQuickLog(guess, TimeBucket.WASTED_LEAK, "Leak / Off-Track", "SCROLLING") },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Leak", fontSize = 12.sp) }
+            }
+            OutlinedButton(
+                onClick = { onEditSplit(guess) },
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("smart_gap_edit_btn")
+            ) { Text("Edit / Split…", fontSize = 12.sp) }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = { onLeaveInvisible(guess) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("smart_gap_leave_invisible_btn")
+            ) {
+                Text(
+                    text = if (isEveningWrapUp) "Done for today" else "Leave invisible",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeuroFlowThemeV2Colors.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun SmartAssistantOverlayHost(
     state: SmartAssistantUiState,
     visible: Boolean,
@@ -1713,15 +1939,28 @@ fun SmartAssistantOverlayHost(
     onFinishBreakTimerEarly: () -> Unit = {},
     onCancelBreakTimer: () -> Unit = {},
     onCompleteEnergyBoosterNudge: (com.neuroflow.app.domain.assistant.EnergyBoosterRecommendation) -> Unit = {},
-    onSnoozeEnergyBoosterNudge: () -> Unit = {}
+    onSnoozeEnergyBoosterNudge: () -> Unit = {},
+    onConfirmProtectedSlot: (PendingProtectedSlotItem) -> Unit = {},
+    onAdjustProtectedSlot: (PendingProtectedSlotItem) -> Unit = {},
+    onSkipProtectedSlot: (PendingProtectedSlotItem) -> Unit = {},
+    onSnoozeProtectedSlot: (PendingProtectedSlotItem) -> Unit = {},
+    onQuickLogGap: (SmartGapGuess, TimeBucket, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onEditSplitGap: (SmartGapGuess) -> Unit = {},
+    onLeaveGapInvisible: (SmartGapGuess, Boolean) -> Unit = { _, _ -> },
+    onDismissGapCatchUp: (SmartGapGuess, Boolean) -> Unit = { _, _ -> }
 ) {
     val dueProposal = state.dueCheckInProposal
     val due = dueProposal?.config ?: state.dueCheckIn
+    val dueSlot = state.dueProtectedSlot
+    val gapCatchUp = state.activeGapCatchUp
     val restCheckIn = state.activeRestCheckIn
     val boosterNudge = state.activeEnergyBoosterNudge
     val nudge = state.activeWellnessNudge
     val hasBreakTimer = state.breakTimer.isActive
-    val hasCard = visible && (hasBreakTimer || due != null || restCheckIn != null || boosterNudge != null || nudge != null)
+    val hasCard = visible && (
+        hasBreakTimer || due != null || dueSlot != null || gapCatchUp != null ||
+            restCheckIn != null || boosterNudge != null || nudge != null
+        )
 
     AnimatedVisibility(
         visible = hasCard,
@@ -1753,12 +1992,31 @@ fun SmartAssistantOverlayHost(
                     defaultBedHour = state.preferences.sleepHour,
                     defaultWakeHour = state.preferences.wakeUpHour
                 )
+            } else if (dueSlot != null && !hasBreakTimer) {
+                ProtectedSlotConfirmationCard(
+                    item = dueSlot,
+                    onConfirm = onConfirmProtectedSlot,
+                    onAdjust = onAdjustProtectedSlot,
+                    onSkip = onSkipProtectedSlot,
+                    onSnooze = onSnoozeProtectedSlot
+                )
             } else if (restCheckIn != null && !hasBreakTimer) {
                 BurnoutRestCheckInCard(
                     proposal = restCheckIn,
                     onLogRestBreak = onLogRestBreak,
                     onStartBreakTimer = onStartBreakTimer,
                     onNotYet = onSnoozeRestCheckIn
+                )
+            } else if (gapCatchUp != null && !hasBreakTimer) {
+                SmartGapCatchUpCard(
+                    guess = gapCatchUp,
+                    isEveningWrapUp = state.isEveningGapWrapUp,
+                    onQuickLog = { g, bucket, label, subtype ->
+                        onQuickLogGap(g, bucket, label, subtype, state.isEveningGapWrapUp)
+                    },
+                    onEditSplit = onEditSplitGap,
+                    onLeaveInvisible = { g -> onLeaveGapInvisible(g, state.isEveningGapWrapUp) },
+                    onDismiss = { g -> onDismissGapCatchUp(g, state.isEveningGapWrapUp) }
                 )
             } else if (boosterNudge != null && !hasBreakTimer) {
                 EnergyBoosterNudgeCard(

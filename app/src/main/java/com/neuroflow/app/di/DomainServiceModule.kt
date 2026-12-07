@@ -73,4 +73,10 @@ abstract class DomainServiceModule {
     abstract fun bindClockTicker(
         impl: com.neuroflow.app.domain.time.DefaultClockTicker
     ): com.neuroflow.app.domain.time.ClockTicker
+
+    @Binds
+    @Singleton
+    abstract fun bindTimeUsageLedgerService(
+        impl: com.neuroflow.app.domain.timeusage.DefaultTimeUsageLedgerService
+    ): com.neuroflow.app.domain.timeusage.TimeUsageLedgerService
 }

@@ -14,6 +14,9 @@ import com.neuroflow.app.data.local.dao.QuickNoteDao
 import com.neuroflow.app.data.local.dao.SleepLogDao
 import com.neuroflow.app.data.local.dao.TaskDao
 import com.neuroflow.app.data.local.dao.TaskMicroStepDao
+import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
+import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
+import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
@@ -62,7 +65,10 @@ class CloudBackupManager @Inject constructor(
     private val quickNoteDao: QuickNoteDao? = null,
     private val focusSessionDao: FocusSessionDao? = null,
     private val database: com.neuroflow.app.data.local.NeuroFlowDatabase? = null,
-    private val eventReminderDao: EventReminderDao? = null
+    private val eventReminderDao: EventReminderDao? = null,
+    private val timeActivityLogDao: TimeActivityLogDao? = null,
+    private val dailyAppUsageSnapshotDao: DailyAppUsageSnapshotDao? = null,
+    private val appCategoryRuleDao: AppCategoryRuleDao? = null
 ) {
 
     // -------------------------------------------------------------------------
@@ -94,6 +100,9 @@ class CloudBackupManager @Inject constructor(
                 val quickNotes = quickNoteDao?.getAll() ?: emptyList()
                 val focusSessions = focusSessionDao?.getAll() ?: emptyList()
                 val eventReminders = eventReminderDao?.observeAllReminders()?.first() ?: emptyList()
+                val timeActivityLogs = timeActivityLogDao?.getAll() ?: emptyList()
+                val dailyAppUsageSnapshots = dailyAppUsageSnapshotDao?.getAll() ?: emptyList()
+                val appCategoryRules = appCategoryRuleDao?.getAll() ?: emptyList()
 
                 val prefs = preferencesDataStore.preferencesFlow.first()
                 val prefsMap = prefs.toBackupMap()
@@ -113,7 +122,10 @@ class CloudBackupManager @Inject constructor(
                     taskMicroSteps = taskMicroSteps,
                     quickNotes = quickNotes,
                     focusSessions = focusSessions,
-                    eventReminders = eventReminders
+                    eventReminders = eventReminders,
+                    timeActivityLogs = timeActivityLogs,
+                    dailyAppUsageSnapshots = dailyAppUsageSnapshots,
+                    appCategoryRules = appCategoryRules
                 )
 
                 firestoreRepo.uploadBackup(uid, payload).fold(
@@ -283,6 +295,15 @@ class CloudBackupManager @Inject constructor(
             payload.eventReminders.forEach { reminder ->
                 runCatching { eventReminderDao?.upsert(reminder); itemCount++ }
             }
+            payload.timeActivityLogs.forEach { log ->
+                runCatching { timeActivityLogDao?.upsert(log); itemCount++ }
+            }
+            payload.dailyAppUsageSnapshots.forEach { snap ->
+                runCatching { dailyAppUsageSnapshotDao?.upsert(snap); itemCount++ }
+            }
+            payload.appCategoryRules.forEach { rule ->
+                runCatching { appCategoryRuleDao?.upsert(rule); itemCount++ }
+            }
 
             return itemCount
         }
@@ -411,6 +432,7 @@ internal fun UserPreferences.toBackupMap(): Map<String, String> = buildMap {
     put("nextUpMlStateJson", nextUpMlStateJson)
     put("dailyWillpowerMoodJson", dailyWillpowerMoodJson)
     put("activeWorkContextPreset", activeWorkContextPreset)
+    put("lastEveningGapWrapUpEpochDay", lastEveningGapWrapUpEpochDay.toString())
 }
 
 // =============================================================================
@@ -537,6 +559,7 @@ internal fun UserPreferences.fromBackupMap(map: Map<String, String>): UserPrefer
         activeWorkContextPreset = str("activeWorkContextPreset")
             ?.takeIf { it.isNotBlank() }
             ?.let { com.neuroflow.app.domain.ml.WorkContextPreset.fromName(it).name }
-            ?: activeWorkContextPreset
+            ?: activeWorkContextPreset,
+        lastEveningGapWrapUpEpochDay = long("lastEveningGapWrapUpEpochDay", lastEveningGapWrapUpEpochDay)
     )
 }

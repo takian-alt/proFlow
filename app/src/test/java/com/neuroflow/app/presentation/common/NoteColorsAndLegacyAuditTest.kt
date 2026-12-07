@@ -32,7 +32,6 @@ class NoteColorsAndLegacyAuditTest {
         "com/neuroflow/app/presentation/common/TimeUtils.kt",
         "com/neuroflow/app/presentation/common/WeeklyPlanUtils.kt",
         "com/neuroflow/app/presentation/common/FrogConfetti.kt",
-        "com/neuroflow/app/presentation/analytics/AnalyticsScreen.kt",
         "com/neuroflow/app/presentation/history/HistoryScreen.kt",
         "com/neuroflow/app/presentation/settings/MEQQuizScreen.kt",
         "com/neuroflow/app/presentation/settings/PriorityWeightsScreen.kt",

@@ -226,13 +226,15 @@ data class UserPreferences(
     val bodyDoublingHaloOnly: Boolean = false,
     val nextUpMlStateJson: String = "",
     val dailyWillpowerMoodJson: String = "",
-    val activeWorkContextPreset: String = "ANYWHERE"
+    val activeWorkContextPreset: String = "ANYWHERE",
+    val lastEveningGapWrapUpEpochDay: Long = 0L
 )
 
 @Singleton
 class UserPreferencesDataStore @Inject constructor(
     private val context: Context,
-    private val protectedSlotDao: com.neuroflow.app.data.local.dao.ProtectedSlotDao? = null
+    private val protectedSlotDao: com.neuroflow.app.data.local.dao.ProtectedSlotDao? = null,
+    private val timeActivityLogDao: com.neuroflow.app.data.local.dao.TimeActivityLogDao? = null
 ) {
     private object Keys {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
@@ -405,6 +407,7 @@ class UserPreferencesDataStore @Inject constructor(
         val NEXT_UP_ML_STATE_JSON = stringPreferencesKey("next_up_ml_state_json")
         val DAILY_WILLPOWER_MOOD_JSON = stringPreferencesKey("daily_willpower_mood_json")
         val ACTIVE_WORK_CONTEXT_PRESET = stringPreferencesKey("active_work_context_preset")
+        val LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY = longPreferencesKey("last_evening_gap_wrap_up_epoch_day")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -586,7 +589,8 @@ class UserPreferencesDataStore @Inject constructor(
             bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false,
             nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
             dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: "",
-            activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE"
+            activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE",
+            lastEveningGapWrapUpEpochDay = prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] ?: 0L
         )
     }
 
@@ -848,7 +852,8 @@ class UserPreferencesDataStore @Inject constructor(
                 bodyDoublingHaloOnly = prefs[Keys.BODY_DOUBLING_HALO_ONLY] ?: false,
                 nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
                 dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: "",
-                activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE"
+                activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE",
+                lastEveningGapWrapUpEpochDay = prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] ?: 0L
             )
             val updated = update(current)
             val nextWakeHour = if (updated.wakeTimeHour != current.wakeTimeHour && updated.wakeUpHour == current.wakeUpHour) {
@@ -1038,6 +1043,7 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.NEXT_UP_ML_STATE_JSON] = updated.nextUpMlStateJson
             prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] = updated.dailyWillpowerMoodJson
             prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] = updated.activeWorkContextPreset
+            prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] = updated.lastEveningGapWrapUpEpochDay
         }
     }
 
@@ -1462,6 +1468,59 @@ class UserPreferencesDataStore @Inject constructor(
                 )
             }
         }
+        // Dual-write non-hydration timed physiological events to Room time_activity_logs anchored [ts - dur, ts].
+        if (type != PhysiologicalEventType.HYDRATION) {
+            val dao = timeActivityLogDao
+            if (dao != null) {
+                val safeDur = durationMinutes.coerceIn(1, 360)
+                val endMs = timestampMillis
+                val startMs = (endMs - safeDur * 60_000L).coerceAtLeast(0L)
+                val epochDay = com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(endMs)
+                val (bucket, label) = when (type) {
+                    PhysiologicalEventType.NAP -> "SLEEP_RECOVERY" to "Power Nap"
+                    PhysiologicalEventType.REST_BREAK -> "SLEEP_RECOVERY" to "Rest Break"
+                    PhysiologicalEventType.WIND_DOWN -> "SLEEP_RECOVERY" to "Wind-Down"
+                    PhysiologicalEventType.WORKOUT -> "LIFE_ROUTINE" to "Workout"
+                    PhysiologicalEventType.SUNLIGHT_WALK -> "LIFE_ROUTINE" to "Sunlight Walk"
+                    PhysiologicalEventType.SNACK -> "LIFE_ROUTINE" to "Snack"
+                    PhysiologicalEventType.MEAL -> "LIFE_ROUTINE" to when (sourceCheckInType?.uppercase()) {
+                        "BREAKFAST" -> "Breakfast"
+                        "LUNCH" -> "Lunch"
+                        "DINNER" -> "Dinner"
+                        else -> "Meal"
+                    }
+                    PhysiologicalEventType.HYDRATION -> "LIFE_ROUTINE" to "Hydration"
+                }
+                val refId = if (!sourceCheckInType.isNullOrBlank()) {
+                    "checkin_${sourceCheckInType.uppercase()}_$epochDay"
+                } else {
+                    "phys_${type.name}_${endMs}"
+                }
+                val existingId = runCatching { dao.getBySourceRefId(refId)?.id }.getOrNull()
+                runCatching {
+                    dao.upsert(
+                        com.neuroflow.app.data.local.entity.TimeActivityLogEntity(
+                            id = existingId ?: java.util.UUID.randomUUID().toString(),
+                            bucket = bucket,
+                            subtype = type.name,
+                            label = label,
+                            startedAt = startMs,
+                            endedAt = endMs,
+                            durationMinutes = safeDur,
+                            source = if (!sourceCheckInType.isNullOrBlank()) {
+                                com.neuroflow.app.data.local.entity.TimeActivityLogEntity.SOURCE_CHECK_IN
+                            } else {
+                                com.neuroflow.app.data.local.entity.TimeActivityLogEntity.SOURCE_MANUAL
+                            },
+                            sourceRefId = refId,
+                            status = com.neuroflow.app.data.local.entity.TimeActivityLogEntity.STATUS_LOGGED,
+                            createdAt = System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
     }
 
     suspend fun updatePhysiologicalEventTimestamp(
@@ -1733,6 +1792,9 @@ class UserPreferencesDataStore @Inject constructor(
                 stimulantLogsJson = updatedStimJson
             )
         }
+        runCatching {
+            timeActivityLogDao?.deleteBySourceRefId("checkin_${type.name.uppercase()}_$epochDay")
+        }
     }
 
     suspend fun recordHydrationDrink(
@@ -1861,6 +1923,53 @@ class UserPreferencesDataStore @Inject constructor(
                 nextRestCheckInAllowedAtMillis = 0L,
                 lastWellnessNudgeDismissedAtMillis = completedAtMillis
             )
+        }
+        val dao = timeActivityLogDao
+        if (dao != null) {
+            val endMs = completedAtMillis
+            val startMs = (endMs - safeDuration * 60_000L).coerceAtLeast(0L)
+            val refId = "rest_${completedAtMillis}_${safeDuration}"
+            val existingId = runCatching { dao.getBySourceRefId(refId)?.id }.getOrNull()
+            runCatching {
+                dao.upsert(
+                    com.neuroflow.app.data.local.entity.TimeActivityLogEntity(
+                        id = existingId ?: java.util.UUID.randomUUID().toString(),
+                        bucket = "SLEEP_RECOVERY",
+                        subtype = "REST_BREAK",
+                        label = "Rest Break",
+                        startedAt = startMs,
+                        endedAt = endMs,
+                        durationMinutes = safeDuration,
+                        source = if (source == com.neuroflow.app.domain.assistant.RestBreakSource.BREAK_TIMER) {
+                            com.neuroflow.app.data.local.entity.TimeActivityLogEntity.SOURCE_BREAK_TIMER
+                        } else {
+                            com.neuroflow.app.data.local.entity.TimeActivityLogEntity.SOURCE_CHECK_IN
+                        },
+                        sourceRefId = refId,
+                        status = com.neuroflow.app.data.local.entity.TimeActivityLogEntity.STATUS_LOGGED,
+                        createdAt = System.currentTimeMillis(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun markEveningGapWrapUpShown(epochDay: Long) {
+        updatePreferences { prefs ->
+            prefs.copy(lastEveningGapWrapUpEpochDay = maxOf(prefs.lastEveningGapWrapUpEpochDay, epochDay))
+        }
+    }
+
+    suspend fun updateDistractingPackage(packageName: String, isDistracting: Boolean) {
+        if (packageName.isBlank()) return
+        updatePreferences { prefs ->
+            val updated = if (isDistracting) {
+                prefs.distractingPackages + packageName
+            } else {
+                prefs.distractingPackages - packageName
+            }
+            prefs.copy(distractingPackages = updated)
         }
     }
 

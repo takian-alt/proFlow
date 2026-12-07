@@ -36,6 +36,12 @@ import com.neuroflow.app.feature.hyperfocus.data.GateRequestEntity
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionDao
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionEntity
 import com.neuroflow.app.domain.model.StepByStepPlanCodec
+import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
+import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
+import com.neuroflow.app.data.local.dao.TimeActivityLogDao
+import com.neuroflow.app.data.local.entity.AppCategoryRuleEntity
+import com.neuroflow.app.data.local.entity.DailyAppUsageSnapshotEntity
+import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.feature.hyperfocus.data.UnlockCodeDao
 import com.neuroflow.app.feature.hyperfocus.data.UnlockCodeEntity
 
@@ -565,6 +571,66 @@ val MIGRATION_30_31 = object : Migration(30, 31) {
     }
 }
 
+val MIGRATION_31_32 = object : Migration(31, 32) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `time_activity_logs` (
+                `id` TEXT NOT NULL,
+                `bucket` TEXT NOT NULL,
+                `subtype` TEXT NOT NULL,
+                `label` TEXT NOT NULL,
+                `packageName` TEXT,
+                `overrideAutoSnapshot` INTEGER NOT NULL,
+                `startedAt` INTEGER NOT NULL,
+                `endedAt` INTEGER NOT NULL,
+                `durationMinutes` INTEGER NOT NULL,
+                `source` TEXT NOT NULL,
+                `sourceRefId` TEXT,
+                `status` TEXT NOT NULL,
+                `notes` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_activity_logs_startedAt` ON `time_activity_logs` (`startedAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_activity_logs_endedAt` ON `time_activity_logs` (`endedAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_activity_logs_sourceRefId` ON `time_activity_logs` (`sourceRefId`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `daily_app_usage_snapshots` (
+                `id` TEXT NOT NULL,
+                `epochDay` INTEGER NOT NULL,
+                `packageName` TEXT NOT NULL,
+                `appLabel` TEXT NOT NULL,
+                `bucket` TEXT NOT NULL,
+                `totalDurationMinutes` INTEGER NOT NULL,
+                `peakWindowMinutes` INTEGER NOT NULL,
+                `intervalsJson` TEXT NOT NULL,
+                `syncedAtMillis` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_daily_app_usage_snapshots_epochDay` ON `daily_app_usage_snapshots` (`epochDay`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `app_category_rules` (
+                `packageName` TEXT NOT NULL,
+                `appLabel` TEXT NOT NULL,
+                `bucket` TEXT NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`packageName`)
+            )
+            """.trimIndent()
+        )
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -582,9 +648,12 @@ val MIGRATION_30_31 = object : Migration(30, 31) {
         FocusSessionEntity::class,
         QuickNoteEntity::class,
         ProtectedSlotEntity::class,
-        EventReminderEntity::class
+        EventReminderEntity::class,
+        TimeActivityLogEntity::class,
+        DailyAppUsageSnapshotEntity::class,
+        AppCategoryRuleEntity::class
     ],
-    version = 31,
+    version = 32,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -605,4 +674,7 @@ abstract class NeuroFlowDatabase : RoomDatabase() {
     abstract fun quickNoteDao(): QuickNoteDao
     abstract fun protectedSlotDao(): ProtectedSlotDao
     abstract fun eventReminderDao(): EventReminderDao
+    abstract fun timeActivityLogDao(): TimeActivityLogDao
+    abstract fun dailyAppUsageSnapshotDao(): DailyAppUsageSnapshotDao
+    abstract fun appCategoryRuleDao(): AppCategoryRuleDao
 }

@@ -5,13 +5,18 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.entity.AppCategoryRuleEntity
+import com.neuroflow.app.data.local.entity.DailyAppUsageSnapshotEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.data.local.entity.resolveScheduledEpochMillis
 import com.neuroflow.app.data.repository.GoalRepository
 import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.TaskRepository
+import com.neuroflow.app.data.repository.TimeActivityLogRepository
 import com.neuroflow.app.data.repository.UlyssesContractRepository
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
+import com.neuroflow.app.data.usage.DailyAppUsageSyncService
 import com.neuroflow.app.domain.assistant.SmartAssistantBriefEngine
 import com.neuroflow.app.domain.assistant.SmartAssistantBriefModel
 import com.neuroflow.app.domain.engine.AnalyticsEngine
@@ -23,6 +28,18 @@ import com.neuroflow.app.domain.scheduler.BehavioralInsightsEngine
 import com.neuroflow.app.domain.service.ChronotypeProfile
 import com.neuroflow.app.domain.service.CircadianEnergyService
 import com.neuroflow.app.domain.service.DefaultCircadianEnergyService
+import com.neuroflow.app.domain.timeusage.DefaultTimeUsageLedgerService
+import com.neuroflow.app.domain.timeusage.PendingProtectedSlotItem
+import com.neuroflow.app.domain.timeusage.SavedTimeBlockRequest
+import com.neuroflow.app.domain.timeusage.SmartGapGuess
+import com.neuroflow.app.domain.timeusage.TimeBlockPersistenceCoordinator
+import com.neuroflow.app.domain.timeusage.TimeBucket
+import com.neuroflow.app.domain.timeusage.TimeRangePreset
+import com.neuroflow.app.domain.timeusage.TimeRangeSelection
+import com.neuroflow.app.domain.timeusage.TimeUsageIntelligenceEngine
+import com.neuroflow.app.domain.timeusage.TimeUsageLedgerService
+import com.neuroflow.app.domain.timeusage.TimeUsageReport
+import com.neuroflow.app.domain.timeusage.formatDurationBrief
 import com.neuroflow.app.presentation.v2.focus.service.FocusService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +80,13 @@ data class InsightsUiStateV2(
     val plainEnglishTakeaways: List<String> = emptyList(),
     val plainEnglishEstimationNote: String = "",
     val assistantBrief: SmartAssistantBriefModel = SmartAssistantBriefModel(),
+    val selectedRange: TimeRangeSelection = TimeRangeSelection(),
+    val timeUsageReport: TimeUsageReport = TimeUsageReport(),
+    val allTasks: List<TaskEntity> = emptyList(),
+    val appUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
+    val appCategoryRules: List<AppCategoryRuleEntity> = emptyList(),
+    val recentActivityLogs: List<TimeActivityLogEntity> = emptyList(),
+    val feedbackMessage: String? = null,
     val isLoading: Boolean = true
 )
 
@@ -77,11 +101,138 @@ class InsightsViewModelV2 @Inject constructor(
     private val sleepTelemetryRepository: SleepTelemetryRepository? = null,
     private val geminiAiOnlineService: com.neuroflow.app.domain.service.GeminiAiOnlineService = com.neuroflow.app.domain.service.DefaultGeminiAiOnlineService(),
     private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null,
-    private val goalRepository: GoalRepository? = null
+    private val goalRepository: GoalRepository? = null,
+    private val timeActivityLogRepository: TimeActivityLogRepository? = null,
+    private val timeUsageLedgerService: TimeUsageLedgerService = DefaultTimeUsageLedgerService(),
+    private val dailyAppUsageSyncService: DailyAppUsageSyncService? = null,
+    private val timeBlockPersistenceCoordinator: TimeBlockPersistenceCoordinator? = null
 ) : ViewModel() {
 
     private val _isCalibratingCoach = MutableStateFlow(false)
     val isCalibratingCoach: StateFlow<Boolean> = _isCalibratingCoach.asStateFlow()
+
+    private val _selectedRange = MutableStateFlow(TimeRangeSelection())
+    val selectedRange: StateFlow<TimeRangeSelection> = _selectedRange.asStateFlow()
+
+    private val _feedbackMessage = MutableStateFlow<String?>(null)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { timeActivityLogRepository?.backfillLegacyJsonIfNeeded() }
+            runCatching { dailyAppUsageSyncService?.syncRecentDays(lookbackDays = 7, forceToday = false) }
+        }
+    }
+
+    fun refreshUsageIfNeeded(forceToday: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dailyAppUsageSyncService?.syncRecentDays(lookbackDays = 7, forceToday = forceToday) }
+        }
+    }
+
+    fun setRangePreset(preset: TimeRangePreset) {
+        _selectedRange.update { current ->
+            current.copy(
+                preset = preset,
+                customEpochDay = if (preset == TimeRangePreset.CUSTOM_DATE) current.customEpochDay else null
+            )
+        }
+    }
+
+    fun selectCustomDate(epochDay: Long) {
+        _selectedRange.update {
+            it.copy(preset = TimeRangePreset.CUSTOM_DATE, customEpochDay = epochDay)
+        }
+    }
+
+    fun setPastDaysCount(days: Int) {
+        _selectedRange.update {
+            it.copy(
+                preset = TimeRangePreset.PAST_X_DAYS,
+                pastDaysCount = days.coerceIn(2, 365)
+            )
+        }
+    }
+
+    fun confirmProtectedSlot(item: PendingProtectedSlotItem) {
+        viewModelScope.launch {
+            timeActivityLogRepository?.confirmProtectedSlot(item)
+            _feedbackMessage.value = "Logged ${item.slot.label.ifBlank { item.mappedBucket.displayName }} (${formatDurationBrief(item.slot.durationMinutes)})"
+        }
+    }
+
+    fun skipProtectedSlot(item: PendingProtectedSlotItem) {
+        viewModelScope.launch {
+            timeActivityLogRepository?.skipProtectedSlot(item)
+            _feedbackMessage.value = "Skipped ${item.slot.label.ifBlank { "slot" }} for today"
+        }
+    }
+
+    fun classifyApp(packageName: String, appLabel: String, bucketCode: String) {
+        viewModelScope.launch {
+            timeActivityLogRepository?.classifyApp(packageName, appLabel, bucketCode)
+            val label = when (bucketCode) {
+                TimeBucket.DEEP_FOCUS.code -> "Deep Focus"
+                TimeBucket.LIFE_ROUTINE.code -> "Life & Routine"
+                TimeBucket.WASTED_LEAK.code -> "Wasted / Leak"
+                else -> "Ignored"
+            }
+            _feedbackMessage.value = "$appLabel → $label"
+        }
+    }
+
+    fun quickTagGap(guess: SmartGapGuess) {
+        viewModelScope.launch {
+            val epochDay = Instant.ofEpochMilli(guess.gapEndMillis).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+            timeActivityLogRepository?.logGapCatchUp(
+                epochDay = epochDay,
+                gapStartMillis = guess.gapStartMillis,
+                gapEndMillis = guess.gapEndMillis,
+                bucket = guess.suggestedBucket,
+                label = guess.suggestedLabel,
+                subtype = guess.suggestedSubtype
+            )
+            _feedbackMessage.value = "Tagged ${formatDurationBrief(guess.durationMinutes)} as ${guess.suggestedLabel}"
+        }
+    }
+
+    fun saveTimeBlock(request: SavedTimeBlockRequest) {
+        viewModelScope.launch {
+            val msg = timeBlockPersistenceCoordinator?.saveTimeBlock(request)
+                ?: "Saved ${formatDurationBrief(request.durationMinutes)}"
+            _feedbackMessage.value = msg
+        }
+    }
+
+    fun deleteTimeBlock(editLogId: String?, editSessionId: String?) {
+        viewModelScope.launch {
+            val msg = timeBlockPersistenceCoordinator?.deleteTimeBlock(editLogId, editSessionId)
+                ?: "Time block deleted"
+            _feedbackMessage.value = msg
+        }
+    }
+
+    fun confirmEstimatedSleep(startMillis: Long, endMillis: Long) {
+        saveTimeBlock(
+            SavedTimeBlockRequest(
+                bucket = TimeBucket.SLEEP_RECOVERY,
+                subtype = "NIGHT_SLEEP",
+                label = "Night Sleep",
+                startedAt = startMillis,
+                endedAt = endMillis
+            )
+        )
+    }
+
+    fun resetEstimationData() {
+        viewModelScope.launch {
+            taskRepository.resetEstimationErrors()
+            _feedbackMessage.value = "Estimation calibration data reset"
+        }
+    }
+
+    fun clearFeedbackMessage() {
+        _feedbackMessage.value = null
+    }
 
     fun calibrateAiCoach() {
         viewModelScope.launch {
@@ -89,7 +240,30 @@ class InsightsViewModelV2 @Inject constructor(
             try {
                 val prefs = preferencesDataStore.preferencesFlow.first()
                 val allTasks = taskRepository.getAllTasks()
+                val allSessions = sessionRepository.getAllSessions()
+                val sleepLogs = sleepTelemetryRepository?.observeAllSleepLogs()?.first().orEmpty()
+                val allGoals = goalRepository?.observeAll()?.first().orEmpty()
+                val activityLogs = timeActivityLogRepository?.getAllLogs().orEmpty()
+                val snapshots = timeActivityLogRepository?.observeAllSnapshots()?.first().orEmpty()
+                val rules = timeActivityLogRepository?.observeAllAppRules()?.first().orEmpty()
                 val metrics = computeSmapeAndCircadianDensity(allTasks, prefs)
+
+                val report7d = timeUsageLedgerService.computeReport(
+                    selection = TimeRangeSelection(TimeRangePreset.SEVEN_DAYS),
+                    nowMillis = System.currentTimeMillis(),
+                    zoneId = ZoneId.systemDefault(),
+                    tasks = allTasks,
+                    goals = allGoals,
+                    timeSessions = allSessions,
+                    sleepLogs = sleepLogs,
+                    activityLogs = activityLogs,
+                    appUsageSnapshots = snapshots,
+                    appCategoryRules = rules,
+                    protectedSlots = prefs.protectedTimeSlots,
+                    prefs = prefs,
+                    weightedSmape = metrics.weightedSmape,
+                    smapeGrade = metrics.smapeGrade
+                )
 
                 val telemetryJson = org.json.JSONObject().apply {
                     put("completionRatePercent", if (allTasks.isNotEmpty()) (allTasks.count { it.completedAt != null } * 100 / allTasks.size) else 0)
@@ -98,6 +272,7 @@ class InsightsViewModelV2 @Inject constructor(
                     put("focusHours7d", metrics.focusHours7d)
                     put("circadianPeakStart", prefs.peakEnergyStart)
                     put("circadianPeakEnd", prefs.peakEnergyEnd)
+                    put("timeUsage7d", TimeUsageIntelligenceEngine.buildTimeUsage7dJson(report7d))
                 }.toString()
 
                 val deletedJson = prefs.recentlyDeletedTasksJson.ifBlank { "[]" }
@@ -146,11 +321,32 @@ class InsightsViewModelV2 @Inject constructor(
         }
     }
 
+    private data class TimeUsageSourcesBundle(
+        val selection: TimeRangeSelection = TimeRangeSelection(),
+        val activityLogs: List<TimeActivityLogEntity> = emptyList(),
+        val snapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
+        val appRules: List<AppCategoryRuleEntity> = emptyList(),
+        val feedbackMessage: String? = null
+    )
+
+    private val timeUsageSourcesFlow = combine(
+        _selectedRange,
+        (timeActivityLogRepository?.observeAllLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+        (timeActivityLogRepository?.observeAllSnapshots() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+        (timeActivityLogRepository?.observeAllAppRules() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) },
+        _feedbackMessage
+    ) { selection, logs, snapshots, rules, msg ->
+        TimeUsageSourcesBundle(selection, logs, snapshots, rules, msg)
+    }
+
     val uiState: StateFlow<InsightsUiStateV2> = combine(
         taskRepository.observeAll(),
         sessionRepository.observeAll(),
         preferencesDataStore.preferencesFlow,
-        contractRepository.observeActive(),
+        combine(
+            contractRepository.observeActive(),
+            timeUsageSourcesFlow
+        ) { contracts, tu -> contracts to tu },
         combine(
             sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList()),
             goalRepository?.observeAll() ?: flowOf(emptyList()),
@@ -159,9 +355,10 @@ class InsightsViewModelV2 @Inject constructor(
         ) { sleepLogs, allGoals, activeFocus, _ ->
             Triple(sleepLogs, allGoals, activeFocus)
         }
-    ) { allTasks, allSessions, prefs, activeContracts, liveBundle ->
+    ) { allTasks, allSessions, prefs, (activeContracts, timeUsageBundle), liveBundle ->
         val (sleepLogs, allGoals, activeFocus) = liveBundle
         val now = System.currentTimeMillis()
+        val zoneId = ZoneId.systemDefault()
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
@@ -210,7 +407,7 @@ class InsightsViewModelV2 @Inject constructor(
                 task.resolveScheduledEpochMillis()
             } else null
             val taskHour = timestamp?.let {
-                java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).hour
+                Instant.ofEpochMilli(it).atZone(zoneId).hour
             }
             when {
                 taskHour == null -> false
@@ -228,7 +425,6 @@ class InsightsViewModelV2 @Inject constructor(
             (((totalMinutes - penaltyMinutes).coerceAtLeast(0.0) / totalMinutes) * 100).toInt().coerceIn(30, 99)
         } else 95
 
-        // Calculate continuous Borbély circadian snapshot & energyUi
         val (circadianSnapshot, energyUi) = computeEnergyUiState(
             circadianEnergyService = circadianEnergyService,
             sleepTelemetryRepository = sleepTelemetryRepository,
@@ -237,7 +433,6 @@ class InsightsViewModelV2 @Inject constructor(
             nowMillis = now
         )
 
-        val zoneId = ZoneId.systemDefault()
         val todayLocalDate = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
         val latestSleep = sleepLogs
             .filter { it.endAt <= now + 3_600_000L && it.durationMinutes in 60..960 }
@@ -275,37 +470,54 @@ class InsightsViewModelV2 @Inject constructor(
             appSwitchesToday = appSwitches
         )
 
-        // Compute full AnalyticsSummary with real sessions off the main thread
         val analyticsSummary = AnalyticsEngine.buildSummary(
             allTasks = allTasks,
             allSessions = allSessions,
             prefs = prefs
         )
         val planningCalibrationFactor = AnalyticsEngine.PlanningCalibration.from(allTasks).globalFactor
+        val weightedSmape = AnalyticsEngine.computeWeightedSmape(allTasks)
+        val smapeGrade = AnalyticsEngine.mapeGrade(weightedSmape)
 
-        // Behavioral interventions
+        val timeUsageReport = timeUsageLedgerService.computeReport(
+            selection = timeUsageBundle.selection,
+            nowMillis = now,
+            zoneId = zoneId,
+            tasks = allTasks,
+            goals = allGoals,
+            timeSessions = allSessions,
+            sleepLogs = sleepLogs,
+            activityLogs = timeUsageBundle.activityLogs,
+            appUsageSnapshots = timeUsageBundle.snapshots,
+            appCategoryRules = timeUsageBundle.appRules,
+            protectedSlots = prefs.protectedTimeSlots,
+            prefs = prefs,
+            activeFocusSession = activeFocus,
+            weightedSmape = weightedSmape,
+            smapeGrade = smapeGrade,
+            planningCalibrationFactor = planningCalibrationFactor
+        )
+
         val interventions = mutableListOf<String>()
         val pressure = energyUi.sleepPressurePoints
         val zone = energyUi.fatigueZone
 
         when (zone) {
             FatigueZone.CRITICAL, FatigueZone.HIGH -> {
-                interventions.add("⚠️ Process S Sleep Pressure is critical ($pressure pts). Adenosine accumulation is impairing working memory. Prioritize sleep or 20m Non-Sleep Deep Rest (NSDR).")
+                interventions.add("Process S Sleep Pressure is high ($pressure pts). Prioritize sleep or a 20m recovery break.")
             }
             FatigueZone.MODERATE -> {
-                interventions.add("☕ Moderate cognitive fatigue detected. Shift to structured low-effort tasks or take a 10m movement break.")
+                interventions.add("Moderate cognitive fatigue detected. Shift to structured low-effort tasks or take a 10m walk.")
             }
             FatigueZone.RESTED -> {
-                interventions.add("⚡ High neurochemical capacity available. Excellent window for deep focus, creative breakthroughs, and Frogs.")
+                interventions.add("High neurochemical capacity available. Ideal window for deep focus and Frogs.")
             }
         }
-
         if (appSwitches > 5) {
-            interventions.add("📱 Context-switching penalty: $appSwitches app switches today. Consider parking intrusive thoughts in the Thought Parking Lot to maintain flow state.")
+            interventions.add("Context-switching penalty: $appSwitches app switches today.")
         }
-
         if (frogsToday > 0) {
-            interventions.add("🐸 Frogs conquered today: $frogsToday! Dopamine pathways are primed for sustained momentum.")
+            interventions.add("Frogs conquered today: $frogsToday.")
         }
 
         fun formatHour12(hour: Int): String {
@@ -325,7 +537,7 @@ class InsightsViewModelV2 @Inject constructor(
             takeaways.add(directive)
         } else {
             takeaways.add(
-                "Your strongest focus window is ${formatHour12(peakStart)}–${formatHour12(peakEnd)}. Save demanding work for then and batch quick admin tasks outside it."
+                "Your strongest focus window is ${formatHour12(peakStart)}–${formatHour12(peakEnd)}. Save demanding work for then."
             )
         }
         when (zone) {
@@ -340,7 +552,7 @@ class InsightsViewModelV2 @Inject constructor(
             }
         }
         if (frogsToday > 0) {
-            takeaways.add("Nice momentum: you already finished $frogsToday top-priority Frog${if (frogsToday == 1) "" else "s"} today.")
+            takeaways.add("Nice momentum: you finished $frogsToday top-priority Frog${if (frogsToday == 1) "" else "s"} today.")
         } else if (appSwitches > 5) {
             takeaways.add("Lots of app switching today ($appSwitches switches) — try a short 15-minute distraction-free sprint.")
         }
@@ -378,6 +590,13 @@ class InsightsViewModelV2 @Inject constructor(
             plainEnglishTakeaways = takeaways.take(3),
             plainEnglishEstimationNote = estimationNote,
             assistantBrief = assistantBrief,
+            selectedRange = timeUsageBundle.selection,
+            timeUsageReport = timeUsageReport,
+            allTasks = allTasks,
+            appUsageSnapshots = timeUsageBundle.snapshots,
+            appCategoryRules = timeUsageBundle.appRules,
+            recentActivityLogs = timeUsageBundle.activityLogs,
+            feedbackMessage = timeUsageBundle.feedbackMessage,
             isLoading = false
         )
     }
@@ -432,7 +651,7 @@ class InsightsViewModelV2 @Inject constructor(
                 task.scheduledTime != null -> {
                     val epoch = task.resolveScheduledEpochMillis()
                     epoch?.let {
-                        java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).hour
+                        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).hour
                     } ?: ((task.scheduledTime / 3600_000L) % 24).toInt()
                 }
                 else -> {

@@ -1,11 +1,13 @@
 package com.neuroflow.app.presentation.v2.insights
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,7 +19,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.*
@@ -42,6 +43,10 @@ import com.neuroflow.app.domain.assistant.CheckInLogType
 import com.neuroflow.app.domain.assistant.DailyLogbookEntry
 import com.neuroflow.app.domain.assistant.SmartAssistantCodecs
 import com.neuroflow.app.domain.model.FatigueZone
+import com.neuroflow.app.domain.timeusage.InsightAction
+import com.neuroflow.app.domain.timeusage.LedgerBlockRef
+import com.neuroflow.app.presentation.common.LogTimeBlockPrefill
+import com.neuroflow.app.presentation.common.LogTimeBlockSheet
 import com.neuroflow.app.presentation.common.UlyssesContractSheet
 import com.neuroflow.app.presentation.v2.assistant.SmartAssistantViewModel
 import com.neuroflow.app.presentation.v2.assistant.SmartCheckInPopupCard
@@ -50,16 +55,23 @@ import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
+private enum class VaultTabMode {
+    TIME_USAGE,
+    BRIEF_AND_LOGBOOK
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InsightsScreenV2(
     onNavigateToMEQ: () -> Unit = {},
     onNavigateToSleepLogs: () -> Unit = {},
-    onNavigateToAnalytics: () -> Unit = {},
     onNavigateToHistory: () -> Unit = {},
     onNavigateToIdentity: () -> Unit = {},
     onNavigateToNotes: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
+    onStartDoorwayFocus: (String) -> Unit = {},
+    onOpenHyperFocus: () -> Unit = {},
+    onStartBreakTimer: (Int) -> Unit = {},
     viewModel: InsightsViewModelV2 = hiltViewModel(),
     smartAssistantViewModel: SmartAssistantViewModel = hiltViewModel()
 ) {
@@ -68,12 +80,43 @@ fun InsightsScreenV2(
     val metrics by viewModel.insightsMetricsFlow.collectAsState()
     val assistantState by smartAssistantViewModel.uiState.collectAsState()
 
+    var selectedTabName by rememberSaveable { mutableStateOf(VaultTabMode.TIME_USAGE.name) }
+    val selectedTab = remember(selectedTabName) {
+        runCatching { VaultTabMode.valueOf(selectedTabName) }.getOrDefault(VaultTabMode.TIME_USAGE)
+    }
+
     var showUlyssesSheet by remember { mutableStateOf(false) }
     var showAdvancedScience by rememberSaveable { mutableStateOf(false) }
     var editingLogType by remember { mutableStateOf<CheckInLogType?>(null) }
+    var activeLogBlockPrefill by remember { mutableStateOf<LogTimeBlockPrefill?>(null) }
+    var showCalibrationDetails by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val workManager = remember(context) { viewModel.workManager ?: WorkManager.getInstance(context) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshUsageIfNeeded()
+    }
+
+    LaunchedEffect(state.feedbackMessage) {
+        val msg = state.feedbackMessage
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.clearFeedbackMessage()
+        }
+    }
+
+    val hasPendingCheckIn = remember(assistantState.todayLogbook) {
+        assistantState.todayLogbook.any { it.status == CheckInDailyStatus.PENDING }
+    }
+
+    // Smart default gap when tapping "+ Log" with no prefill
+    val smartDefaultGap = remember(state.timeUsageReport) {
+        state.timeUsageReport.ribbonSegments
+            .filter { it.sourceRef is LedgerBlockRef.InvisibleGap && it.durationMinutes >= 20 }
+            .maxByOrNull { it.durationMinutes }
+            ?.let { it.startMillis to it.endMillis }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background
@@ -90,7 +133,7 @@ fun InsightsScreenV2(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -102,7 +145,11 @@ fun InsightsScreenV2(
                         color = NeuroFlowThemeV2Colors.TextPrimary
                     )
                     Text(
-                        text = "Daily brief, check-in logbook & records",
+                        text = if (selectedTab == VaultTabMode.TIME_USAGE) {
+                            "Time usage ledger & leak intelligence"
+                        } else {
+                            "Daily brief, check-in logbook & records"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = NeuroFlowThemeV2Colors.TextSecondary
                     )
@@ -152,160 +199,234 @@ fun InsightsScreenV2(
                 }
             }
 
-            // 2. Smart Assistant Daily Brief (Plain-English, actionable)
-            VaultDailyBriefCard(
-                state = state,
-                isCalibrating = isCalibrating,
-                onRefreshCoach = { viewModel.calibrateAiCoach() }
-            )
-
-            // 3. Interactive Today's Check-In Logbook + Water Counter
-            VaultTodayLogbookCard(
-                entries = assistantState.todayLogbook,
-                hydrationCount = assistantState.todayHydrationCount,
-                onEntryClick = { editingLogType = it },
-                onAddWater = { smartAssistantViewModel.logHydrationDrink() },
-                onCustomizeSchedule = onNavigateToSettings
-            )
-
-            // 4. Quick Records Row (Quick Notes + Completed History)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                VaultQuickRecordTile(
-                    title = "Quick Notes",
-                    subtitle = "Ideas & parked thoughts",
-                    icon = Icons.AutoMirrored.Filled.Notes,
-                    accent = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                    testTag = "vault_quick_notes_card",
-                    onClick = onNavigateToNotes,
-                    modifier = Modifier.weight(1f)
-                )
-                VaultQuickRecordTile(
-                    title = "Completed",
-                    subtitle = "${state.totalTasksCompletedToday} done today",
-                    icon = Icons.Default.History,
-                    accent = NeuroFlowThemeV2Colors.SageGreen,
-                    testTag = "vault_completed_history_card",
-                    onClick = onNavigateToHistory,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // 5. This Week Progress Card (Glanceable + plain-English calibration note)
-            VaultWeeklyProgressCard(
-                state = state,
-                metrics = metrics
-            )
-
-            // 6. Collapsible "Advanced Science & Focus Tools" Drawer (Closed by Default)
+            // 2. Calm 2-Mode Segmented Switcher (Time Usage | Brief & Logbook)
             Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = NeuroFlowThemeV2Colors.SlateSurface,
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = NeuroFlowThemeV2Colors.SlateSurface,
-                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
+                    .padding(horizontal = 16.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { showAdvancedScience = !showAdvancedScience }
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("vault_advanced_science_toggle"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    VaultSegmentButton(
+                        label = "Time Usage",
+                        selected = selectedTab == VaultTabMode.TIME_USAGE,
+                        showDot = false,
+                        testTag = "vault_tab_time_usage",
+                        onClick = { selectedTabName = VaultTabMode.TIME_USAGE.name },
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Psychology,
-                            contentDescription = null,
-                            tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Advanced Science & Focus Tools",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = NeuroFlowThemeV2Colors.TextPrimary
-                            )
-                            Text(
-                                text = "Borbély curves, heatmap, sMAPE, contracts & affirmations",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NeuroFlowThemeV2Colors.TextTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = if (showAdvancedScience) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (showAdvancedScience) "Collapse advanced tools" else "Expand advanced tools",
-                        tint = NeuroFlowThemeV2Colors.TextSecondary
+                    )
+                    VaultSegmentButton(
+                        label = "Brief & Logbook",
+                        selected = selectedTab == VaultTabMode.BRIEF_AND_LOGBOOK,
+                        showDot = hasPendingCheckIn && selectedTab != VaultTabMode.BRIEF_AND_LOGBOOK,
+                        testTag = "vault_tab_brief_logbook",
+                        onClick = { selectedTabName = VaultTabMode.BRIEF_AND_LOGBOOK.name },
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            AnimatedVisibility(visible = showAdvancedScience) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    BorbelyTwoProcessDeepDiveCard(
+            // 3. Active Mode Content
+            when (selectedTab) {
+                VaultTabMode.TIME_USAGE -> {
+                    VaultTimeUsageTab(
+                        report = state.timeUsageReport,
+                        selection = state.selectedRange,
+                        onSelectPreset = { viewModel.setRangePreset(it) },
+                        onSelectCustomDate = { viewModel.selectCustomDate(it) },
+                        onSelectPastDaysCount = { viewModel.setPastDaysCount(it) },
+                        onOpenLogSheet = { prefill -> activeLogBlockPrefill = prefill },
+                        onConfirmProtectedSlot = { viewModel.confirmProtectedSlot(it) },
+                        onSkipProtectedSlot = { viewModel.skipProtectedSlot(it) },
+                        onClassifyApp = { pkg, label, bucket -> viewModel.classifyApp(pkg, label, bucket) },
+                        onQuickTagGap = { viewModel.quickTagGap(it) },
+                        onConfirmEstimatedSleep = { s, e -> viewModel.confirmEstimatedSleep(s, e) },
+                        onOpenCalibrationDetails = { showCalibrationDetails = true },
+                        onInsightAction = { action ->
+                            when (action) {
+                                is InsightAction.StartDoorwayFocus -> onStartDoorwayFocus(action.taskId)
+                                is InsightAction.OpenHyperFocus -> onOpenHyperFocus()
+                                is InsightAction.StartBreakTimer -> onStartBreakTimer(action.minutes)
+                                is InsightAction.OpenCalibrationDetails -> showCalibrationDetails = true
+                                else -> Unit
+                            }
+                        }
+                    )
+                }
+
+                VaultTabMode.BRIEF_AND_LOGBOOK -> {
+                    VaultDailyBriefCard(
                         state = state,
-                        onNavigateToMEQ = onNavigateToMEQ,
-                        onNavigateToSleepLogs = onNavigateToSleepLogs
+                        isCalibrating = isCalibrating,
+                        onRefreshCoach = { viewModel.calibrateAiCoach() }
                     )
-                    CircadianSynchronyAndEfficiencyRow(state = state)
-                    val effPeakStart = if (state.preferences.effectivePeakStart in 0..23) state.preferences.effectivePeakStart else state.preferences.peakEnergyStart.coerceIn(0, 23)
-                    val effPeakEnd = if (state.preferences.effectivePeakEnd in 0..23) state.preferences.effectivePeakEnd else state.preferences.peakEnergyEnd.coerceIn(0, 23)
-                    CircadianDensityHeatmapCard(
-                        density = metrics.hourlyDensity,
-                        peakStart = effPeakStart,
-                        peakEnd = effPeakEnd
+
+                    VaultTodayLogbookCard(
+                        entries = assistantState.todayLogbook,
+                        hydrationCount = assistantState.todayHydrationCount,
+                        onEntryClick = { editingLogType = it },
+                        onAddWater = { smartAssistantViewModel.logHydrationDrink() },
+                        onCustomizeSchedule = onNavigateToSettings
                     )
-                    VelocityAndAccuracyCard(
-                        velocity7d = metrics.velocity7d,
-                        velocity30d = metrics.velocity30d,
-                        focusHours7d = metrics.focusHours7d,
-                        focusHours30d = metrics.focusHours30d,
-                        weightedSmape = metrics.weightedSmape,
-                        smapeGrade = metrics.smapeGrade,
-                        planningCalibrationFactor = state.planningCalibrationFactor,
-                        underestimatedPct = state.analyticsSummary?.underestimatedPct ?: 0f,
-                        overestimatedPct = state.analyticsSummary?.overestimatedPct ?: 0f
-                    )
-                    CognitiveFrictionRadarCard(state = state)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        VaultQuickRecordTile(
+                            title = "Quick Notes",
+                            subtitle = "Ideas & parked thoughts",
+                            icon = Icons.AutoMirrored.Filled.Notes,
+                            accent = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                            testTag = "vault_quick_notes_card",
+                            onClick = onNavigateToNotes,
+                            modifier = Modifier.weight(1f)
+                        )
+                        VaultQuickRecordTile(
+                            title = "Completed",
+                            subtitle = "${state.totalTasksCompletedToday} done today",
+                            icon = Icons.Default.History,
+                            accent = NeuroFlowThemeV2Colors.SageGreen,
+                            testTag = "vault_completed_history_card",
+                            onClick = onNavigateToHistory,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
                     WeeklyAiFrictionAuditCard(
                         state = state,
                         isCalibrating = isCalibrating,
                         onCalibrateCoach = { viewModel.calibrateAiCoach() }
                     )
-                    DeepHubNavigationCard(
-                        onNavigateToAnalytics = onNavigateToAnalytics,
-                        onNavigateToHistory = onNavigateToHistory
-                    )
-                    UlyssesCommitmentsCard(
-                        activeContractsCount = state.activeContractsCount,
-                        onCreateContractClick = { showUlyssesSheet = true }
-                    )
-                    IdentityAffirmationsCard(
-                        affirmations = state.preferences.affirmations,
-                        onNavigateToIdentity = onNavigateToIdentity
-                    )
+
+                    // Collapsible "Advanced Science & Focus Tools" Drawer (Closed by Default)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = NeuroFlowThemeV2Colors.SlateSurface,
+                        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { showAdvancedScience = !showAdvancedScience }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("vault_advanced_science_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Psychology,
+                                    contentDescription = null,
+                                    tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Advanced Science & Focus Tools",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeuroFlowThemeV2Colors.TextPrimary
+                                    )
+                                    Text(
+                                        text = "Borbély curves, heatmap, contracts & affirmations",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeuroFlowThemeV2Colors.TextTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (showAdvancedScience) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showAdvancedScience) "Collapse advanced tools" else "Expand advanced tools",
+                                tint = NeuroFlowThemeV2Colors.TextSecondary
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showAdvancedScience) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            BorbelyTwoProcessDeepDiveCard(
+                                state = state,
+                                onNavigateToMEQ = onNavigateToMEQ,
+                                onNavigateToSleepLogs = onNavigateToSleepLogs
+                            )
+                            val effPeakStart = if (state.preferences.effectivePeakStart in 0..23) state.preferences.effectivePeakStart else state.preferences.peakEnergyStart.coerceIn(0, 23)
+                            val effPeakEnd = if (state.preferences.effectivePeakEnd in 0..23) state.preferences.effectivePeakEnd else state.preferences.peakEnergyEnd.coerceIn(0, 23)
+                            CircadianDensityHeatmapCard(
+                                density = metrics.hourlyDensity,
+                                peakStart = effPeakStart,
+                                peakEnd = effPeakEnd
+                            )
+                            UlyssesCommitmentsCard(
+                                activeContractsCount = state.activeContractsCount,
+                                onCreateContractClick = { showUlyssesSheet = true }
+                            )
+                            IdentityAffirmationsCard(
+                                affirmations = state.preferences.affirmations,
+                                onNavigateToIdentity = onNavigateToIdentity
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+
+    // Unified Log / Edit Time Block Sheet
+    activeLogBlockPrefill?.let { prefill ->
+        LogTimeBlockSheet(
+            prefill = prefill,
+            tasks = state.allTasks,
+            distractingPackages = state.preferences.distractingPackages,
+            appCategoryRules = state.appCategoryRules,
+            appUsageSnapshots = state.appUsageSnapshots,
+            recentLogs = state.recentActivityLogs,
+            existingSegmentsForOverlap = state.timeUsageReport.ribbonSegments,
+            smartDefaultGap = if (prefill.startMillis == null && prefill.durationMinutes == null) smartDefaultGap else null,
+            onSave = { req ->
+                viewModel.saveTimeBlock(req)
+                activeLogBlockPrefill = null
+            },
+            onDelete = { editLogId, editSessionId ->
+                viewModel.deleteTimeBlock(editLogId, editSessionId)
+                activeLogBlockPrefill = null
+            },
+            onDismiss = { activeLogBlockPrefill = null }
+        )
+    }
+
+    // Calibration & Friction Details Sheet (replaces retired AnalyticsScreen)
+    if (showCalibrationDetails) {
+        VaultCalibrationDetailsSheet(
+            details = state.timeUsageReport.intelligenceDetails,
+            underestimatedPct = state.analyticsSummary?.underestimatedPct ?: 0f,
+            overestimatedPct = state.analyticsSummary?.overestimatedPct ?: 0f,
+            onResetEstimationData = { viewModel.resetEstimationData() },
+            onDismiss = { showCalibrationDetails = false }
+        )
     }
 
     // Bottom sheet for editing/logging any of the 8 daily check-ins directly from Vault
@@ -374,6 +495,53 @@ fun InsightsScreenV2(
 }
 
 @Composable
+private fun VaultSegmentButton(
+    label: String,
+    selected: Boolean,
+    showDot: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.20f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.45f)) else null,
+        modifier = modifier
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .testTag(testTag)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                ),
+                color = if (selected) NeuroFlowThemeV2Colors.TextPrimary else NeuroFlowThemeV2Colors.TextSecondary,
+                maxLines = 1
+            )
+            if (showDot) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(NeuroFlowThemeV2Colors.WarmAmber)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun VaultDailyBriefCard(
     state: InsightsUiStateV2,
     isCalibrating: Boolean,
@@ -400,7 +568,6 @@ private fun VaultDailyBriefCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header + Live Energy Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -454,7 +621,6 @@ private fun VaultDailyBriefCard(
                 }
             }
 
-            // Executive 1-line summary
             Text(
                 text = brief.statusHeadline,
                 style = MaterialTheme.typography.bodyMedium,
@@ -463,7 +629,6 @@ private fun VaultDailyBriefCard(
                 lineHeight = 20.sp
             )
 
-            // 3 Structured Pillars: Energy & Recovery, Focus & Deadlines, Goals & Fuel
             if (brief.pillars.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     brief.pillars.forEach { pillar ->
@@ -492,7 +657,6 @@ private fun VaultDailyBriefCard(
                 }
             }
 
-            // Optional adaptive coach note
             brief.coachDirective?.let { directive ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -690,7 +854,6 @@ private fun VaultTodayLogbookCard(
                 }
             }
 
-            // 2-column grid of all 8 daily check-in logs
             entries.chunked(2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -776,7 +939,6 @@ private fun VaultTodayLogbookCard(
                 }
             }
 
-            // Hydration quick counter row
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -903,298 +1065,6 @@ private fun VaultQuickRecordTile(
 }
 
 @Composable
-private fun VaultWeeklyProgressCard(
-    state: InsightsUiStateV2,
-    metrics: InsightsMetricsUiModel
-) {
-    val todayFocusFormatted = if (state.totalFocusMinutesToday >= 60) {
-        "${state.totalFocusMinutesToday / 60}h ${state.totalFocusMinutesToday % 60}m"
-    } else {
-        "${state.totalFocusMinutesToday}m"
-    }
-    val weekFocusHours = String.format("%.1fh", state.totalFocusMinutesWeek / 60f)
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .testTag("vault_weekly_progress_card"),
-        shape = RoundedCornerShape(20.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurface,
-        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "This Week Progress",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = NeuroFlowThemeV2Colors.TextPrimary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                VaultStatBox(
-                    label = "Focus Today",
-                    value = todayFocusFormatted,
-                    accent = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
-                    modifier = Modifier.weight(1f)
-                )
-                VaultStatBox(
-                    label = "Focus 7d",
-                    value = weekFocusHours,
-                    accent = NeuroFlowThemeV2Colors.DeepViolet,
-                    modifier = Modifier.weight(1f)
-                )
-                VaultStatBox(
-                    label = "Done 7d",
-                    value = "${metrics.velocity7d}",
-                    accent = NeuroFlowThemeV2Colors.SageGreen,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            if (state.plainEnglishEstimationNote.isNotBlank()) {
-                Text(
-                    text = state.plainEnglishEstimationNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                    lineHeight = 18.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VaultStatBox(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Black,
-                color = accent,
-                maxLines = 1
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = NeuroFlowThemeV2Colors.TextTertiary,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun CircadianSynchronyAndEfficiencyRow(state: InsightsUiStateV2) {
-    val summary = state.analyticsSummary
-    val peakMins = summary?.peakHourFocusMinutes?.roundToInt() ?: 0
-    val offPeakMins = summary?.offPeakFocusMinutes?.roundToInt() ?: 0
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(16.dp),
-            color = NeuroFlowThemeV2Colors.SlateSurface,
-            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "🎯 Circadian Match",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NeuroFlowThemeV2Colors.TextSecondary
-                )
-                Text(
-                    text = "${state.circadianAlignmentRate}%",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Black,
-                    color = NeuroFlowThemeV2Colors.SageGreen
-                )
-                LinearProgressIndicator(
-                    progress = { state.circadianAlignmentRate / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
-                    color = NeuroFlowThemeV2Colors.SageGreen,
-                    trackColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt
-                )
-                Text(
-                    text = if (peakMins + offPeakMins > 0) "${peakMins}m peak · ${offPeakMins}m off-peak" else "High-effort tasks in peak window",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeuroFlowThemeV2Colors.TextTertiary,
-                    fontSize = 11.sp
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(16.dp),
-            color = NeuroFlowThemeV2Colors.SlateSurface,
-            border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "⚡ Flow Efficiency",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NeuroFlowThemeV2Colors.TextSecondary
-                )
-                Text(
-                    text = "${state.focusEfficiencyPercent}%",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Black,
-                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                )
-                LinearProgressIndicator(
-                    progress = { state.focusEfficiencyPercent / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
-                    color = NeuroFlowThemeV2Colors.ElectricIndigo,
-                    trackColor = NeuroFlowThemeV2Colors.SlateSurfaceAlt
-                )
-                Text(
-                    "Active time vs pause penalty",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeuroFlowThemeV2Colors.TextTertiary,
-                    fontSize = 11.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NeuroscienceInterventionsCard(interventions: List<String>) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "🔬 Evidence-Based Recommendations",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-        )
-
-        interventions.forEach { tip ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-            ) {
-                Text(
-                    text = tip,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NeuroFlowThemeV2Colors.TextPrimary,
-                    modifier = Modifier.padding(12.dp),
-                    lineHeight = 18.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExecutiveMomentumCard(state: InsightsUiStateV2) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurface,
-        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "🏆 Executive Momentum & Habits",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = NeuroFlowThemeV2Colors.TextPrimary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricTile(label = "Focus Today", value = "${state.totalFocusMinutesToday}m", subtitle = "Deep work logged")
-                MetricTile(label = "Focus 7d", value = "${state.totalFocusMinutesWeek}m", subtitle = "Weekly volume")
-                MetricTile(label = "Frogs Eaten", value = "${state.frogsEatenCount}", subtitle = "Crucial priorities")
-            }
-        }
-    }
-}
-
-@Composable
-private fun CognitiveFrictionRadarCard(state: InsightsUiStateV2) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurface,
-        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "🧠 Cognitive Friction & Interruption Radar",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = NeuroFlowThemeV2Colors.TextPrimary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricTile(label = "App Switches", value = "${state.interruptionAppSwitchCount}", subtitle = "Context jumps today")
-                MetricTile(label = "Pauses", value = "${state.interruptionPauseResumeCount}", subtitle = "Flow interruptions")
-                MetricTile(label = "Burst Interr.", value = "${state.interruptionBurstCount}", subtitle = "Rapid derailments")
-            }
-        }
-    }
-}
-
-@Composable
 private fun UlyssesCommitmentsCard(
     activeContractsCount: Int,
     onCreateContractClick: () -> Unit
@@ -1244,11 +1114,14 @@ private fun UlyssesCommitmentsCard(
 
             Button(
                 onClick = onCreateContractClick,
-                colors = ButtonDefaults.buttonColors(containerColor = NeuroFlowThemeV2Colors.ElectricIndigo),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                    contentColor = NeuroFlowPaletteV2.onAccentColor(NeuroFlowThemeV2Colors.ElectricIndigo)
+                ),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1316,7 +1189,6 @@ fun BorbelyTwoProcessDeepDiveCard(
                 )
             }
 
-            // Process C (Circadian Alertness)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1344,7 +1216,6 @@ fun BorbelyTwoProcessDeepDiveCard(
                 )
             }
 
-            // Process S (Homeostatic Sleep Pressure)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1387,7 +1258,6 @@ fun BorbelyTwoProcessDeepDiveCard(
                 )
             }
 
-            // Signal Confidence Breakdown (from EffectivePeakProfile)
             if (profile != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1423,7 +1293,7 @@ fun BorbelyTwoProcessDeepDiveCard(
                 OutlinedButton(
                     onClick = onNavigateToMEQ,
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("🧬 Chronotype Quiz", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -1431,7 +1301,7 @@ fun BorbelyTwoProcessDeepDiveCard(
                 OutlinedButton(
                     onClick = onNavigateToSleepLogs,
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("🌙 Sleep Logs", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -1449,114 +1319,26 @@ fun MetricTile(
 ) {
     Column(
         modifier = modifier,
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalAlignment = Alignment.Start
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextSecondary)
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = NeuroFlowThemeV2Colors.TextPrimary)
-        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = NeuroFlowThemeV2Colors.TextTertiary, fontSize = 10.sp)
-    }
-}
-
-@Composable
-fun VelocityAndAccuracyCard(
-    velocity7d: Int,
-    velocity30d: Int,
-    focusHours7d: Float,
-    focusHours30d: Float,
-    weightedSmape: Float,
-    smapeGrade: String,
-    planningCalibrationFactor: Float = 1.0f,
-    underestimatedPct: Float = 0f,
-    overestimatedPct: Float = 0f
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurface,
-        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("⚡", fontSize = 16.sp)
-                Text(
-                    text = "Execution Velocity & Time Calibration",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = NeuroFlowThemeV2Colors.TextPrimary
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricTile(
-                    label = "7d Velocity",
-                    value = "$velocity7d tasks",
-                    subtitle = "${String.format(java.util.Locale.US, "%.1f", focusHours7d)}h focused"
-                )
-                MetricTile(
-                    label = "30d Velocity",
-                    value = "$velocity30d tasks",
-                    subtitle = "${String.format(java.util.Locale.US, "%.1f", focusHours30d)}h focused"
-                )
-                MetricTile(
-                    label = "sMAPE Error",
-                    value = if (weightedSmape > 0f) "${String.format(java.util.Locale.US, "%.1f", weightedSmape)}%" else "Calibrating",
-                    subtitle = when {
-                        weightedSmape <= 0f -> "Calibrating"
-                        weightedSmape <= 25f -> "High Precision"
-                        else -> "Moderate Drift"
-                    }
-                )
-            }
-
-            HorizontalDivider(color = NeuroFlowThemeV2Colors.SlateBorder)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricTile(
-                    label = "Auto-Buffer Mult",
-                    value = "${String.format(java.util.Locale.US, "%.2f", planningCalibrationFactor)}x",
-                    subtitle = "NLP duration bias"
-                )
-                MetricTile(
-                    label = "Underestimated",
-                    value = "${underestimatedPct.roundToInt()}%",
-                    subtitle = "Overrun tasks"
-                )
-                MetricTile(
-                    label = "Overestimated",
-                    value = "${overestimatedPct.roundToInt()}%",
-                    subtitle = "Early finishes"
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = smapeGrade,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Black,
+            color = NeuroFlowThemeV2Colors.TextPrimary
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = NeuroFlowThemeV2Colors.TextSecondary
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = NeuroFlowThemeV2Colors.TextTertiary,
+            fontSize = 10.sp
+        )
     }
 }
 
@@ -1704,7 +1486,7 @@ fun IdentityAffirmationsCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                TextButton(onClick = onNavigateToIdentity) {
+                TextButton(onClick = onNavigateToIdentity, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(
                         "Manage",
                         color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
@@ -1724,7 +1506,7 @@ fun IdentityAffirmationsCard(
                     onClick = onNavigateToIdentity,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp),
+                        .heightIn(min = 48.dp),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text("Add Identity Affirmations", fontSize = 12.sp)
@@ -1746,68 +1528,6 @@ fun IdentityAffirmationsCard(
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun DeepHubNavigationCard(
-    onNavigateToAnalytics: () -> Unit,
-    onNavigateToHistory: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "📊 Deep Work Analytics & Historical Records",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = NeuroFlowThemeV2Colors.TextPrimary
-            )
-            Text(
-                text = "Explore full MAPE breakdown, quadrant velocity, and searchable history logs.",
-                style = MaterialTheme.typography.bodySmall,
-                color = NeuroFlowThemeV2Colors.TextSecondary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onNavigateToAnalytics,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = NeuroFlowThemeV2Colors.ElectricIndigo),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(Icons.Default.QueryStats, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Full Analytics", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
-
-                OutlinedButton(
-                    onClick = onNavigateToHistory,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Task History", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
         }
@@ -1868,7 +1588,7 @@ fun WeeklyAiFrictionAuditCard(
                     enabled = !isCalibrating,
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
+                    modifier = Modifier.heightIn(min = 42.dp)
                 ) {
                     if (isCalibrating) {
                         CircularProgressIndicator(
@@ -1972,7 +1692,7 @@ fun WeeklyAiFrictionAuditCard(
                 }
             } else if (directive.isBlank()) {
                 Text(
-                    text = "Tap 'Run Audit' to conduct a weekly forensic audit of postponed/deleted tasks and synthesize your personalized AI executive-function directive.",
+                    text = "Tap 'Run Audit' to conduct a weekly forensic audit of postponed/deleted tasks and 7-day time usage to synthesize your personalized AI executive-function directive.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NeuroFlowThemeV2Colors.TextTertiary,
                     fontSize = 12.sp

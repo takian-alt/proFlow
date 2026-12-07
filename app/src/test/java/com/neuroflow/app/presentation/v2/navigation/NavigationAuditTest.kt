@@ -615,7 +615,6 @@ class NavigationAuditTest : StringSpec({
             "sleep_logs",
             "notes",
             "weekly_schedule",
-            "analytics",
             "history",
             "identity",
             "log_time",
