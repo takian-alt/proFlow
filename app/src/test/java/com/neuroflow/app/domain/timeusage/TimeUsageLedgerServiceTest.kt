@@ -380,4 +380,55 @@ class TimeUsageLedgerServiceTest {
         assertTrue(invEntries.all { it.editableRef is LedgerBlockRef.DayDrillDown })
         assertEquals(epochDay, (invEntries.first().editableRef as LedgerBlockRef.DayDrillDown).epochDay)
     }
+
+    @Test
+    fun `custom label, subtype, and notes show together and manual leak beats overlapping auto snapshot`() {
+        val now = at(20, 0)
+        val autoYt = DailyAppUsageSnapshotEntity(
+            id = "${epochDay}_com.google.android.youtube",
+            epochDay = epochDay,
+            packageName = "com.google.android.youtube",
+            appLabel = "YouTube",
+            bucket = TimeBucket.WASTED_LEAK.code,
+            totalDurationMinutes = 30,
+            peakWindowMinutes = 0,
+            intervalsJson = "[[${at(19, 0)},${at(19, 30)}]]",
+            syncedAtMillis = now
+        )
+        val manualProcrastination = TimeActivityLogEntity(
+            id = "proc_1",
+            bucket = TimeBucket.WASTED_LEAK.code,
+            subtype = "PROCRASTINATION",
+            label = "Daydreaming",
+            startedAt = at(19, 0),
+            endedAt = at(19, 30),
+            durationMinutes = 30,
+            source = TimeActivityLogEntity.SOURCE_MANUAL,
+            notes = "Before report"
+        )
+
+        val report = service.computeReport(
+            selection = TimeRangeSelection(TimeRangePreset.TODAY),
+            nowMillis = now,
+            zoneId = zone,
+            tasks = emptyList(),
+            timeSessions = emptyList(),
+            sleepLogs = emptyList(),
+            activityLogs = listOf(manualProcrastination),
+            appUsageSnapshots = listOf(autoYt),
+            appCategoryRules = emptyList(),
+            protectedSlots = emptyList(),
+            prefs = UserPreferences()
+        )
+
+        val leakEntries = report.groupedBucketItems[TimeBucket.WASTED_LEAK].orEmpty()
+        assertEquals(1, leakEntries.size)
+        val entry = leakEntries.first()
+        assertEquals("Daydreaming", entry.label)
+        assertTrue(entry.subtitle.contains("Procrastinating"))
+        assertTrue(entry.subtitle.contains("Before report"))
+        val ref = entry.editableRef as LedgerBlockRef.ActivityLog
+        assertEquals("PROCRASTINATION", ref.subtype)
+        assertEquals("Before report", ref.notes)
+    }
 }

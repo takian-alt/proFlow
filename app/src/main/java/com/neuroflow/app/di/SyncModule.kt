@@ -3,9 +3,13 @@ package com.neuroflow.app.di
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MemoryCacheSettings
 import com.neuroflow.app.R
 import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
+import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
 import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
@@ -16,6 +20,7 @@ import com.neuroflow.app.data.local.dao.QuickNoteDao
 import com.neuroflow.app.data.local.dao.SleepLogDao
 import com.neuroflow.app.data.local.dao.TaskDao
 import com.neuroflow.app.data.local.dao.TaskMicroStepDao
+import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
@@ -41,9 +46,21 @@ object SyncModule {
     @Provides
     @Singleton
     fun provideFirebaseFirestore(@ApplicationContext context: Context): FirebaseFirestore {
-        val databaseId = context.getString(R.string.firestore_database_id)
+        val databaseId = context.getString(R.string.firestore_database_id).trim()
         require(databaseId.isNotBlank()) { "R.string.firestore_database_id must not be blank" }
-        return FirebaseFirestore.getInstance(databaseId)
+        val instance = if (databaseId == "(default)") {
+            FirebaseFirestore.getInstance()
+        } else {
+            FirebaseFirestore.getInstance(databaseId)
+        }
+        // Room/DataStore is already the offline source of truth; memory-only cache avoids
+        // stale disk cache / queued write deadlocks after database switches or failed syncs.
+        runCatching {
+            instance.firestoreSettings = FirebaseFirestoreSettings.Builder()
+                .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
+                .build()
+        }
+        return instance
     }
 
     @Provides
@@ -53,8 +70,19 @@ object SyncModule {
 
     @Provides
     @Singleton
-    fun provideFirestoreBackupRepository(firestore: FirebaseFirestore): FirestoreBackupRepository =
-        FirestoreBackupRepository(firestore)
+    fun provideFirestoreBackupRepository(
+        @ApplicationContext context: Context,
+        firestore: FirebaseFirestore,
+        auth: FirebaseAuth
+    ): FirestoreBackupRepository {
+        val databaseId = context.getString(R.string.firestore_database_id).trim()
+            .ifBlank { "(default)" }
+        return FirestoreBackupRepository(
+            firestore = firestore,
+            auth = auth,
+            databaseId = databaseId
+        )
+    }
 
     @Provides
     @Singleton
@@ -77,7 +105,10 @@ object SyncModule {
         quickNoteDao: QuickNoteDao,
         focusSessionDao: FocusSessionDao,
         database: NeuroFlowDatabase,
-        eventReminderDao: EventReminderDao
+        eventReminderDao: EventReminderDao,
+        timeActivityLogDao: TimeActivityLogDao,
+        dailyAppUsageSnapshotDao: DailyAppUsageSnapshotDao,
+        appCategoryRuleDao: AppCategoryRuleDao
     ): CloudBackupManager = CloudBackupManager(
         taskDao = taskDao,
         goalDao = goalDao,
@@ -97,6 +128,9 @@ object SyncModule {
         quickNoteDao = quickNoteDao,
         focusSessionDao = focusSessionDao,
         database = database,
-        eventReminderDao = eventReminderDao
+        eventReminderDao = eventReminderDao,
+        timeActivityLogDao = timeActivityLogDao,
+        dailyAppUsageSnapshotDao = dailyAppUsageSnapshotDao,
+        appCategoryRuleDao = appCategoryRuleDao
     )
 }

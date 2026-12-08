@@ -56,17 +56,39 @@ fun handleFirestoreError(
 }
 
 internal fun friendlyFirestoreMessage(exception: Throwable, fallback: String): String {
+    val restException = generateSequence(exception) { it.cause }
+        .filterIsInstance<FirestoreRestException>()
+        .firstOrNull()
+    if (restException != null) {
+        return when (restException.status) {
+            "PERMISSION_DENIED" ->
+                "Cloud sync permission denied. Please sign out and sign in again. (${restException.message})"
+            "UNAUTHENTICATED" ->
+                "Session expired. Please sign in with Google again. (${restException.message})"
+            "NOT_FOUND" ->
+                "Cloud backup database not found. (${restException.message})"
+            "RESOURCE_EXHAUSTED" ->
+                "Daily Cloud Firestore quota exceeded. Please try again later."
+            "UNAVAILABLE", "DEADLINE_EXCEEDED" ->
+                "Cloud Firestore is currently unreachable (${restException.status}). Check your internet connection and retry."
+            else -> restException.message
+        }
+    }
+
     val firestoreException = generateSequence(exception) { it.cause }
         .filterIsInstance<FirebaseFirestoreException>()
         .firstOrNull()
+    val detail = (firestoreException?.localizedMessage ?: exception.localizedMessage)
+        ?.takeIf { it.isNotBlank() }
+        ?.take(140)
     return when (firestoreException?.code) {
         FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-            "Cloud sync permission denied. Please sign out and sign in again."
+            "Cloud sync permission denied. Please sign out and sign in again.${detail?.let { " ($it)" } ?: ""}"
         FirebaseFirestoreException.Code.UNAVAILABLE,
         FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
-            "Cloud Firestore is currently unreachable. Check your internet connection and retry."
+            "Cloud Firestore is currently unreachable (${firestoreException.code.name}). Check your internet connection and retry.${detail?.let { " ($it)" } ?: ""}"
         FirebaseFirestoreException.Code.NOT_FOUND ->
-            "Cloud backup database not found. Verify Firebase setup and try again."
+            "Cloud backup database not found. Verify Firebase setup and try again.${detail?.let { " ($it)" } ?: ""}"
         FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
             "Daily Cloud Firestore quota exceeded. Please try again later."
         FirebaseFirestoreException.Code.UNAUTHENTICATED ->

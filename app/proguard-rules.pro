@@ -1,13 +1,21 @@
 # Add project specific ProGuard rules here.
 
-# ---- Firebase / Google Play Services ----
+# ---- Firebase / Google Play Services / Firestore gRPC / Credential Manager ----
 -keep class com.google.firebase.** { *; }
+-keep class com.google.firestore.** { *; }
+-keep class io.grpc.** { *; }
+-keepclassmembers class * extends io.grpc.ManagedChannelProvider { *; }
+-keepclassmembers class * extends io.grpc.NameResolverProvider { *; }
+-keepclassmembers class * extends io.grpc.LoadBalancerProvider { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.common.** { *; }
 -keepattributes Signature
 -keepattributes *Annotation*
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
+-dontwarn io.grpc.**
 
 # Keep data classes used for Firestore deserialization
 -keepclassmembers class com.neuroflow.app.data.sync.** {

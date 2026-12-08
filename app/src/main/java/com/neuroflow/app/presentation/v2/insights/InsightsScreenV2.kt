@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.work.WorkManager
+import com.neuroflow.app.domain.assistant.BriefActionType
 import com.neuroflow.app.domain.assistant.BriefPillarCard
+import com.neuroflow.app.domain.assistant.BriefPrimaryAction
 import com.neuroflow.app.domain.assistant.BriefTone
 import com.neuroflow.app.domain.assistant.CheckInDailyStatus
 import com.neuroflow.app.domain.assistant.CheckInLogType
@@ -267,7 +269,14 @@ fun InsightsScreenV2(
                     VaultDailyBriefCard(
                         state = state,
                         isCalibrating = isCalibrating,
-                        onRefreshCoach = { viewModel.calibrateAiCoach() }
+                        onRefreshCoach = { viewModel.calibrateAiCoach() },
+                        onPrimaryAction = { action ->
+                            when (action.type) {
+                                BriefActionType.START_FOCUS -> action.taskId?.let(onStartDoorwayFocus)
+                                BriefActionType.TAKE_BREAK -> onStartBreakTimer(action.breakMinutes)
+                                BriefActionType.LOG_HYDRATION -> smartAssistantViewModel.logHydrationDrink()
+                            }
+                        }
                     )
 
                     VaultTodayLogbookCard(
@@ -573,7 +582,8 @@ private fun VaultSegmentButton(
 private fun VaultDailyBriefCard(
     state: InsightsUiStateV2,
     isCalibrating: Boolean,
-    onRefreshCoach: () -> Unit
+    onRefreshCoach: () -> Unit,
+    onPrimaryAction: (BriefPrimaryAction) -> Unit = {}
 ) {
     val brief = state.assistantBrief
     val usablePct = state.energyUi?.availableEnergy ?: brief.energyPercent
@@ -685,32 +695,40 @@ private fun VaultDailyBriefCard(
                 }
             }
 
-            brief.coachDirective?.let { directive ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.10f),
-                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.28f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Coach note: $directive",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NeuroFlowThemeV2Colors.TextSecondary,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                val primaryAction = brief.primaryAction
+                if (primaryAction != null) {
+                    FilledTonalButton(
+                        onClick = { onPrimaryAction(primaryAction) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 42.dp)
+                            .testTag("vault_brief_primary_action_btn")
+                    ) {
+                        Text(
+                            text = primaryAction.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+
                 TextButton(
                     onClick = onRefreshCoach,
                     enabled = !isCalibrating,
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 42.dp)
                         .testTag("vault_refresh_coach_btn")
                 ) {
                     if (isCalibrating) {
@@ -729,7 +747,7 @@ private fun VaultDailyBriefCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            "Refresh Coach",
+                            "Refresh",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -778,23 +796,25 @@ private fun VaultBriefPillarRow(pillar: BriefPillarCard) {
                 Text(
                     text = pillar.eyebrow,
                     style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.6.sp,
+                    letterSpacing = 0.5.sp,
                     color = accentColor
                 )
                 Text(
                     text = pillar.headline,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = NeuroFlowThemeV2Colors.TextPrimary,
-                    lineHeight = 18.sp
+                    lineHeight = 20.sp
                 )
                 Text(
                     text = pillar.detail,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 13.sp,
                     color = NeuroFlowThemeV2Colors.TextSecondary,
-                    lineHeight = 17.sp
+                    lineHeight = 19.sp
                 )
                 if (pillar.metrics.isNotEmpty()) {
                     FlowRow(
@@ -802,7 +822,7 @@ private fun VaultBriefPillarRow(pillar: BriefPillarCard) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        pillar.metrics.forEach { metric ->
+                        pillar.metrics.take(3).forEach { metric ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = accentColor.copy(alpha = 0.12f),
@@ -811,7 +831,7 @@ private fun VaultBriefPillarRow(pillar: BriefPillarCard) {
                                 Text(
                                     text = metric,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = accentColor,
                                     maxLines = 1,
@@ -1600,22 +1620,31 @@ fun WeeklyAiFrictionAuditCard(
                         tint = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = "AI Chrono-Coach & Avoidance Audit",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = NeuroFlowThemeV2Colors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column {
+                        Text(
+                            text = "AI Coach",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Weekly check-in from your tasks & time",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeuroFlowThemeV2Colors.TextTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
 
                 FilledTonalButton(
                     onClick = onCalibrateCoach,
                     enabled = !isCalibrating,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.heightIn(min = 42.dp)
                 ) {
                     if (isCalibrating) {
@@ -1625,30 +1654,10 @@ fun WeeklyAiFrictionAuditCard(
                             color = MaterialTheme.colorScheme.primary
                         )
                     } else {
-                        Text("Run Audit", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            if (directive.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
-                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.5f))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            text = "🎯 Calibrated Executive-Function Directive",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = directive,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NeuroFlowThemeV2Colors.TextSecondary,
-                            lineHeight = 16.sp
+                            if (auditJson.isNotBlank()) "Refresh" else "Run Audit",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -1665,65 +1674,126 @@ fun WeeklyAiFrictionAuditCard(
                     val prescriptionsArr = auditObj.optJSONArray("tacticalPrescriptions")
 
                     if (pattern.isNotBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "🔍 Avoidance Pattern Diagnosis",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = NeuroFlowThemeV2Colors.WarmAmber
-                            )
-                            Text(
-                                text = pattern,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = NeuroFlowThemeV2Colors.TextPrimary
-                            )
-                            if (mismatch.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                            border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
-                                    text = "Circadian Mismatch: $mismatch",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                                    fontSize = 11.sp
+                                    text = "WHAT'S HAPPENING THIS WEEK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = NeuroFlowThemeV2Colors.WarmAmber
                                 )
-                            }
-                            if (trigger.isNotBlank()) {
                                 Text(
-                                    text = "Psychological Root Cause: $trigger",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                                    fontSize = 11.sp
+                                    text = pattern,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NeuroFlowThemeV2Colors.TextPrimary,
+                                    lineHeight = 20.sp
                                 )
+                                if (mismatch.isNotBlank()) {
+                                    Text(
+                                        text = "Timing: $mismatch",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 13.sp,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                                        lineHeight = 19.sp
+                                    )
+                                }
+                                if (trigger.isNotBlank()) {
+                                    Text(
+                                        text = "Friction: $trigger",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 13.sp,
+                                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                                        lineHeight = 19.sp
+                                    )
+                                }
                             }
                         }
                     }
 
                     if (prescriptionsArr != null && prescriptionsArr.length() > 0) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "🛠️ 120-Second Prescription",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
+                                text = "TRY THIS TODAY",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.5.sp,
                                 color = NeuroFlowThemeV2Colors.BioMint
                             )
-                            for (i in 0 until minOf(2, prescriptionsArr.length())) {
+                            for (i in 0 until minOf(3, prescriptionsArr.length())) {
                                 val item = prescriptionsArr.getJSONObject(i)
-                                val name = item.optString("strategyName", "Strategy")
+                                val name = item.optString("strategyName", "Next Step")
+                                val why = item.optString("scientificRationale", "")
                                 val action = item.optString("immediateActionProtocol", "")
-                                Text(
-                                    text = "• $name: $action",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = NeuroFlowThemeV2Colors.TextSecondary,
-                                    fontSize = 11.sp
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = NeuroFlowThemeV2Colors.SlateSurfaceAlt,
+                                    border = BorderStroke(0.75.dp, NeuroFlowThemeV2Colors.BioMint.copy(alpha = 0.30f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NeuroFlowThemeV2Colors.TextPrimary
+                                        )
+                                        if (action.isNotBlank()) {
+                                            Text(
+                                                text = action,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontSize = 13.sp,
+                                                color = NeuroFlowThemeV2Colors.TextPrimary,
+                                                lineHeight = 19.sp
+                                            )
+                                        }
+                                        if (why.isNotBlank()) {
+                                            Text(
+                                                text = why,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontSize = 12.sp,
+                                                color = NeuroFlowThemeV2Colors.TextTertiary,
+                                                lineHeight = 17.sp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            } else if (directive.isBlank()) {
+            } else {
                 Text(
-                    text = "Tap 'Run Audit' to conduct a weekly forensic audit of postponed/deleted tasks and 7-day time usage to synthesize your personalized AI executive-function directive.",
+                    text = "Tap 'Run Audit' to get a plain-English check-in on what kept getting pushed this week and 2–3 concrete steps for today.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = NeuroFlowThemeV2Colors.TextTertiary,
-                    fontSize = 12.sp
+                    fontSize = 13.sp,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    lineHeight = 19.sp
+                )
+            }
+
+            if (directive.isNotBlank()) {
+                Text(
+                    text = "Calibrated · Personalizes AI task breakdown & scheduling",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow
                 )
             }
         }

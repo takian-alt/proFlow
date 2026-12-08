@@ -136,6 +136,19 @@ class GeminiAiOnlineServiceTest {
     }
 
     @Test
+    fun testWeeklyAuditFallbackUsesConcretePostponedTaskAndPlainLanguage() = runBlocking {
+        val result = service.conductWeeklyAuditAndDirective(
+            weeklyTelemetryJson = """{"completionRatePercent":60,"focusHours7d":4.5,"circadianPeakStart":9,"circadianPeakEnd":12}""",
+            recentlyDeletedTasksJson = "[]",
+            chronicallyPostponedTasksJson = """[{"title":"Write thesis draft","estimatedMinutes":90,"category":"DEEP_WORK","postponeCount":4}]""",
+            apiKey = "",
+            useAi = false
+        )
+        assertTrue("Audit should mention the postponed task", result.avoidanceAuditJson.contains("Write thesis draft"))
+        assertTrue("Audit should avoid clinical jargon", !result.avoidanceAuditJson.contains("basal ganglia", ignoreCase = true))
+    }
+
+    @Test
     fun testSynthesizeQuickNoteFallback() = runBlocking {
         val synthesis = service.synthesizeQuickNote(
             rawContent = "Buy milk and groceries\nMake sure to get almond milk",

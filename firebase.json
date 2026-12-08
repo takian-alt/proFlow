@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-proflow-8586537b-2439-4ede-a85a-22ca3084eb1e",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],

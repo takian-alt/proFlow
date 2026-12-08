@@ -3,6 +3,8 @@ package com.neuroflow.app.data.sync
 import android.content.Context
 import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
+import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
 import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.GoalDao
@@ -10,13 +12,17 @@ import com.neuroflow.app.data.local.dao.NoteDao
 import com.neuroflow.app.data.local.dao.QuickNoteDao
 import com.neuroflow.app.data.local.dao.SleepLogDao
 import com.neuroflow.app.data.local.dao.TaskDao
+import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
+import com.neuroflow.app.data.local.entity.AppCategoryRuleEntity
+import com.neuroflow.app.data.local.entity.DailyAppUsageSnapshotEntity
 import com.neuroflow.app.data.local.entity.EventReminderEntity
 import com.neuroflow.app.data.local.entity.QuickNoteEntity
 import com.neuroflow.app.data.local.entity.ReminderCategory
 import com.neuroflow.app.data.local.entity.TaskEntity
+import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionDao
 import io.kotest.core.spec.style.StringSpec
@@ -414,5 +420,103 @@ class CloudBackupManagerTest : StringSpec({
         val restoredMissingKey = UserPreferences(colorScheme = AppColorScheme.CLASSIC)
             .fromBackupMap(emptyMap())
         restoredMissingKey.colorScheme shouldBe AppColorScheme.CLASSIC
+    }
+
+    "timeActivityLogs, dailyAppUsageSnapshots, and appCategoryRules backup and restore cleanly" {
+        val timeActivityLogDao = mockk<TimeActivityLogDao>(relaxed = true)
+        val dailyAppUsageSnapshotDao = mockk<DailyAppUsageSnapshotDao>(relaxed = true)
+        val appCategoryRuleDao = mockk<AppCategoryRuleDao>(relaxed = true)
+
+        val testManager = CloudBackupManager(
+            taskDao = taskDao,
+            goalDao = goalDao,
+            timeSessionDao = timeSessionDao,
+            woopDao = woopDao,
+            ulyssesContractDao = ulyssesContractDao,
+            sleepLogDao = sleepLogDao,
+            energyPredictionDao = energyPredictionDao,
+            hyperFocusSessionDao = hyperFocusSessionDao,
+            noteDao = noteDao,
+            firestoreRepo = firestoreRepo,
+            signInManager = signInManager,
+            preferencesDataStore = preferencesDataStore,
+            context = context,
+            timeActivityLogDao = timeActivityLogDao,
+            dailyAppUsageSnapshotDao = dailyAppUsageSnapshotDao,
+            appCategoryRuleDao = appCategoryRuleDao
+        )
+
+        val log = TimeActivityLogEntity(
+            id = "log-1",
+            bucket = "WASTED_LEAK",
+            subtype = "PROCRASTINATION",
+            label = "Procrastination",
+            startedAt = 1_760_000_000_000L,
+            endedAt = 1_760_000_900_000L,
+            durationMinutes = 15,
+            source = TimeActivityLogEntity.SOURCE_MANUAL
+        )
+        val snap = DailyAppUsageSnapshotEntity(
+            id = "20400_com.example.app",
+            epochDay = 20400L,
+            packageName = "com.example.app",
+            appLabel = "Example",
+            bucket = "WASTED_LEAK",
+            totalDurationMinutes = 25,
+            peakWindowMinutes = 10
+        )
+        val rule = AppCategoryRuleEntity(
+            packageName = "com.example.app",
+            appLabel = "Example",
+            bucket = "WASTED_LEAK"
+        )
+
+        every { signInManager.getUid() } returns "user-123"
+        coEvery { taskDao.getAllTasks() } returns emptyList()
+        every { goalDao.observeAll() } returns flowOf(emptyList())
+        coEvery { timeSessionDao.getAll() } returns emptyList()
+        every { ulyssesContractDao.observeActive() } returns flowOf(emptyList())
+        every { ulyssesContractDao.observeArchived() } returns flowOf(emptyList())
+        coEvery { sleepLogDao.getAll() } returns emptyList()
+        coEvery { energyPredictionDao.getRecent(any()) } returns emptyList()
+        coEvery { timeActivityLogDao.getAll() } returns listOf(log)
+        coEvery { dailyAppUsageSnapshotDao.getAll() } returns listOf(snap)
+        coEvery { appCategoryRuleDao.getAll() } returns listOf(rule)
+        every { preferencesDataStore.preferencesFlow } returns flowOf(UserPreferences())
+        coEvery { firestoreRepo.uploadBackup("user-123", any()) } returns Result.success("backup-vault")
+        coEvery { firestoreRepo.pruneOldBackups("user-123", any()) } returns Unit
+
+        val backupRes = testManager.backup()
+        backupRes.shouldBeInstanceOf<BackupStatus.Success>()
+        coVerify(exactly = 1) {
+            firestoreRepo.uploadBackup("user-123", match { payload ->
+                payload.timeActivityLogs == listOf(log) &&
+                    payload.dailyAppUsageSnapshots == listOf(snap) &&
+                    payload.appCategoryRules == listOf(rule)
+            })
+        }
+
+        val restorePayload = BackupPayload(
+            tasks = emptyList(),
+            goals = emptyList(),
+            timeSessions = emptyList(),
+            woopData = emptyList(),
+            ulyssesContracts = emptyList(),
+            sleepLogs = emptyList(),
+            energyPredictions = emptyList(),
+            hyperFocusSessions = emptyList(),
+            preferences = emptyMap(),
+            timeActivityLogs = listOf(log),
+            dailyAppUsageSnapshots = listOf(snap),
+            appCategoryRules = listOf(rule)
+        )
+        coEvery { firestoreRepo.downloadLatestBackup("user-123") } returns Result.success(restorePayload)
+
+        val restoreRes = testManager.restore()
+        restoreRes.shouldBeInstanceOf<RestoreStatus.Success>()
+        (restoreRes as RestoreStatus.Success).itemCount shouldBe 3
+        coVerify(exactly = 1) { timeActivityLogDao.upsert(log) }
+        coVerify(exactly = 1) { dailyAppUsageSnapshotDao.upsert(snap) }
+        coVerify(exactly = 1) { appCategoryRuleDao.upsert(rule) }
     }
 })

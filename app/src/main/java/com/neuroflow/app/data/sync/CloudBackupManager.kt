@@ -82,8 +82,9 @@ class CloudBackupManager @Inject constructor(
         val uid = signInManager.getUid()
             ?: return BackupStatus.Error("User is not signed in — backup aborted.")
 
+        var stage = "reading local database"
         return try {
-            withTimeout(60_000L) {
+            withTimeout(90_000L) {
                 val tasks = taskDao.getAllTasks()
                 val goals = goalDao.observeAll().first()
                 val timeSessions = timeSessionDao.getAll()
@@ -128,8 +129,10 @@ class CloudBackupManager @Inject constructor(
                     appCategoryRules = appCategoryRules
                 )
 
+                stage = "uploading to Firestore"
                 firestoreRepo.uploadBackup(uid, payload).fold(
                     onSuccess = { backupId ->
+                        stage = "pruning old backups"
                         withTimeoutOrNull(10_000L) {
                             firestoreRepo.pruneOldBackups(uid, keepCount = 3)
                         }
@@ -139,7 +142,7 @@ class CloudBackupManager @Inject constructor(
                 )
             }
         } catch (e: TimeoutCancellationException) {
-            BackupStatus.Error("Backup timed out. Please verify your internet connection and Firebase setup.")
+            BackupStatus.Error("Backup timed out while $stage. Please verify your internet connection and Firebase setup.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -155,19 +158,23 @@ class CloudBackupManager @Inject constructor(
         val uid = signInManager.getUid()
             ?: return RestoreStatus.Error("User is not signed in — restore aborted.")
 
+        var stage = "downloading from Firestore"
         return try {
-            val downloadResult = withTimeout(60_000L) {
+            val downloadResult = withTimeout(90_000L) {
                 firestoreRepo.downloadLatestBackup(uid)
             }
             downloadResult.fold(
                 onSuccess = { payload ->
                     if (payload == null) RestoreStatus.Error("No backup found for this account.")
-                    else applyPayload(payload)
+                    else {
+                        stage = "saving to local database"
+                        applyPayload(payload)
+                    }
                 },
                 onFailure = { e -> RestoreStatus.Error(e.message ?: "Download failed") }
             )
         } catch (e: TimeoutCancellationException) {
-            RestoreStatus.Error("Restore timed out. Please verify your internet connection and Firebase setup.")
+            RestoreStatus.Error("Restore timed out while $stage. Please verify your internet connection and Firebase setup.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -193,7 +200,7 @@ class CloudBackupManager @Inject constructor(
             ?: return RestoreStatus.Error("User is not signed in — restore aborted.")
 
         return try {
-            val downloadResult = withTimeout(60_000L) {
+            val downloadResult = withTimeout(90_000L) {
                 firestoreRepo.downloadBackup(uid, backupId)
             }
             downloadResult.fold(

@@ -185,20 +185,20 @@ fun VaultTimeUsageTab(
                     onClick = { onSelectPreset(TimeRangePreset.SEVEN_DAYS) }
                 )
                 PeriodPill(
-                    label = "Month",
-                    selected = selection.preset == TimeRangePreset.THIS_MONTH,
-                    testTag = "period_pill_month",
-                    onClick = { onSelectPreset(TimeRangePreset.THIS_MONTH) }
+                    label = "30D",
+                    selected = selection.preset == TimeRangePreset.THIRTY_DAYS,
+                    testTag = "period_pill_30d",
+                    onClick = { onSelectPreset(TimeRangePreset.THIRTY_DAYS) }
                 )
 
                 val isMoreActive = selection.preset !in setOf(
                     TimeRangePreset.TODAY,
                     TimeRangePreset.SEVEN_DAYS,
-                    TimeRangePreset.THIS_MONTH
+                    TimeRangePreset.THIRTY_DAYS
                 )
                 val moreLabel = when (selection.preset) {
                     TimeRangePreset.THIS_WEEK -> "Week"
-                    TimeRangePreset.THIRTY_DAYS -> "30D"
+                    TimeRangePreset.THIS_MONTH -> "Month"
                     TimeRangePreset.PAST_X_DAYS -> "${selection.pastDaysCount}D"
                     TimeRangePreset.ALL_TIME -> "All"
                     TimeRangePreset.CUSTOM_DATE -> selection.customEpochDay?.let {
@@ -227,10 +227,10 @@ fun VaultTimeUsageTab(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Last 30 Days") },
+                            text = { Text("This Month (Month-to-Date)") },
                             onClick = {
                                 showMoreRangeMenu = false
-                                onSelectPreset(TimeRangePreset.THIRTY_DAYS)
+                                onSelectPreset(TimeRangePreset.THIS_MONTH)
                             }
                         )
                         DropdownMenuItem(
@@ -276,6 +276,44 @@ fun VaultTimeUsageTab(
                 Spacer(modifier = Modifier.width(3.dp))
                 Text("Log", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
             }
+        }
+
+        // Exact Date-Span Caption (clarifies 7D vs 30D vs Month-to-Date vs This Week)
+        if (report.windowEndMillis > 0L) {
+            val rangeCaption = remember(report.windowStartMillis, report.windowEndMillis, selection.preset, todayDate) {
+                val dateFmt = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+                val startDate = Instant.ofEpochMilli(report.windowStartMillis).atZone(zoneId).toLocalDate()
+                val endDate = if (report.windowEndMillis > report.windowStartMillis) {
+                    Instant.ofEpochMilli(report.windowEndMillis - 1L).atZone(zoneId).toLocalDate()
+                } else {
+                    startDate
+                }
+                val spanDays = (endDate.toEpochDay() - startDate.toEpochDay() + 1).coerceAtLeast(1)
+                val rangeStr = if (startDate == endDate) {
+                    if (startDate == todayDate) "${startDate.format(dateFmt)} (Today)" else startDate.format(dateFmt)
+                } else {
+                    "${startDate.format(dateFmt)} – ${endDate.format(dateFmt)} · ${spanDays}d"
+                }
+                val modeLabel = when (selection.preset) {
+                    TimeRangePreset.TODAY -> "Today"
+                    TimeRangePreset.SEVEN_DAYS -> "Last 7 Days"
+                    TimeRangePreset.THIRTY_DAYS -> "Last 30 Days"
+                    TimeRangePreset.THIS_WEEK -> "This Week (Mon–Now)"
+                    TimeRangePreset.THIS_MONTH -> "Month-to-Date"
+                    TimeRangePreset.PAST_X_DAYS -> "Past ${selection.pastDaysCount} Days"
+                    TimeRangePreset.ALL_TIME -> "All Time"
+                    TimeRangePreset.CUSTOM_DATE -> "Selected Day"
+                }
+                "$modeLabel · $rangeStr"
+            }
+            Text(
+                text = rangeCaption,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = NeuroFlowThemeV2Colors.TextTertiary,
+                modifier = Modifier
+                    .padding(horizontal = 18.dp)
+                    .testTag("vault_date_range_caption")
+            )
         }
 
         // 2. Sleep Header Pill
@@ -570,8 +608,10 @@ private fun buildPrefillFromRef(
             endMillis = endMillis,
             durationMinutes = totalMinutes,
             bucket = bucket,
+            subtype = ref.subtype,
             label = label,
             packageName = ref.packageName,
+            notes = ref.notes,
             source = ref.source,
             sourceRefId = ref.sourceRefId,
             editLogId = ref.logId

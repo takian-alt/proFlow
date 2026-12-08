@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -364,9 +365,18 @@ fun TimelineTaskCard(
     val haptic = LocalHapticFeedback.current
     val currentOnComplete by rememberUpdatedState(onComplete)
     val currentOnDefer by rememberUpdatedState(onDefer)
+    var cardWidthPx by remember { mutableFloatStateOf(0f) }
+    val dismissStateHolder = remember { arrayOfNulls<SwipeToDismissBoxState>(1) }
     val dismissState = rememberSwipeToDismissBoxState(
-        positionalThreshold = { it * 0.55f },
+        positionalThreshold = { it * 0.60f },
         confirmValueChange = { value ->
+            // Guard against accidental fast diagonal/vertical scroll flicks triggering velocity-based dismiss
+            val offsetPx = runCatching {
+                kotlin.math.abs(dismissStateHolder[0]?.requireOffset() ?: 0f)
+            }.getOrDefault(0f)
+            val passedDistanceGuard = cardWidthPx > 0f && offsetPx >= cardWidthPx * 0.40f
+            if (!passedDistanceGuard) return@rememberSwipeToDismissBoxState false
+
             when (value) {
                 SwipeToDismissBoxValue.StartToEnd -> {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -382,6 +392,7 @@ fun TimelineTaskCard(
             }
         }
     )
+    dismissStateHolder[0] = dismissState
 
     val scheduledMillis = if (task.scheduledTime != null) {
         task.resolveScheduledEpochMillis() ?: task.effectiveScheduledDateMillis()
@@ -413,6 +424,7 @@ fun TimelineTaskCard(
 
     SwipeToDismissBox(
         state = dismissState,
+        modifier = Modifier.onSizeChanged { cardWidthPx = it.width.toFloat() },
         backgroundContent = {
             val color = when (dismissState.dismissDirection) {
                 SwipeToDismissBoxValue.StartToEnd -> NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.25f)

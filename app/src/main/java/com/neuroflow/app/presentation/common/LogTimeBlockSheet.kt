@@ -497,7 +497,8 @@ fun LogTimeBlockSheet(
             ActivityPresetTile("Walk", "SUNLIGHT_WALK", "🚶"),
             ActivityPresetTile("Family", "FAMILY", "👨‍👩‍👧"),
             ActivityPresetTile("Chores", "CHORES", "🧹"),
-            ActivityPresetTile("Errands", "ERRANDS", "🛒")
+            ActivityPresetTile("Errands", "ERRANDS", "🛒"),
+            ActivityPresetTile("Custom", "CUSTOM", "✏️")
         )
     }
     val recoveryPresets = remember {
@@ -505,7 +506,8 @@ fun LogTimeBlockSheet(
             ActivityPresetTile("Night Sleep", "NIGHT_SLEEP", "🌙"),
             ActivityPresetTile("Power Nap", "NAP", "😴"),
             ActivityPresetTile("Rest Break", "REST_BREAK", "🌿"),
-            ActivityPresetTile("Wind-Down", "WIND_DOWN", "🧘")
+            ActivityPresetTile("Wind-Down", "WIND_DOWN", "🧘"),
+            ActivityPresetTile("Custom", "CUSTOM", "✏️")
         )
     }
     val leakPresets = remember {
@@ -513,8 +515,33 @@ fun LogTimeBlockSheet(
             ActivityPresetTile("Scrolling", "SCROLLING", "📱"),
             ActivityPresetTile("Gaming", "GAMING", "🎮"),
             ActivityPresetTile("Procrastinating", "PROCRASTINATION", "🌀"),
-            ActivityPresetTile("Video / TV", "VIDEO", "📺")
+            ActivityPresetTile("Video / TV", "VIDEO", "📺"),
+            ActivityPresetTile("Custom", "CUSTOM", "✏️")
         )
+    }
+    val defaultPresetLabels = remember(routinePresets, recoveryPresets, leakPresets) {
+        (routinePresets + recoveryPresets + leakPresets).map { it.label.lowercase() }.toSet() +
+            setOf("deep focus", "night sleep", "life & routine", "wasted / leak", "custom")
+    }
+    val applyPresetSelection: (ActivityPresetTile, Boolean) -> Unit = { preset, isNightSleep ->
+        selectedSubtype = preset.subtype
+        selectedPackageName = null
+        overrideAutoSnapshot = false
+        val currentLower = labelText.trim().lowercase()
+        if (preset.subtype == "CUSTOM") {
+            if (currentLower in defaultPresetLabels) {
+                labelText = ""
+            }
+        } else if (labelText.isBlank() || currentLower in defaultPresetLabels) {
+            labelText = preset.label
+        }
+        if (isNightSleep) {
+            inputMode = TimeInputMode.TIME_RANGE
+            startHour = 23
+            startMinute = 0
+            endHour = 7
+            endMinute = 0
+        }
     }
 
     // Auto-clear package if leaving WASTED_LEAK unless user chose an app explicitly
@@ -743,8 +770,15 @@ fun LogTimeBlockSheet(
                                 .testTag("log_bucket_${bucket.code.lowercase()}")
                                 .clickable {
                                     selectedBucket = bucket
-                                    if (bucket == TimeBucket.SLEEP_RECOVERY && selectedSubtype.isBlank()) {
-                                        selectedSubtype = "NAP"
+                                    selectedSubtype = when (bucket) {
+                                        TimeBucket.DEEP_FOCUS -> if (selectedTaskId != null) "TASK_FOCUS" else "STANDALONE_FOCUS"
+                                        TimeBucket.SLEEP_RECOVERY -> if (selectedSubtype == "NIGHT_SLEEP") "NIGHT_SLEEP" else "NAP"
+                                        TimeBucket.LIFE_ROUTINE -> "MEAL"
+                                        TimeBucket.WASTED_LEAK -> if (selectedPackageName != null) "APP_LEAK" else "SCROLLING"
+                                        TimeBucket.INVISIBLE -> "CUSTOM"
+                                    }
+                                    if (labelText.trim().lowercase() in defaultPresetLabels) {
+                                        labelText = ""
                                     }
                                 }
                         ) {
@@ -951,11 +985,7 @@ fun LogTimeBlockSheet(
                         presets = routinePresets,
                         selectedSubtype = selectedSubtype,
                         accent = accent,
-                        onSelect = { preset ->
-                            selectedSubtype = preset.subtype
-                            labelText = preset.label
-                            selectedPackageName = null
-                        }
+                        onSelect = { preset -> applyPresetSelection(preset, false) }
                     )
                 }
 
@@ -965,26 +995,23 @@ fun LogTimeBlockSheet(
                         presets = recoveryPresets,
                         selectedSubtype = selectedSubtype,
                         accent = accent,
-                        onSelect = { preset ->
-                            selectedSubtype = preset.subtype
-                            labelText = preset.label
-                            selectedPackageName = null
-                            if (preset.subtype == "NIGHT_SLEEP") {
-                                inputMode = TimeInputMode.TIME_RANGE
-                                startHour = 23
-                                startMinute = 0
-                                endHour = 7
-                                endMinute = 0
-                            }
-                        }
+                        onSelect = { preset -> applyPresetSelection(preset, preset.subtype == "NIGHT_SLEEP") }
                     )
                 }
 
                 TimeBucket.WASTED_LEAK -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PresetChipGrid(
+                            title = "ACTIVITY TYPE",
+                            presets = leakPresets,
+                            selectedSubtype = selectedSubtype,
+                            accent = accent,
+                            onSelect = { preset -> applyPresetSelection(preset, false) }
+                        )
+
                         if (installedAppTiles.isNotEmpty()) {
                             Text(
-                                text = "INSTALLED APPS",
+                                text = "OR INSTALLED APPS",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.8.sp
@@ -1066,37 +1093,35 @@ fun LogTimeBlockSheet(
                                 }
                             }
                         }
-
-                        PresetChipGrid(
-                            title = "OR QUICK ACTIVITY",
-                            presets = leakPresets,
-                            selectedSubtype = selectedSubtype,
-                            accent = accent,
-                            onSelect = { preset ->
-                                selectedSubtype = preset.subtype
-                                labelText = preset.label
-                                selectedPackageName = null
-                                overrideAutoSnapshot = false
-                            }
-                        )
                     }
                 }
 
                 TimeBucket.INVISIBLE -> Unit
             }
 
-            // Custom label field (unless task already selected or night sleep)
+            // Custom Name / Label + Notes fields (always visible unless a task or Night Sleep is chosen)
             if (selectedTaskId == null && selectedSubtype != "NIGHT_SLEEP") {
                 OutlinedTextField(
                     value = labelText,
                     onValueChange = { labelText = it },
-                    label = { Text("Label") },
-                    placeholder = { Text("e.g. YouTube on TV, Lunch, Study…") },
+                    label = { Text("Name / Label") },
+                    placeholder = { Text("e.g. Daydreaming, Reading, YouTube on TV…") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("log_time_label_input")
+                )
+                OutlinedTextField(
+                    value = notesText,
+                    onValueChange = { notesText = it },
+                    label = { Text("Notes (optional)") },
+                    placeholder = { Text("Optional context or details…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("log_time_notes_input")
                 )
             }
 

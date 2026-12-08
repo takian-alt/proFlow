@@ -27,8 +27,8 @@ android {
         applicationId = "com.neuroflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 77
-        versionName = "20.57"
+        versionCode = 80
+        versionName = "20.60"
 
         // Toggle strict kiosk behavior at build time:
         // -PkioskStrictMode=true  => full lock task + hard restrictions
@@ -45,7 +45,12 @@ android {
 
     signingConfigs {
         create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
+            val localDebugKeystore = file("${rootDir}/debug.keystore")
+            storeFile = if (localDebugKeystore.exists()) {
+                localDebugKeystore
+            } else {
+                file("${System.getProperty("user.home")}/.android/debug.keystore")
+            }
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"

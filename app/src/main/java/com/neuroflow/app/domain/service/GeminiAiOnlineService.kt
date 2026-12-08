@@ -417,7 +417,12 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
     ): WeeklyAvoidanceAuditResult {
         val trimmedKey = apiKey?.trim().orEmpty()
         if (!useAi || trimmedKey.isBlank() || isRateLimited()) {
-            return localWeeklyAudit(recentlyDeletedTasksJson, recentRejectionsJson)
+            return localWeeklyAudit(
+                weeklyTelemetryJson = weeklyTelemetryJson,
+                recentlyDeletedJson = recentlyDeletedTasksJson,
+                chronicallyPostponedJson = chronicallyPostponedTasksJson,
+                recentRejectionsJson = recentRejectionsJson
+            )
         }
 
         val cacheKey = "weekly_audit_${weeklyTelemetryJson.hashCode()}_${recentlyDeletedTasksJson.hashCode()}_${chronicallyPostponedTasksJson.hashCode()}_${recentRejectionsJson.hashCode()}"
@@ -444,14 +449,13 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
         }
 
         val prompt = """
-            You are an elite Clinical Neuropsychologist and Chronobiologist specializing in adult ADHD executive dysfunction, 
-            the Borbély Two-Process Circadian Model, and cognitive friction mechanics.
-            Conduct a weekly forensic audit of avoided, postponed, and deleted tasks, and generate an updated Adaptive System Directive.
+            You are a practical, plain-spoken productivity coach reviewing a user's last 7 days of real tasks, energy, and time leaks.
+            Speak like a sharp human coach — clear, direct, encouraging, and concrete.
 
-            NON-NEGOTIABLE DIRECTIVES:
-            1. STRICT BAN ON GENERIC PLATITUDES: Never say "Stay focused", "Manage your time", "Just do it", or "Eat that frog".
-            2. GROUND IN EXECUTIVE FUNCTION: Frame all diagnoses via initiation threshold deficits, affective forecasting error, working memory saturation, or circadian dip mismatch.
-            3. PRESCRIPTIONS MUST BE 120-SECOND PROTOCOLS: Specific, micro-actionable tactics.
+            WRITING RULES:
+            1. NO CLINICAL OR ACADEMIC JARGON: Never use terms like "basal ganglia", "Borbély", "initiation threshold deficits", "affective forecasting", "working memory saturation", or robotic filler.
+            2. BE SPECIFIC TO THEIR DATA: Reference actual postponed/deleted task titles, peak hours, or top time-leak apps/categories from the telemetry below when available.
+            3. KEEP IT SCANNABLE: Short, plain-English sentences. Every prescription must be a concrete "Try this today" step.
 
             TELEMETRY:
             Weekly Metrics: $weeklyTelemetryJson
@@ -462,14 +466,14 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
             Return ONLY a valid JSON object conforming strictly to this schema:
             {
               "avoidanceAudit": {
-                "primaryAvoidancePattern": string,
-                "biologicalCircadianMismatch": string,
-                "neuropsychologicalTrigger": string,
+                "primaryAvoidancePattern": string (1-2 short sentences on what kept getting pushed or leaked this week),
+                "biologicalCircadianMismatch": string (1 short sentence comparing hard work timing vs their peak hours),
+                "neuropsychologicalTrigger": string (1 short plain sentence on the practical friction causing delays),
                 "tacticalPrescriptions": [
                   {
-                    "strategyName": string,
-                    "scientificRationale": string,
-                    "immediateActionProtocol": string
+                    "strategyName": string (2-4 word clear title),
+                    "scientificRationale": string (1 short plain sentence on why it helps),
+                    "immediateActionProtocol": string (1 concrete action the user can do today, naming a real task/leak if present)
                   }
                 ]
               },
@@ -494,8 +498,8 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
                     appendLine("[Adaptive System Directive — Calibrated via Weekly Audit]")
                     appendLine("- Profile: ${directiveObj.optString("summary", "Standard cognitive pacing.")}")
                     appendLine("- Estimation Bias Buffer: ${directiveObj.optDouble("estimationBiasBuffer", 1.25)}x")
-                    appendLine("- Friction Rule: ${directiveObj.optString("mandatoryFrictionRule", "Decompose tasks >45m into a 2m starter step.")}")
-                    appendLine("- Circadian Routing: ${directiveObj.optString("circadianRoutingRule", "Lock high cognitive work into morning peak.")}")
+                    appendLine("- Friction Rule: ${directiveObj.optString("mandatoryFrictionRule", "Break tasks over 45m into a small 2m starter step.")}")
+                    appendLine("- Circadian Routing: ${directiveObj.optString("circadianRoutingRule", "Keep deep work inside morning peak hours.")}")
                 }.trim()
 
                 WeeklyAvoidanceAuditResult(
@@ -503,10 +507,20 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
                     newSystemDirective = directiveFormatted
                 )
             } else {
-                localWeeklyAudit(recentlyDeletedTasksJson, recentRejectionsJson)
+                localWeeklyAudit(
+                    weeklyTelemetryJson = weeklyTelemetryJson,
+                    recentlyDeletedJson = recentlyDeletedTasksJson,
+                    chronicallyPostponedJson = chronicallyPostponedTasksJson,
+                    recentRejectionsJson = recentRejectionsJson
+                )
             }
         } catch (_: Exception) {
-            localWeeklyAudit(recentlyDeletedTasksJson, recentRejectionsJson)
+            localWeeklyAudit(
+                weeklyTelemetryJson = weeklyTelemetryJson,
+                recentlyDeletedJson = recentlyDeletedTasksJson,
+                chronicallyPostponedJson = chronicallyPostponedTasksJson,
+                recentRejectionsJson = recentRejectionsJson
+            )
         }
     }
 
@@ -967,33 +981,85 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
     }
 
     private fun localWeeklyAudit(
+        weeklyTelemetryJson: String = "{}",
         recentlyDeletedJson: String,
+        chronicallyPostponedJson: String = "[]",
         recentRejectionsJson: String = ""
     ): WeeklyAvoidanceAuditResult {
-        val auditJson = JSONObject().apply {
-            put("primaryAvoidancePattern", "Avoidance of unstructured tasks exceeding 60 minutes.")
-            put("biologicalCircadianMismatch", "Tasks placed during afternoon energy dips experienced higher postponement frequency.")
-            put("neuropsychologicalTrigger", "Initiation threshold friction and affective forecasting dread.")
-            put("tacticalPrescriptions", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("strategyName", "120-Second Gateway Doorway")
-                    put("scientificRationale", "Removes outcome pressure from the basal ganglia.")
-                    put("immediateActionProtocol", "Schedule only the first 2-minute starter step before committing to full duration.")
-                })
+        val telemetry = runCatching { JSONObject(weeklyTelemetryJson) }.getOrNull()
+        val postponedArr = runCatching { JSONArray(chronicallyPostponedJson) }.getOrNull()
+        val deletedArr = runCatching { JSONArray(recentlyDeletedJson) }.getOrNull()
+
+        val topPostponed = postponedArr?.takeIf { it.length() > 0 }?.optJSONObject(0)
+        val topPostponedTitle = topPostponed?.optString("title", "")?.trim().orEmpty()
+        val topPostponedCount = topPostponed?.optInt("postponeCount", 0) ?: 0
+        val topPostponedMins = topPostponed?.optInt("estimatedMinutes", 0) ?: 0
+        val deletedCount = deletedArr?.length() ?: 0
+
+        val peakStart = telemetry?.optInt("circadianPeakStart", 9) ?: 9
+        val peakEnd = telemetry?.optInt("circadianPeakEnd", 12) ?: 12
+        val completionPct = telemetry?.optInt("completionRatePercent", -1) ?: -1
+        val focusHours = telemetry?.optDouble("focusHours7d", -1.0) ?: -1.0
+
+        val pattern = when {
+            topPostponedTitle.isNotBlank() && postponedArr != null ->
+                "\"$topPostponedTitle\" was pushed back $topPostponedCount times (${postponedArr.length()} repeatedly delayed task${if (postponedArr.length() == 1) "" else "s"} this week)."
+            deletedCount > 0 ->
+                "$deletedCount task${if (deletedCount == 1) "" else "s"} were dropped this week—some blocks were likely scoped too big or scheduled at low-energy hours."
+            completionPct >= 0 && focusHours >= 0.0 ->
+                "You logged ${"%.1f".format(focusHours)}h of deep focus this week ($completionPct% task completion)."
+            else ->
+                "Larger, unsplit tasks tend to sit untouched when there isn't a quick 2-minute starting step."
+        }
+
+        val mismatch = "Your best focus window is ${peakStart}:00–${peakEnd}:00—heavy work scheduled outside this window is much harder to start."
+        val trigger = if (topPostponedMins >= 45) {
+            "Tasks estimated at ${topPostponedMins}m+ feel heavy to start all at once, so it's tempting to put them off."
+        } else {
+            "Starting without a clear first step creates friction right before you begin."
+        }
+
+        val prescriptions = JSONArray().apply {
+            put(JSONObject().apply {
+                put("strategyName", "2-Minute First Step")
+                put("scientificRationale", "Starting small makes the hardest part—opening the task—feel effortless.")
+                put(
+                    "immediateActionProtocol",
+                    if (topPostponedTitle.isNotBlank()) {
+                        "Open \"$topPostponedTitle\" and do only the first 2-minute step today, then decide if you want to keep going."
+                    } else {
+                        "Pick one delayed task and schedule just a 2-minute starter step in your ${peakStart}:00–${peakEnd}:00 peak."
+                    }
+                )
             })
+            put(JSONObject().apply {
+                put("strategyName", "Protect Peak Hours")
+                put("scientificRationale", "Matching hard tasks to your natural peak cuts procrastination in half.")
+                put(
+                    "immediateActionProtocol",
+                    "Move your hardest active task into ${peakStart}:00–${peakEnd}:00 and push routine chores to the afternoon."
+                )
+            })
+        }
+
+        val auditJson = JSONObject().apply {
+            put("primaryAvoidancePattern", pattern)
+            put("biologicalCircadianMismatch", mismatch)
+            put("neuropsychologicalTrigger", trigger)
+            put("tacticalPrescriptions", prescriptions)
         }.toString()
 
         val routingRule = if (recentRejectionsJson.isNotBlank() && recentRejectionsJson != "None") {
-            "High cognitive tasks locked to peak windows; avoid user-disliked slots ($recentRejectionsJson)."
+            "Keep deep work inside ${peakStart}:00-${peakEnd}:00; avoid disliked slots ($recentRejectionsJson)."
         } else {
-            "High cognitive tasks locked to morning peak (09:30-12:30)."
+            "Keep deep work inside ${peakStart}:00-${peakEnd}:00 peak hours."
         }
 
         val directive = """
-            [Adaptive System Directive — Calibrated via Local Neuro-Profile]
-            - Profile: High velocity on <45m structured tasks; friction on large blocks.
+            [Adaptive System Directive — Calibrated via Local Profile]
+            - Profile: Steady progress on structured tasks <45m; friction on large unsplit blocks.
             - Estimation Bias Buffer: 1.25x
-            - Friction Rule: Any task >45m must be preceded by a <=3-minute activation step.
+            - Friction Rule: Break any task >45m into a 2-minute starter step first.
             - Circadian Routing: $routingRule
         """.trimIndent()
 

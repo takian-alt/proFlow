@@ -57,7 +57,9 @@ sealed class LedgerBlockRef {
         val logId: String,
         val source: String,
         val sourceRefId: String?,
-        val packageName: String? = null
+        val packageName: String? = null,
+        val subtype: String = "",
+        val notes: String = ""
     ) : LedgerBlockRef()
 
     data class SleepLog(

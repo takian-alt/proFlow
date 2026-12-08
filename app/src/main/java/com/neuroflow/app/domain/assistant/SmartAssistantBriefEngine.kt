@@ -44,13 +44,27 @@ data class BriefPillarCard(
     val tone: BriefTone = BriefTone.INFO
 )
 
+enum class BriefActionType {
+    START_FOCUS,
+    TAKE_BREAK,
+    LOG_HYDRATION
+}
+
+data class BriefPrimaryAction(
+    val label: String,
+    val type: BriefActionType,
+    val taskId: String? = null,
+    val breakMinutes: Int = 10
+)
+
 data class SmartAssistantBriefModel(
     val statusHeadline: String = "Calibrating your daily brief",
     val statusPill: String = "Syncing",
     val trajectoryLabel: String = "",
     val energyPercent: Int = 75,
     val coachDirective: String? = null,
-    val pillars: List<BriefPillarCard> = emptyList()
+    val pillars: List<BriefPillarCard> = emptyList(),
+    val primaryAction: BriefPrimaryAction? = null
 )
 
 object SmartAssistantBriefEngine {
@@ -135,6 +149,19 @@ object SmartAssistantBriefEngine {
         )
         val statusPill = phaseLabel(snapshot.phase)
         val directive = prefs.adaptiveSystemDirective.trim().takeIf { it.isNotBlank() }
+        val primaryAction = resolvePrimaryAction(
+            nowMillis = nowMillis,
+            nowMinuteOfDay = nowMinuteOfDay,
+            dayStartMillis = dayStartMillis,
+            dayEndMillis = dayEndMillis,
+            epochDayToday = epochDayToday,
+            usableEnergy = usableEnergy,
+            fatigueZone = energyUi.fatigueZone,
+            prefs = prefs,
+            allTasks = allTasks,
+            allGoals = allGoals,
+            activeFocusTitle = activeFocusTitle
+        )
 
         return SmartAssistantBriefModel(
             statusHeadline = statusHeadline,
@@ -142,8 +169,89 @@ object SmartAssistantBriefEngine {
             trajectoryLabel = trajectoryLabel,
             energyPercent = usableEnergy,
             coachDirective = directive,
-            pillars = listOf(energyPillar, focusPillar, goalsFuelPillar)
+            pillars = listOf(energyPillar, focusPillar, goalsFuelPillar),
+            primaryAction = primaryAction
         )
+    }
+
+    private fun resolvePrimaryAction(
+        nowMillis: Long,
+        nowMinuteOfDay: Int,
+        dayStartMillis: Long,
+        dayEndMillis: Long,
+        epochDayToday: Long,
+        usableEnergy: Int,
+        fatigueZone: FatigueZone,
+        prefs: UserPreferences,
+        allTasks: List<TaskEntity>,
+        allGoals: List<GoalEntity>,
+        activeFocusTitle: String?
+    ): BriefPrimaryAction? {
+        if (activeFocusTitle != null) return null
+
+        if (usableEnergy < 38 || fatigueZone == FatigueZone.CRITICAL) {
+            return BriefPrimaryAction(
+                label = "Take 10m Reset Break",
+                type = BriefActionType.TAKE_BREAK,
+                breakMinutes = 10
+            )
+        }
+
+        val activeTasks = allTasks.filter { it.status == TaskStatus.ACTIVE && it.isSchedulableUserTask() }
+        val goalsById = allGoals.associateBy { it.id }
+        val unblockedActive = activeTasks.filter { !DependencyGraphResolver.isTaskBlocked(it, activeTasks, goalsById) }
+
+        val topUrgent = unblockedActive
+            .mapNotNull { task ->
+                val due = task.resolveDeadlineEpochMillis(nowMillis) ?: return@mapNotNull null
+                if (due <= nowMillis + ONE_DAY_MILLIS) task to due else null
+            }
+            .minByOrNull { it.second }
+            ?.first
+
+        val nextScheduled = unblockedActive
+            .mapNotNull { task ->
+                val start = task.resolveScheduledEpochMillis(dayStartMillis) ?: return@mapNotNull null
+                if (start in (nowMillis - 15 * 60_000L)..dayEndMillis) task to start else null
+            }
+            .minByOrNull { it.second }
+            ?.first
+
+        val topFallback = unblockedActive
+            .sortedWith(
+                compareByDescending<TaskEntity> { it.isFrog }
+                    .thenBy { priorityRank(it.priority) }
+            )
+            .firstOrNull()
+
+        val focusTarget = topUrgent ?: nextScheduled ?: topFallback
+        if (focusTarget != null) {
+            return BriefPrimaryAction(
+                label = "Start: ${focusTarget.title.truncate(22)}",
+                type = BriefActionType.START_FOCUS,
+                taskId = focusTarget.id
+            )
+        }
+
+        val expectedCupsByNow = when {
+            nowMinuteOfDay < 11 * 60 -> 1
+            nowMinuteOfDay < 15 * 60 -> 3
+            else -> 5
+        }
+        val todayCups = if (prefs.todayHydrationEpochDay == epochDayToday) {
+            prefs.todayHydrationCount
+        } else {
+            parsePhysiologicalLogs(prefs.quickPhysiologicalLogsJson)
+                .count { it.type == PhysiologicalEventType.HYDRATION && it.timestampMillis >= dayStartMillis }
+        }
+        if (todayCups < expectedCupsByNow) {
+            return BriefPrimaryAction(
+                label = "+1 Cup Water ($todayCups/$HYDRATION_TARGET_CUPS)",
+                type = BriefActionType.LOG_HYDRATION
+            )
+        }
+
+        return null
     }
 
     private fun buildEnergyRecoveryPillar(

@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-proflow-8586537b-2439-4ede-a85a-22ca3084eb1e</string>
+    <string name="firestore_database_id" translatable="false">(default)</string>
 </resources>

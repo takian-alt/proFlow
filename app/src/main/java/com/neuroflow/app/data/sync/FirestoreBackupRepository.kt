@@ -1,8 +1,11 @@
 package com.neuroflow.app.data.sync
 
 import android.os.Build
+import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.WriteBatch
 import com.neuroflow.app.BuildConfig
@@ -35,10 +38,14 @@ import com.neuroflow.app.domain.model.TaskWorkContext
 import com.neuroflow.app.domain.model.TaskType
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -72,11 +79,21 @@ data class BackupPayload(
 // ---------------------------------------------------------------------------
 @Singleton
 class FirestoreBackupRepository @Inject constructor(
-    private val firestore: FirebaseFirestore
+    private val firestore: FirebaseFirestore,
+    private val auth: FirebaseAuth? = null,
+    private val databaseId: String = "(default)"
 ) {
-    // -----------------------------------------------------------------------
-    // Firestore path helpers
-    // -----------------------------------------------------------------------
+    private companion object {
+        const val TAG = "FirestoreBackupRepo"
+        const val SDK_HANDSHAKE_TIMEOUT_MS = 12_000L
+        val ALL_SUBCOLLECTIONS = listOf(
+            "meta", "tasks", "goals", "timeSessions", "woopData",
+            "ulyssesContracts", "sleepLogs", "hyperFocusSessions",
+            "energyPredictions", "notes", "protectedSlots", "taskMicroSteps", "quickNotes",
+            "focusSessions", "eventReminders", "timeActivityLogs", "dailyAppUsageSnapshots",
+            "appCategoryRules", "preferences"
+        )
+    }
 
     /** users/{uid}/backups */
     private fun backupsRef(uid: String) =
@@ -85,6 +102,117 @@ class FirestoreBackupRepository @Inject constructor(
     /** users/{uid}/backups/{backupId} */
     private fun backupDocRef(uid: String, backupId: String) =
         backupsRef(uid).document(backupId)
+
+    private fun isTransientConnectivityFailure(e: Throwable): Boolean {
+        val fsEx = generateSequence(e) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsEx != null && (
+                fsEx.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    fsEx.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+                )
+        ) {
+            return true
+        }
+        val msg = e.message.orEmpty()
+        return msg.contains("offline", ignoreCase = true) ||
+            msg.contains("UNAVAILABLE", ignoreCase = true) ||
+            msg.contains("DEADLINE_EXCEEDED", ignoreCase = true)
+    }
+
+    private suspend fun resolveRestSession(): Pair<String, String>? {
+        val projectId = runCatching { firestore.app.options.projectId }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val user = auth?.currentUser ?: return null
+        val token = runCatching { user.getIdToken(false).await().token }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return projectId to token
+    }
+
+    private suspend fun <T> runWithRestFallback(
+        sdkTimeoutMs: Long = SDK_HANDSHAKE_TIMEOUT_MS,
+        sdkBlock: suspend () -> T,
+        restBlock: suspend (projectId: String, idToken: String) -> T
+    ): T {
+        return try {
+            withTimeout(sdkTimeoutMs) {
+                sdkBlock()
+            }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException && currentCoroutineContext().isActive) {
+                val session = resolveRestSession() ?: throw e
+                Log.w(TAG, "Firestore SDK timed out after ${sdkTimeoutMs}ms; falling back to HTTPS REST")
+                restBlock(session.first, session.second)
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            if (isTransientConnectivityFailure(e)) {
+                val session = resolveRestSession() ?: throw e
+                Log.w(TAG, "Firestore SDK transient failure (${e.message}); falling back to HTTPS REST")
+                restBlock(session.first, session.second)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun buildMetaMap(
+        uid: String,
+        backupId: String,
+        createdAt: Long,
+        payload: BackupPayload
+    ): Map<String, Any> = mapOf(
+        "backupId" to backupId,
+        "userId" to uid,
+        "createdAt" to createdAt,
+        "deviceId" to (Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"),
+        "appVersion" to BuildConfig.VERSION_NAME,
+        "isComplete" to false,
+        "taskCount" to payload.tasks.size,
+        "goalCount" to payload.goals.size,
+        "timeSessionCount" to payload.timeSessions.size,
+        "woopCount" to payload.woopData.size,
+        "ulyssesCount" to payload.ulyssesContracts.size,
+        "sleepLogCount" to payload.sleepLogs.size,
+        "energyPredictionCount" to payload.energyPredictions.size,
+        "hyperFocusCount" to payload.hyperFocusSessions.size,
+        "noteCount" to payload.notes.size,
+        "protectedSlotCount" to payload.protectedSlots.size,
+        "taskMicroStepCount" to payload.taskMicroSteps.size,
+        "quickNoteCount" to payload.quickNotes.size,
+        "focusSessionCount" to payload.focusSessions.size,
+        "eventReminderCount" to payload.eventReminders.size,
+        "timeActivityLogCount" to payload.timeActivityLogs.size,
+        "dailyAppUsageSnapshotCount" to payload.dailyAppUsageSnapshots.size,
+        "appCategoryRuleCount" to payload.appCategoryRules.size
+    )
+
+    private fun payloadCollections(payload: BackupPayload): List<Pair<String, List<Map<String, Any?>>>> = listOf(
+        "tasks" to payload.tasks.map { it.toMap() },
+        "goals" to payload.goals.map { it.toMap() },
+        "timeSessions" to payload.timeSessions.map { it.toMap() },
+        "woopData" to payload.woopData.map { it.toMap() },
+        "ulyssesContracts" to payload.ulyssesContracts.map { it.toMap() },
+        "sleepLogs" to payload.sleepLogs.map { it.toMap() },
+        "hyperFocusSessions" to payload.hyperFocusSessions.map { it.toMap() },
+        "energyPredictions" to payload.energyPredictions.map { it.toMap() },
+        "notes" to payload.notes.map { it.toMap() },
+        "protectedSlots" to payload.protectedSlots.map { it.toMap() },
+        "taskMicroSteps" to payload.taskMicroSteps.map { it.toMap() },
+        "quickNotes" to payload.quickNotes.map { it.toMap() },
+        "focusSessions" to payload.focusSessions.map { it.toMap() },
+        "eventReminders" to payload.eventReminders.map { it.toMap() },
+        "timeActivityLogs" to payload.timeActivityLogs.map { it.toMap() },
+        "dailyAppUsageSnapshots" to payload.dailyAppUsageSnapshots.map { it.toMap() },
+        "appCategoryRules" to payload.appCategoryRules.map { it.toMap() }
+    )
+
+    private fun docIdForItem(item: Map<String, Any?>): String =
+        (item["id"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (item["taskId"] as? String)?.takeIf { it.isNotBlank() }
+            ?: (item["packageName"] as? String)?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
 
     // -----------------------------------------------------------------------
     // Public API
@@ -105,61 +233,40 @@ class FirestoreBackupRepository @Inject constructor(
         val userDocPath = "users/$uid"
         return try {
             require(uid.isNotBlank()) { "User ID must not be blank" }
-            val backupId = UUID.randomUUID().toString()
-            val backupRef = backupDocRef(uid, backupId)
-            val createdAt = System.currentTimeMillis()
-
-            // --- meta document -------------------------------------------
-            val meta = mapOf<String, Any>(
-                "backupId" to backupId,
-                "userId" to uid,
-                "createdAt" to createdAt,
-                "deviceId" to (Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"),
-                "appVersion" to BuildConfig.VERSION_NAME,
-                "isComplete" to false,
-                "taskCount" to payload.tasks.size,
-                "goalCount" to payload.goals.size,
-                "timeSessionCount" to payload.timeSessions.size,
-                "woopCount" to payload.woopData.size,
-                "ulyssesCount" to payload.ulyssesContracts.size,
-                "sleepLogCount" to payload.sleepLogs.size,
-                "energyPredictionCount" to payload.energyPredictions.size,
-                "hyperFocusCount" to payload.hyperFocusSessions.size,
-                "noteCount" to payload.notes.size,
-                "protectedSlotCount" to payload.protectedSlots.size,
-                "taskMicroStepCount" to payload.taskMicroSteps.size,
-                "quickNoteCount" to payload.quickNotes.size,
-                "focusSessionCount" to payload.focusSessions.size,
-                "eventReminderCount" to payload.eventReminders.size,
-                "timeActivityLogCount" to payload.timeActivityLogs.size,
-                "dailyAppUsageSnapshotCount" to payload.dailyAppUsageSnapshots.size,
-                "appCategoryRuleCount" to payload.appCategoryRules.size
+            val backupId = runWithRestFallback(
+                sdkTimeoutMs = 60_000L,
+                sdkBlock = { uploadBackupViaSdk(uid, payload) },
+                restBlock = { projectId, idToken -> uploadBackupViaRest(uid, payload, projectId, idToken) }
             )
+            Result.success(backupId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, userDocPath)
+            Result.failure(Exception(friendlyFirestoreMessage(e, "Upload failed"), e))
+        }
+    }
 
-            // 1. Write document directly at users/{uid}/backups/{backupId} so it is never virtual
+    private suspend fun uploadBackupViaSdk(uid: String, payload: BackupPayload): String {
+        val backupId = UUID.randomUUID().toString()
+        val backupRef = backupDocRef(uid, backupId)
+        val createdAt = System.currentTimeMillis()
+        val meta = buildMetaMap(uid, backupId, createdAt, payload)
+
+        // 1. Handshake write with short timeout so stalled gRPC fails over quickly
+        withTimeout(SDK_HANDSHAKE_TIMEOUT_MS) {
             backupRef.set(meta).await()
+        }
 
-            // 2. Upload entity sub-collections and preferences concurrently
+        // 2. Upload entity sub-collections and preferences concurrently
+        withTimeout(45_000L) {
             coroutineScope {
-                val jobs = mutableListOf(
-                    async { uploadCollection(backupRef.collection("tasks"), payload.tasks.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("goals"), payload.goals.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("timeSessions"), payload.timeSessions.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("woopData"), payload.woopData.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("ulyssesContracts"), payload.ulyssesContracts.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("sleepLogs"), payload.sleepLogs.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("hyperFocusSessions"), payload.hyperFocusSessions.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("energyPredictions"), payload.energyPredictions.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("notes"), payload.notes.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("protectedSlots"), payload.protectedSlots.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("taskMicroSteps"), payload.taskMicroSteps.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("quickNotes"), payload.quickNotes.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("focusSessions"), payload.focusSessions.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("eventReminders"), payload.eventReminders.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("timeActivityLogs"), payload.timeActivityLogs.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("dailyAppUsageSnapshots"), payload.dailyAppUsageSnapshots.map { it.toMap() }) },
-                    async { uploadCollection(backupRef.collection("appCategoryRules"), payload.appCategoryRules.map { it.toMap() }) }
-                )
+                val jobs = payloadCollections(payload)
+                    .filter { it.second.isNotEmpty() }
+                    .map { (colName, items) ->
+                        async { uploadCollection(backupRef.collection(colName), items) }
+                    }
+                    .toMutableList()
                 if (payload.preferences.isNotEmpty()) {
                     jobs.add(async {
                         backupRef.collection("preferences").document("data")
@@ -197,14 +304,71 @@ class FirestoreBackupRepository @Inject constructor(
                 ),
                 SetOptions.merge()
             ).await()
-
-            Result.success(backupId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, userDocPath)
-            Result.failure(Exception(friendlyFirestoreMessage(e, "Upload failed"), e))
         }
+
+        return backupId
+    }
+
+    private suspend fun uploadBackupViaRest(
+        uid: String,
+        payload: BackupPayload,
+        projectId: String,
+        idToken: String
+    ): String {
+        val backupId = UUID.randomUUID().toString()
+        val createdAt = System.currentTimeMillis()
+        val meta = buildMetaMap(uid, backupId, createdAt, payload)
+        val backupPath = "users/$uid/backups/$backupId"
+
+        FirestoreRestClient.setDocument(projectId, databaseId, idToken, backupPath, meta)
+
+        val entityWrites = buildList {
+            for ((colName, items) in payloadCollections(payload)) {
+                for (item in items) {
+                    val docId = docIdForItem(item)
+                    add("$backupPath/$colName/$docId" to item.filterValues { it != null })
+                }
+            }
+            if (payload.preferences.isNotEmpty()) {
+                add("$backupPath/preferences/data" to payload.preferences)
+            }
+        }
+        FirestoreRestClient.batchSetDocuments(projectId, databaseId, idToken, entityWrites)
+
+        val completedMeta = meta + ("isComplete" to true)
+        FirestoreRestClient.batchSetDocuments(
+            projectId,
+            databaseId,
+            idToken,
+            listOf(
+                backupPath to completedMeta,
+                "$backupPath/meta/info" to completedMeta
+            )
+        )
+
+        val userDocPath = "users/$uid"
+        val currentDoc = FirestoreRestClient.getDocument(projectId, databaseId, idToken, userDocPath)
+        @Suppress("UNCHECKED_CAST")
+        val existingList = (currentDoc?.get("backups") as? List<Map<String, Any?>>)?.toMutableList() ?: mutableListOf()
+        existingList.removeAll { it["backupId"] == backupId }
+        existingList.add(0, completedMeta)
+        val trimmedList = existingList.take(5)
+
+        val indexUpdate = mapOf(
+            "uid" to uid,
+            "latestBackupId" to backupId,
+            "updatedAt" to createdAt,
+            "backups" to trimmedList
+        )
+        FirestoreRestClient.setDocument(
+            projectId = projectId,
+            databaseId = databaseId,
+            idToken = idToken,
+            relativePath = userDocPath,
+            data = indexUpdate,
+            mergeFieldPaths = indexUpdate.keys.toList()
+        )
+        return backupId
     }
 
     /**
@@ -214,22 +378,11 @@ class FirestoreBackupRepository @Inject constructor(
     suspend fun downloadLatestBackup(uid: String): Result<BackupPayload?> {
         val userDocPath = "users/$uid"
         return try {
-            val userDoc = firestore.collection("users").document(uid).get().await()
-            val indexedId = userDoc.getString("latestBackupId")
-
-            if (!indexedId.isNullOrBlank()) {
-                val payload = downloadBackupById(uid, indexedId)
-                if (payload != null) return Result.success(payload)
-            }
-
-            val snapshots = backupsRef(uid).get().await()
-            val fallbackId = snapshots.documents
-                .filter { it.getBoolean("isComplete") != false }
-                .maxByOrNull { it.getLong("createdAt") ?: 0L }
-                ?.id
-                ?: return Result.success(null)
-
-            val payload = downloadBackupById(uid, fallbackId)
+            val payload = runWithRestFallback(
+                sdkTimeoutMs = 40_000L,
+                sdkBlock = { downloadLatestBackupViaSdk(uid) },
+                restBlock = { projectId, idToken -> downloadLatestBackupViaRest(uid, projectId, idToken) }
+            )
             Result.success(payload)
         } catch (e: CancellationException) {
             throw e
@@ -239,59 +392,60 @@ class FirestoreBackupRepository @Inject constructor(
         }
     }
 
+    private suspend fun downloadLatestBackupViaSdk(uid: String): BackupPayload? {
+        val userDoc = withTimeout(SDK_HANDSHAKE_TIMEOUT_MS) {
+            firestore.collection("users").document(uid).get().await()
+        }
+        val indexedId = userDoc.getString("latestBackupId")
+
+        if (!indexedId.isNullOrBlank()) {
+            val payload = downloadBackupByIdViaSdk(uid, indexedId)
+            if (payload != null) return payload
+        }
+
+        val snapshots = backupsRef(uid).get().await()
+        val fallbackId = snapshots.documents
+            .filter { it.getBoolean("isComplete") != false }
+            .maxByOrNull { it.getLong("createdAt") ?: 0L }
+            ?.id
+            ?: return null
+
+        return downloadBackupByIdViaSdk(uid, fallbackId)
+    }
+
+    private suspend fun downloadLatestBackupViaRest(
+        uid: String,
+        projectId: String,
+        idToken: String
+    ): BackupPayload? {
+        val userDoc = FirestoreRestClient.getDocument(projectId, databaseId, idToken, "users/$uid")
+        val indexedId = userDoc?.str("latestBackupId")
+        if (!indexedId.isNullOrBlank()) {
+            val payload = downloadBackupByIdViaRest(uid, indexedId, projectId, idToken)
+            if (payload != null) return payload
+        }
+
+        val backupDocs = FirestoreRestClient.listCollection(projectId, databaseId, idToken, "users/$uid/backups")
+        val fallbackId = backupDocs
+            .filter { it.second.bool("isComplete") != false }
+            .maxByOrNull { it.second.long("createdAt") ?: 0L }
+            ?.first
+            ?: return null
+
+        return downloadBackupByIdViaRest(uid, fallbackId, projectId, idToken)
+    }
+
     /**
      * Lists all available complete backup metadata entries, ordered newest first.
      */
     suspend fun listBackups(uid: String): Result<List<BackupMeta>> {
         val backupsPath = "users/$uid/backups"
         return try {
-            val userDoc = firestore.collection("users").document(uid).get().await()
-            @Suppress("UNCHECKED_CAST")
-            val indexList = userDoc.get("backups") as? List<Map<String, Any?>>
-            if (!indexList.isNullOrEmpty()) {
-                val metas = indexList.mapNotNull { map ->
-                    if (map["isComplete"] == false) return@mapNotNull null
-                    val bid = map["backupId"] as? String ?: return@mapNotNull null
-                    BackupMeta(
-                        backupId = bid,
-                        createdAt = (map["createdAt"] as? Number)?.toLong() ?: 0L,
-                        deviceId = map["deviceId"] as? String ?: "",
-                        appVersion = map["appVersion"] as? String ?: "",
-                        taskCount = (map["taskCount"] as? Number)?.toInt() ?: 0,
-                        goalCount = (map["goalCount"] as? Number)?.toInt() ?: 0
-                    )
-                }.sortedByDescending { it.createdAt }
-                if (metas.isNotEmpty()) return Result.success(metas)
-            }
-
-            // Fallback: query collection directly
-            val snapshots = backupsRef(uid).get().await()
-            val metas = snapshots.documents.mapNotNull { doc ->
-                if (doc.getBoolean("isComplete") == false) return@mapNotNull null
-                var createdAt = doc.getLong("createdAt")
-                var taskCount = doc.getLong("taskCount")?.toInt()
-                var goalCount = doc.getLong("goalCount")?.toInt()
-
-                if (createdAt == null) {
-                    val sub = doc.reference.collection("meta").document("info").get().await()
-                    if (sub.exists()) {
-                        if (sub.getBoolean("isComplete") == false) return@mapNotNull null
-                        createdAt = sub.getLong("createdAt")
-                        taskCount = sub.getLong("taskCount")?.toInt()
-                        goalCount = sub.getLong("goalCount")?.toInt()
-                    }
-                }
-
-                BackupMeta(
-                    backupId = doc.getString("backupId") ?: doc.id,
-                    createdAt = createdAt ?: 0L,
-                    deviceId = doc.getString("deviceId") ?: "",
-                    appVersion = doc.getString("appVersion") ?: "",
-                    taskCount = taskCount ?: 0,
-                    goalCount = goalCount ?: 0
-                )
-            }.sortedByDescending { it.createdAt }
-
+            val metas = runWithRestFallback(
+                sdkTimeoutMs = 20_000L,
+                sdkBlock = { listBackupsViaSdk(uid) },
+                restBlock = { projectId, idToken -> listBackupsViaRest(uid, projectId, idToken) }
+            )
             Result.success(metas)
         } catch (e: CancellationException) {
             throw e
@@ -299,6 +453,101 @@ class FirestoreBackupRepository @Inject constructor(
             handleFirestoreError(e, OperationType.LIST, backupsPath)
             Result.failure(Exception(friendlyFirestoreMessage(e, "Failed to list backups"), e))
         }
+    }
+
+    private suspend fun listBackupsViaSdk(uid: String): List<BackupMeta> {
+        val userDoc = withTimeout(SDK_HANDSHAKE_TIMEOUT_MS) {
+            firestore.collection("users").document(uid).get().await()
+        }
+        @Suppress("UNCHECKED_CAST")
+        val indexList = userDoc.get("backups") as? List<Map<String, Any?>>
+        parseBackupMetasFromIndex(indexList)?.let { if (it.isNotEmpty()) return it }
+
+        val snapshots = backupsRef(uid).get().await()
+        return snapshots.documents.mapNotNull { doc ->
+            if (doc.getBoolean("isComplete") == false) return@mapNotNull null
+            var createdAt = doc.getLong("createdAt")
+            var taskCount = doc.getLong("taskCount")?.toInt()
+            var goalCount = doc.getLong("goalCount")?.toInt()
+
+            if (createdAt == null) {
+                val sub = doc.reference.collection("meta").document("info").get().await()
+                if (sub.exists()) {
+                    if (sub.getBoolean("isComplete") == false) return@mapNotNull null
+                    createdAt = sub.getLong("createdAt")
+                    taskCount = sub.getLong("taskCount")?.toInt()
+                    goalCount = sub.getLong("goalCount")?.toInt()
+                }
+            }
+
+            BackupMeta(
+                backupId = doc.getString("backupId") ?: doc.id,
+                createdAt = createdAt ?: 0L,
+                deviceId = doc.getString("deviceId") ?: "",
+                appVersion = doc.getString("appVersion") ?: "",
+                taskCount = taskCount ?: 0,
+                goalCount = goalCount ?: 0
+            )
+        }.sortedByDescending { it.createdAt }
+    }
+
+    private suspend fun listBackupsViaRest(
+        uid: String,
+        projectId: String,
+        idToken: String
+    ): List<BackupMeta> {
+        val userDoc = FirestoreRestClient.getDocument(projectId, databaseId, idToken, "users/$uid")
+        @Suppress("UNCHECKED_CAST")
+        val indexList = userDoc?.get("backups") as? List<Map<String, Any?>>
+        parseBackupMetasFromIndex(indexList)?.let { if (it.isNotEmpty()) return it }
+
+        val docs = FirestoreRestClient.listCollection(projectId, databaseId, idToken, "users/$uid/backups")
+        return docs.mapNotNull { (docId, data) ->
+            if (data.bool("isComplete") == false) return@mapNotNull null
+            var createdAt = data.long("createdAt")
+            var taskCount = data.int("taskCount")
+            var goalCount = data.int("goalCount")
+
+            if (createdAt == null) {
+                val sub = FirestoreRestClient.getDocument(
+                    projectId,
+                    databaseId,
+                    idToken,
+                    "users/$uid/backups/$docId/meta/info"
+                )
+                if (sub != null) {
+                    if (sub.bool("isComplete") == false) return@mapNotNull null
+                    createdAt = sub.long("createdAt")
+                    taskCount = sub.int("taskCount")
+                    goalCount = sub.int("goalCount")
+                }
+            }
+
+            BackupMeta(
+                backupId = data.str("backupId") ?: docId,
+                createdAt = createdAt ?: 0L,
+                deviceId = data.str("deviceId") ?: "",
+                appVersion = data.str("appVersion") ?: "",
+                taskCount = taskCount ?: 0,
+                goalCount = goalCount ?: 0
+            )
+        }.sortedByDescending { it.createdAt }
+    }
+
+    private fun parseBackupMetasFromIndex(indexList: List<Map<String, Any?>>?): List<BackupMeta>? {
+        if (indexList.isNullOrEmpty()) return null
+        return indexList.mapNotNull { map ->
+            if (map["isComplete"] == false) return@mapNotNull null
+            val bid = map["backupId"] as? String ?: return@mapNotNull null
+            BackupMeta(
+                backupId = bid,
+                createdAt = (map["createdAt"] as? Number)?.toLong() ?: 0L,
+                deviceId = map["deviceId"] as? String ?: "",
+                appVersion = map["appVersion"] as? String ?: "",
+                taskCount = (map["taskCount"] as? Number)?.toInt() ?: 0,
+                goalCount = (map["goalCount"] as? Number)?.toInt() ?: 0
+            )
+        }.sortedByDescending { it.createdAt }
     }
 
     /**
@@ -326,43 +575,87 @@ class FirestoreBackupRepository @Inject constructor(
     suspend fun deleteBackup(uid: String, backupId: String): Result<Unit> {
         val backupPath = "users/$uid/backups/$backupId"
         return try {
-            val backupRef = backupDocRef(uid, backupId)
-            val subCollections = listOf(
-                "meta", "tasks", "goals", "timeSessions", "woopData",
-                "ulyssesContracts", "sleepLogs", "hyperFocusSessions",
-                "energyPredictions", "notes", "protectedSlots", "taskMicroSteps", "quickNotes",
-                "focusSessions", "eventReminders", "timeActivityLogs", "dailyAppUsageSnapshots",
-                "appCategoryRules", "preferences"
+            runWithRestFallback(
+                sdkTimeoutMs = 30_000L,
+                sdkBlock = { deleteBackupViaSdk(uid, backupId) },
+                restBlock = { projectId, idToken -> deleteBackupViaRest(uid, backupId, projectId, idToken) }
             )
-            coroutineScope {
-                subCollections.map { colName ->
-                    async { deleteCollection(backupRef.collection(colName)) }
-                }.awaitAll()
-            }
-            backupRef.delete().await()
-
-            // Update user document index without writing explicit null
-            val userDocRef = firestore.collection("users").document(uid)
-            val userDoc = userDocRef.get().await()
-            @Suppress("UNCHECKED_CAST")
-            val existingList = (userDoc.get("backups") as? List<Map<String, Any?>>)?.toMutableList()
-            if (existingList != null) {
-                existingList.removeAll { it["backupId"] == backupId }
-                val newLatest = existingList.firstOrNull()?.get("backupId") as? String
-                val updates = mutableMapOf<String, Any>(
-                    "backups" to existingList,
-                    "updatedAt" to System.currentTimeMillis()
-                )
-                updates["latestBackupId"] = newLatest ?: FieldValue.delete()
-                userDocRef.set(updates, SetOptions.merge()).await()
-            }
-
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, backupPath)
             Result.failure(Exception(friendlyFirestoreMessage(e, "Failed to delete backup"), e))
+        }
+    }
+
+    private suspend fun deleteBackupViaSdk(uid: String, backupId: String) {
+        val backupRef = backupDocRef(uid, backupId)
+        coroutineScope {
+            ALL_SUBCOLLECTIONS.map { colName ->
+                async { deleteCollection(backupRef.collection(colName)) }
+            }.awaitAll()
+        }
+        backupRef.delete().await()
+
+        val userDocRef = firestore.collection("users").document(uid)
+        val userDoc = userDocRef.get().await()
+        @Suppress("UNCHECKED_CAST")
+        val existingList = (userDoc.get("backups") as? List<Map<String, Any?>>)?.toMutableList()
+        if (existingList != null) {
+            existingList.removeAll { it["backupId"] == backupId }
+            val newLatest = existingList.firstOrNull()?.get("backupId") as? String
+            val updates = mutableMapOf<String, Any>(
+                "backups" to existingList,
+                "updatedAt" to System.currentTimeMillis()
+            )
+            updates["latestBackupId"] = newLatest ?: FieldValue.delete()
+            userDocRef.set(updates, SetOptions.merge()).await()
+        }
+    }
+
+    private suspend fun deleteBackupViaRest(
+        uid: String,
+        backupId: String,
+        projectId: String,
+        idToken: String
+    ) {
+        val backupPath = "users/$uid/backups/$backupId"
+        coroutineScope {
+            ALL_SUBCOLLECTIONS.map { colName ->
+                async {
+                    FirestoreRestClient.deleteCollection(projectId, databaseId, idToken, "$backupPath/$colName")
+                }
+            }.awaitAll()
+        }
+        FirestoreRestClient.deleteDocument(projectId, databaseId, idToken, backupPath)
+
+        val userDocPath = "users/$uid"
+        val userDoc = FirestoreRestClient.getDocument(projectId, databaseId, idToken, userDocPath)
+        @Suppress("UNCHECKED_CAST")
+        val existingList = (userDoc?.get("backups") as? List<Map<String, Any?>>)?.toMutableList()
+        if (existingList != null) {
+            existingList.removeAll { it["backupId"] == backupId }
+            val newLatest = existingList.firstOrNull()?.get("backupId") as? String
+            val updates = mutableMapOf<String, Any>(
+                "backups" to existingList,
+                "updatedAt" to System.currentTimeMillis()
+            )
+            val deleteFields = if (newLatest != null) {
+                updates["latestBackupId"] = newLatest
+                emptyList()
+            } else {
+                listOf("latestBackupId")
+            }
+            FirestoreRestClient.setDocument(
+                projectId = projectId,
+                databaseId = databaseId,
+                idToken = idToken,
+                relativePath = userDocPath,
+                data = updates,
+                mergeFieldPaths = updates.keys.toList(),
+                deleteFieldPaths = deleteFields
+            )
         }
     }
 
@@ -386,10 +679,7 @@ class FirestoreBackupRepository @Inject constructor(
         for (chunk in chunks) {
             val batch: WriteBatch = firestore.batch()
             for (item in chunk) {
-                val docId = (item["id"] as? String)?.takeIf { it.isNotBlank() }
-                    ?: (item["taskId"] as? String)?.takeIf { it.isNotBlank() }
-                    ?: (item["packageName"] as? String)?.takeIf { it.isNotBlank() }
-                    ?: UUID.randomUUID().toString()
+                val docId = docIdForItem(item)
                 val cleanItem = item.filterValues { it != null }
                 batch.set(colRef.document(docId), cleanItem)
             }
@@ -421,7 +711,11 @@ class FirestoreBackupRepository @Inject constructor(
     suspend fun downloadBackup(uid: String, backupId: String): Result<BackupPayload?> {
         val backupPath = "users/$uid/backups/$backupId"
         return try {
-            val payload = downloadBackupById(uid, backupId)
+            val payload = runWithRestFallback(
+                sdkTimeoutMs = 40_000L,
+                sdkBlock = { downloadBackupByIdViaSdk(uid, backupId) },
+                restBlock = { projectId, idToken -> downloadBackupByIdViaRest(uid, backupId, projectId, idToken) }
+            )
             Result.success(payload)
         } catch (e: CancellationException) {
             throw e
@@ -435,107 +729,109 @@ class FirestoreBackupRepository @Inject constructor(
     // Private helpers
     // -----------------------------------------------------------------------
 
-    private suspend fun downloadBackupById(uid: String, backupId: String): BackupPayload? {
+    private suspend fun downloadBackupByIdViaSdk(uid: String, backupId: String): BackupPayload? {
         val backupRef = backupDocRef(uid, backupId)
-        val backupDoc = backupRef.get().await()
+        val backupDoc = withTimeout(SDK_HANDSHAKE_TIMEOUT_MS) {
+            backupRef.get().await()
+        }
         if (!backupDoc.exists()) return null
 
-        return coroutineScope {
-            val tasksDeferred = async {
-                backupRef.collection("tasks").get().await()
-                    .documents.mapNotNull { it.data?.toTaskEntity() }
-            }
-            val goalsDeferred = async {
-                backupRef.collection("goals").get().await()
-                    .documents.mapNotNull { it.data?.toGoalEntity() }
-            }
-            val timeSessionsDeferred = async {
-                backupRef.collection("timeSessions").get().await()
-                    .documents.mapNotNull { it.data?.toTimeSessionEntity() }
-            }
-            val woopDeferred = async {
-                backupRef.collection("woopData").get().await()
-                    .documents.mapNotNull { it.data?.toWoopEntity() }
-            }
-            val ulyssesDeferred = async {
-                backupRef.collection("ulyssesContracts").get().await()
-                    .documents.mapNotNull { it.data?.toUlyssesContractEntity() }
-            }
-            val sleepLogsDeferred = async {
-                backupRef.collection("sleepLogs").get().await()
-                    .documents.mapNotNull { it.data?.toSleepLogEntity() }
-            }
-            val hyperFocusDeferred = async {
-                backupRef.collection("hyperFocusSessions").get().await()
-                    .documents.mapNotNull { it.data?.toHyperFocusSessionEntity() }
-            }
-            val energyPredictionsDeferred = async {
-                backupRef.collection("energyPredictions").get().await()
-                    .documents.mapNotNull { it.data?.toEnergyPredictionEntity() }
-            }
-            val notesDeferred = async {
-                backupRef.collection("notes").get().await()
-                    .documents.mapNotNull { it.data?.toNoteEntity() }
-            }
-            val protectedSlotsDeferred = async {
-                backupRef.collection("protectedSlots").get().await()
-                    .documents.mapNotNull { it.data?.toProtectedSlotEntity() }
-            }
-            val taskMicroStepsDeferred = async {
-                backupRef.collection("taskMicroSteps").get().await()
-                    .documents.mapNotNull { it.data?.toTaskMicroStepEntity() }
-            }
-            val quickNotesDeferred = async {
-                backupRef.collection("quickNotes").get().await()
-                    .documents.mapNotNull { it.data?.toQuickNoteEntity() }
-            }
-            val focusSessionsDeferred = async {
-                backupRef.collection("focusSessions").get().await()
-                    .documents.mapNotNull { it.data?.toFocusSessionEntity() }
-            }
-            val eventRemindersDeferred = async {
-                backupRef.collection("eventReminders").get().await()
-                    .documents.mapNotNull { it.data?.toEventReminderEntity() }
-            }
-            val timeActivityLogsDeferred = async {
-                backupRef.collection("timeActivityLogs").get().await()
-                    .documents.mapNotNull { it.data?.toTimeActivityLogEntity() }
-            }
-            val dailyAppUsageSnapshotsDeferred = async {
-                backupRef.collection("dailyAppUsageSnapshots").get().await()
-                    .documents.mapNotNull { it.data?.toDailyAppUsageSnapshotEntity() }
-            }
-            val appCategoryRulesDeferred = async {
-                backupRef.collection("appCategoryRules").get().await()
-                    .documents.mapNotNull { it.data?.toAppCategoryRuleEntity() }
-            }
-            val preferencesDeferred = async {
+        return fetchBackupPayload(
+            fetchCollection = { colName ->
+                backupRef.collection(colName).get().await().documents.mapNotNull { it.data }
+            },
+            fetchPreferences = {
                 backupRef.collection("preferences").document("data")
                     .get().await().data?.mapValues { it.value?.toString() ?: "" }
                     ?.toMap() ?: emptyMap()
             }
+        )
+    }
 
-            BackupPayload(
-                tasks = tasksDeferred.await(),
-                goals = goalsDeferred.await(),
-                timeSessions = timeSessionsDeferred.await(),
-                woopData = woopDeferred.await(),
-                ulyssesContracts = ulyssesDeferred.await(),
-                sleepLogs = sleepLogsDeferred.await(),
-                energyPredictions = energyPredictionsDeferred.await(),
-                hyperFocusSessions = hyperFocusDeferred.await(),
-                preferences = preferencesDeferred.await(),
-                notes = notesDeferred.await(),
-                protectedSlots = protectedSlotsDeferred.await(),
-                taskMicroSteps = taskMicroStepsDeferred.await(),
-                quickNotes = quickNotesDeferred.await(),
-                focusSessions = focusSessionsDeferred.await(),
-                eventReminders = eventRemindersDeferred.await(),
-                timeActivityLogs = timeActivityLogsDeferred.await(),
-                dailyAppUsageSnapshots = dailyAppUsageSnapshotsDeferred.await(),
-                appCategoryRules = appCategoryRulesDeferred.await()
+    private suspend fun downloadBackupByIdViaRest(
+        uid: String,
+        backupId: String,
+        projectId: String,
+        idToken: String
+    ): BackupPayload? {
+        val backupPath = "users/$uid/backups/$backupId"
+        val backupDoc = FirestoreRestClient.getDocument(projectId, databaseId, idToken, backupPath)
+            ?: return null
+
+        // Sanity check empty map on non-existent doc vs real backup metadata
+        if (backupDoc.isEmpty()) {
+            val metaInfo = FirestoreRestClient.getDocument(
+                projectId,
+                databaseId,
+                idToken,
+                "$backupPath/meta/info"
             )
+            if (metaInfo == null) return null
         }
+
+        return fetchBackupPayload(
+            fetchCollection = { colName ->
+                FirestoreRestClient.listCollection(
+                    projectId,
+                    databaseId,
+                    idToken,
+                    "$backupPath/$colName"
+                ).map { it.second }
+            },
+            fetchPreferences = {
+                FirestoreRestClient.getDocument(
+                    projectId,
+                    databaseId,
+                    idToken,
+                    "$backupPath/preferences/data"
+                )?.mapValues { it.value?.toString() ?: "" } ?: emptyMap()
+            }
+        )
+    }
+
+    private suspend fun fetchBackupPayload(
+        fetchCollection: suspend (String) -> List<Map<String, Any?>>,
+        fetchPreferences: suspend () -> Map<String, String>
+    ): BackupPayload = coroutineScope {
+        val tasksDeferred = async { fetchCollection("tasks").mapNotNull { it.toTaskEntity() } }
+        val goalsDeferred = async { fetchCollection("goals").mapNotNull { it.toGoalEntity() } }
+        val timeSessionsDeferred = async { fetchCollection("timeSessions").mapNotNull { it.toTimeSessionEntity() } }
+        val woopDeferred = async { fetchCollection("woopData").mapNotNull { it.toWoopEntity() } }
+        val ulyssesDeferred = async { fetchCollection("ulyssesContracts").mapNotNull { it.toUlyssesContractEntity() } }
+        val sleepLogsDeferred = async { fetchCollection("sleepLogs").mapNotNull { it.toSleepLogEntity() } }
+        val hyperFocusDeferred = async { fetchCollection("hyperFocusSessions").mapNotNull { it.toHyperFocusSessionEntity() } }
+        val energyPredictionsDeferred = async { fetchCollection("energyPredictions").mapNotNull { it.toEnergyPredictionEntity() } }
+        val notesDeferred = async { fetchCollection("notes").mapNotNull { it.toNoteEntity() } }
+        val protectedSlotsDeferred = async { fetchCollection("protectedSlots").mapNotNull { it.toProtectedSlotEntity() } }
+        val taskMicroStepsDeferred = async { fetchCollection("taskMicroSteps").mapNotNull { it.toTaskMicroStepEntity() } }
+        val quickNotesDeferred = async { fetchCollection("quickNotes").mapNotNull { it.toQuickNoteEntity() } }
+        val focusSessionsDeferred = async { fetchCollection("focusSessions").mapNotNull { it.toFocusSessionEntity() } }
+        val eventRemindersDeferred = async { fetchCollection("eventReminders").mapNotNull { it.toEventReminderEntity() } }
+        val timeActivityLogsDeferred = async { fetchCollection("timeActivityLogs").mapNotNull { it.toTimeActivityLogEntity() } }
+        val dailyAppUsageSnapshotsDeferred = async { fetchCollection("dailyAppUsageSnapshots").mapNotNull { it.toDailyAppUsageSnapshotEntity() } }
+        val appCategoryRulesDeferred = async { fetchCollection("appCategoryRules").mapNotNull { it.toAppCategoryRuleEntity() } }
+        val preferencesDeferred = async { fetchPreferences() }
+
+        BackupPayload(
+            tasks = tasksDeferred.await(),
+            goals = goalsDeferred.await(),
+            timeSessions = timeSessionsDeferred.await(),
+            woopData = woopDeferred.await(),
+            ulyssesContracts = ulyssesDeferred.await(),
+            sleepLogs = sleepLogsDeferred.await(),
+            energyPredictions = energyPredictionsDeferred.await(),
+            hyperFocusSessions = hyperFocusDeferred.await(),
+            preferences = preferencesDeferred.await(),
+            notes = notesDeferred.await(),
+            protectedSlots = protectedSlotsDeferred.await(),
+            taskMicroSteps = taskMicroStepsDeferred.await(),
+            quickNotes = quickNotesDeferred.await(),
+            focusSessions = focusSessionsDeferred.await(),
+            eventReminders = eventRemindersDeferred.await(),
+            timeActivityLogs = timeActivityLogsDeferred.await(),
+            dailyAppUsageSnapshots = dailyAppUsageSnapshotsDeferred.await(),
+            appCategoryRules = appCategoryRulesDeferred.await()
+        )
     }
 }
 

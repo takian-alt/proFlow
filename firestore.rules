@@ -1,6 +1,65 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users/{userId}
+//   - Backup index document containing uid, latestBackupId, updatedAt, backups
+//
+// Collection: users/{userId}/backups/{backupId}
+//   - Backup metadata document (and mirror at meta/info)
+//
+// Subcollections under users/{userId}/backups/{backupId}:
+//   - tasks/{taskId}, goals/{goalId}, eventReminders/{reminderId}, preferences/{docId}
+//   - timeSessions, woopData, ulyssesContracts, sleepLogs, hyperFocusSessions,
+//     energyPredictions, notes, protectedSlots, taskMicroSteps, quickNotes, focusSessions
+//
+//   - timeActivityLogs/{logId}
+//     Fields:
+//       - id: string (required, 1..128 chars, immutable)
+//       - bucket: string (required, enum: DEEP_FOCUS | SLEEP_RECOVERY | LIFE_ROUTINE | WASTED_LEAK | INVISIBLE)
+//       - subtype: string (required, 0..64 chars)
+//       - label: string (required, 0..500 chars)
+//       - packageName: string (optional, 0..256 chars; omitted when null)
+//       - overrideAutoSnapshot: bool (required)
+//       - startedAt: int (required, >= 0)
+//       - endedAt: int (required, >= 0)
+//       - durationMinutes: int (required, 0..100000)
+//       - source: string (required, 1..64 chars)
+//       - sourceRefId: string (optional, 0..128 chars; omitted when null)
+//       - status: string (required, enum: LOGGED | SKIPPED)
+//       - notes: string (required, 0..10000 chars)
+//       - createdAt: int (required, >= 0, immutable)
+//       - updatedAt: int (required, >= 0)
+//
+//   - dailyAppUsageSnapshots/{snapshotId}
+//     Fields:
+//       - id: string (required, 1..300 chars, immutable)
+//       - epochDay: int (required, 0..1000000)
+//       - packageName: string (required, 1..256 chars)
+//       - appLabel: string (required, 0..256 chars)
+//       - bucket: string (required, enum: DEEP_FOCUS | SLEEP_RECOVERY | LIFE_ROUTINE | WASTED_LEAK | UNCLASSIFIED | IGNORED)
+//       - totalDurationMinutes: int (required, 0..100000)
+//       - peakWindowMinutes: int (required, 0..100000)
+//       - intervalsJson: string (required, 0..200000 chars)
+//       - syncedAtMillis: int (required, >= 0)
+//
+//   - appCategoryRules/{ruleId}
+//     Fields:
+//       - packageName: string (required, 1..256 chars, immutable)
+//       - appLabel: string (required, 0..256 chars)
+//       - bucket: string (required, enum: DEEP_FOCUS | SLEEP_RECOVERY | LIFE_ROUTINE | WASTED_LEAK | IGNORED)
+//       - updatedAt: int (required, >= 0)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
 
     function isAuthenticated() {
       return request.auth != null;
@@ -9,6 +68,31 @@ service cloud.firestore {
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data)
+        || (request.resource.data[field] is string
+          && request.resource.data[field].size() >= minLen
+          && request.resource.data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
 
     function isValidUserIndex(data, userId) {
       return data is map
@@ -28,7 +112,11 @@ service cloud.firestore {
         && (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 64))
         && (!('isComplete' in data) || data.isComplete is bool)
         && (!('taskCount' in data) || data.taskCount is int)
-        && (!('goalCount' in data) || data.goalCount is int);
+        && (!('goalCount' in data) || data.goalCount is int)
+        && (!('timeActivityLogCount' in data) || (data.timeActivityLogCount is int && data.timeActivityLogCount >= 0))
+        && (!('dailyAppUsageSnapshotCount' in data) || (data.dailyAppUsageSnapshotCount is int && data.dailyAppUsageSnapshotCount >= 0))
+        && (!('appCategoryRuleCount' in data) || (data.appCategoryRuleCount is int && data.appCategoryRuleCount >= 0))
+        && data.keys().size() <= 40;
     }
 
     function isValidTaskDoc(data) {
@@ -53,11 +141,78 @@ service cloud.firestore {
         && data.keys().size() <= 30;
     }
 
+    function isValidTimeActivityLogDoc(data) {
+      return data is map
+        && hasRequiredFields([
+          'id', 'bucket', 'subtype', 'label', 'overrideAutoSnapshot',
+          'startedAt', 'endedAt', 'durationMinutes', 'source', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'id', 'bucket', 'subtype', 'label', 'packageName',
+          'overrideAutoSnapshot', 'startedAt', 'endedAt', 'durationMinutes',
+          'source', 'sourceRefId', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && validStringLength('id', 1, 128)
+        && data.bucket is string
+        && data.bucket in ['DEEP_FOCUS', 'SLEEP_RECOVERY', 'LIFE_ROUTINE', 'WASTED_LEAK', 'INVISIBLE']
+        && validStringLength('subtype', 0, 64)
+        && validStringLength('label', 0, 500)
+        && isValidOptionalString('packageName', 0, 256)
+        && data.overrideAutoSnapshot is bool
+        && data.startedAt is int && data.startedAt >= 0
+        && data.endedAt is int && data.endedAt >= 0
+        && data.durationMinutes is int && data.durationMinutes >= 0 && data.durationMinutes <= 100000
+        && validStringLength('source', 1, 64)
+        && isValidOptionalString('sourceRefId', 0, 128)
+        && data.status is string && data.status in ['LOGGED', 'SKIPPED']
+        && validStringLength('notes', 0, 10000)
+        && data.createdAt is int && data.createdAt >= 0
+        && data.updatedAt is int && data.updatedAt >= 0;
+    }
+
+    function isValidDailyAppUsageSnapshotDoc(data) {
+      return data is map
+        && hasRequiredFields([
+          'id', 'epochDay', 'packageName', 'appLabel', 'bucket',
+          'totalDurationMinutes', 'peakWindowMinutes', 'intervalsJson', 'syncedAtMillis'
+        ])
+        && hasOnlyAllowedFields([
+          'id', 'epochDay', 'packageName', 'appLabel', 'bucket',
+          'totalDurationMinutes', 'peakWindowMinutes', 'intervalsJson', 'syncedAtMillis'
+        ])
+        && validStringLength('id', 1, 300)
+        && data.epochDay is int && data.epochDay >= 0 && data.epochDay <= 1000000
+        && validStringLength('packageName', 1, 256)
+        && validStringLength('appLabel', 0, 256)
+        && data.bucket is string
+        && data.bucket in ['DEEP_FOCUS', 'SLEEP_RECOVERY', 'LIFE_ROUTINE', 'WASTED_LEAK', 'UNCLASSIFIED', 'IGNORED']
+        && data.totalDurationMinutes is int && data.totalDurationMinutes >= 0 && data.totalDurationMinutes <= 100000
+        && data.peakWindowMinutes is int && data.peakWindowMinutes >= 0 && data.peakWindowMinutes <= 100000
+        && validStringLength('intervalsJson', 0, 200000)
+        && data.syncedAtMillis is int && data.syncedAtMillis >= 0;
+    }
+
+    function isValidAppCategoryRuleDoc(data) {
+      return data is map
+        && hasRequiredFields(['packageName', 'appLabel', 'bucket', 'updatedAt'])
+        && hasOnlyAllowedFields(['packageName', 'appLabel', 'bucket', 'updatedAt'])
+        && validStringLength('packageName', 1, 256)
+        && validStringLength('appLabel', 0, 256)
+        && data.bucket is string
+        && data.bucket in ['DEEP_FOCUS', 'SLEEP_RECOVERY', 'LIFE_ROUTINE', 'WASTED_LEAK', 'IGNORED']
+        && data.updatedAt is int && data.updatedAt >= 0;
+    }
+
     function isValidEntityMap(data, maxKeys) {
       return data is map
         && data.keys().size() > 0
         && data.keys().size() <= maxKeys;
     }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
 
     match /users/{userId} {
       allow get: if isOwner(userId);
@@ -90,6 +245,34 @@ service cloud.firestore {
         match /eventReminders/{reminderId} {
           allow read: if isOwner(userId);
           allow create, update: if isOwner(userId) && isValidEventReminderDoc(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /timeActivityLogs/{logId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidTimeActivityLogDoc(request.resource.data);
+          allow update: if isOwner(userId)
+            && isValidTimeActivityLogDoc(request.resource.data)
+            && request.resource.data.id == resource.data.id
+            && request.resource.data.createdAt == resource.data.createdAt;
+          allow delete: if isOwner(userId);
+        }
+
+        match /dailyAppUsageSnapshots/{snapshotId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidDailyAppUsageSnapshotDoc(request.resource.data);
+          allow update: if isOwner(userId)
+            && isValidDailyAppUsageSnapshotDoc(request.resource.data)
+            && request.resource.data.id == resource.data.id;
+          allow delete: if isOwner(userId);
+        }
+
+        match /appCategoryRules/{ruleId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidAppCategoryRuleDoc(request.resource.data);
+          allow update: if isOwner(userId)
+            && isValidAppCategoryRuleDoc(request.resource.data)
+            && request.resource.data.packageName == resource.data.packageName;
           allow delete: if isOwner(userId);
         }
 

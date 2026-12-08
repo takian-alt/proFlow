@@ -110,6 +110,8 @@ class DefaultTimeUsageLedgerService @Inject constructor(
         val groupKey: String,
         val sourceRef: LedgerBlockRef,
         val packageName: String? = null,
+        val subtype: String = "",
+        val notes: String = "",
         val isAutoSnapshot: Boolean = false,
         val isEstimated: Boolean = false
     )
@@ -590,6 +592,8 @@ class DefaultTimeUsageLedgerService @Inject constructor(
         val label: String,
         val bucket: TimeBucket,
         val packageName: String? = null,
+        var subtype: String = "",
+        var notes: String = "",
         var totalMs: Long = 0L,
         var autoMs: Long = 0L,
         var manualMs: Long = 0L,
@@ -732,9 +736,13 @@ class DefaultTimeUsageLedgerService @Inject constructor(
                         logId = log.id,
                         source = log.source,
                         sourceRefId = log.sourceRefId,
-                        packageName = log.packageName
+                        packageName = log.packageName,
+                        subtype = log.subtype,
+                        notes = log.notes
                     ),
                     packageName = log.packageName,
+                    subtype = log.subtype,
+                    notes = log.notes,
                     isAutoSnapshot = false
                 )
             )
@@ -885,10 +893,14 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             if (segDur <= 0L) continue
 
             // Find highest-priority active interval covering [segStart, segEnd]
+            // On equal priority, explicit manual entries override inferred auto-snapshots.
             var winner: LedgerInterval? = null
             for (iv in intervals) {
                 if (iv.startMillis <= segStart && iv.endMillis >= segEnd) {
-                    if (winner == null || iv.priority > winner.priority) {
+                    if (winner == null ||
+                        iv.priority > winner.priority ||
+                        (iv.priority == winner.priority && winner.isAutoSnapshot && !iv.isAutoSnapshot)
+                    ) {
                         winner = iv
                     }
                 }
@@ -928,6 +940,8 @@ class DefaultTimeUsageLedgerService @Inject constructor(
                         label = winner.title,
                         bucket = winner.bucket,
                         packageName = winner.packageName,
+                        subtype = winner.subtype,
+                        notes = winner.notes,
                         isEstimated = winner.isEstimated,
                         primaryRef = winner.sourceRef
                     )
@@ -935,7 +949,11 @@ class DefaultTimeUsageLedgerService @Inject constructor(
                 acc.totalMs += segDur
                 if (winner.isAutoSnapshot) acc.autoMs += segDur else acc.manualMs += segDur
                 if (!winner.isEstimated) acc.isEstimated = false
-                if (!winner.isAutoSnapshot) acc.primaryRef = winner.sourceRef
+                if (!winner.isAutoSnapshot) {
+                    acc.primaryRef = winner.sourceRef
+                    if (winner.subtype.isNotBlank()) acc.subtype = winner.subtype
+                    if (winner.notes.isNotBlank()) acc.notes = winner.notes
+                }
                 acc.segments.add(seg)
             }
         }
@@ -1027,7 +1045,7 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             val totalMins = (acc.totalMs.toDouble() / MINUTE_MS).roundToInt().coerceAtLeast(1)
             val autoMins = (acc.autoMs.toDouble() / MINUTE_MS).roundToInt()
             val manualMins = (acc.manualMs.toDouble() / MINUTE_MS).roundToInt()
-            val subtitle = when {
+            val baseSubtitle = when {
                 acc.isEstimated -> "Estimated · tap to confirm"
                 acc.packageName != null && autoMins > 0 && manualMins > 0 ->
                     "${formatDurationBrief(autoMins)} phone + ${formatDurationBrief(manualMins)} manual"
@@ -1035,6 +1053,11 @@ class DefaultTimeUsageLedgerService @Inject constructor(
                 acc.segments.size > 1 -> "${acc.segments.size} blocks"
                 else -> formatIntervalRange(acc.segments.first().startMillis, acc.segments.first().endMillis, zoneId)
             }
+            val subtypeTag = formatSubtypeLabel(acc.subtype)?.takeIf {
+                !it.equals(acc.label.trim(), ignoreCase = true)
+            }
+            val noteTag = acc.notes.trim().takeIf { it.isNotBlank() }
+            val subtitle = listOfNotNull(subtypeTag, baseSubtitle, noteTag).joinToString(" · ")
             result[acc.bucket]?.add(
                 GroupedTimeEntry(
                     id = acc.key,
@@ -1344,5 +1367,24 @@ class DefaultTimeUsageLedgerService @Inject constructor(
         val s = Instant.ofEpochMilli(startMs).atZone(zoneId).format(fmt)
         val e = Instant.ofEpochMilli(endMs).atZone(zoneId).format(fmt)
         return "$s – $e"
+    }
+
+    private fun formatSubtypeLabel(subtype: String): String? = when (subtype.uppercase(Locale.ROOT)) {
+        "PROCRASTINATION" -> "Procrastinating"
+        "SCROLLING" -> "Scrolling"
+        "GAMING" -> "Gaming"
+        "VIDEO" -> "Video / TV"
+        "MEAL" -> "Meal"
+        "WORKOUT" -> "Workout"
+        "COMMUTE" -> "Commute"
+        "SUNLIGHT_WALK" -> "Walk"
+        "FAMILY" -> "Family"
+        "CHORES" -> "Chores"
+        "ERRANDS" -> "Errands"
+        "NAP" -> "Power Nap"
+        "REST_BREAK" -> "Rest Break"
+        "WIND_DOWN" -> "Wind-Down"
+        "STANDALONE_FOCUS" -> "Deep Focus"
+        else -> null
     }
 }
