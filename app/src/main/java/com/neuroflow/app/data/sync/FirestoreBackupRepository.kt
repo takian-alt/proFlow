@@ -11,6 +11,7 @@ import com.google.firebase.firestore.WriteBatch
 import com.neuroflow.app.BuildConfig
 import com.neuroflow.app.data.local.entity.EnergyPredictionEntity
 import com.neuroflow.app.data.local.entity.EventReminderEntity
+import com.neuroflow.app.data.local.entity.FlowPresetEntity
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.data.local.entity.GoalEntity
 import com.neuroflow.app.data.local.entity.NoteEntity
@@ -71,7 +72,8 @@ data class BackupPayload(
     val eventReminders: List<EventReminderEntity> = emptyList(),
     val timeActivityLogs: List<TimeActivityLogEntity> = emptyList(),
     val dailyAppUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
-    val appCategoryRules: List<AppCategoryRuleEntity> = emptyList()
+    val appCategoryRules: List<AppCategoryRuleEntity> = emptyList(),
+    val flowPresets: List<FlowPresetEntity> = emptyList()
 )
 
 // ---------------------------------------------------------------------------
@@ -91,7 +93,7 @@ class FirestoreBackupRepository @Inject constructor(
             "ulyssesContracts", "sleepLogs", "hyperFocusSessions",
             "energyPredictions", "notes", "protectedSlots", "taskMicroSteps", "quickNotes",
             "focusSessions", "eventReminders", "timeActivityLogs", "dailyAppUsageSnapshots",
-            "appCategoryRules", "preferences"
+            "appCategoryRules", "flowPresets", "preferences"
         )
     }
 
@@ -185,7 +187,8 @@ class FirestoreBackupRepository @Inject constructor(
         "eventReminderCount" to payload.eventReminders.size,
         "timeActivityLogCount" to payload.timeActivityLogs.size,
         "dailyAppUsageSnapshotCount" to payload.dailyAppUsageSnapshots.size,
-        "appCategoryRuleCount" to payload.appCategoryRules.size
+        "appCategoryRuleCount" to payload.appCategoryRules.size,
+        "flowPresetCount" to payload.flowPresets.size
     )
 
     private fun payloadCollections(payload: BackupPayload): List<Pair<String, List<Map<String, Any?>>>> = listOf(
@@ -205,7 +208,8 @@ class FirestoreBackupRepository @Inject constructor(
         "eventReminders" to payload.eventReminders.map { it.toMap() },
         "timeActivityLogs" to payload.timeActivityLogs.map { it.toMap() },
         "dailyAppUsageSnapshots" to payload.dailyAppUsageSnapshots.map { it.toMap() },
-        "appCategoryRules" to payload.appCategoryRules.map { it.toMap() }
+        "appCategoryRules" to payload.appCategoryRules.map { it.toMap() },
+        "flowPresets" to payload.flowPresets.map { it.toMap() }
     )
 
     private fun docIdForItem(item: Map<String, Any?>): String =
@@ -810,6 +814,7 @@ class FirestoreBackupRepository @Inject constructor(
         val timeActivityLogsDeferred = async { fetchCollection("timeActivityLogs").mapNotNull { it.toTimeActivityLogEntity() } }
         val dailyAppUsageSnapshotsDeferred = async { fetchCollection("dailyAppUsageSnapshots").mapNotNull { it.toDailyAppUsageSnapshotEntity() } }
         val appCategoryRulesDeferred = async { fetchCollection("appCategoryRules").mapNotNull { it.toAppCategoryRuleEntity() } }
+        val flowPresetsDeferred = async { fetchCollection("flowPresets").mapNotNull { it.toFlowPresetEntity() } }
         val preferencesDeferred = async { fetchPreferences() }
 
         BackupPayload(
@@ -830,7 +835,8 @@ class FirestoreBackupRepository @Inject constructor(
             eventReminders = eventRemindersDeferred.await(),
             timeActivityLogs = timeActivityLogsDeferred.await(),
             dailyAppUsageSnapshots = dailyAppUsageSnapshotsDeferred.await(),
-            appCategoryRules = appCategoryRulesDeferred.await()
+            appCategoryRules = appCategoryRulesDeferred.await(),
+            flowPresets = flowPresetsDeferred.await()
         )
     }
 }
@@ -1256,7 +1262,11 @@ private fun ProtectedSlotEntity.toMap(): Map<String, Any?> = mapOf(
     "startMinute" to startMinute,
     "durationMinutes" to durationMinutes,
     "daysOfWeekMask" to daysOfWeekMask,
-    "isEnabled" to isEnabled
+    "isEnabled" to isEnabled,
+    "category" to category,
+    "recoveryBufferMinutes" to recoveryBufferMinutes,
+    "dateMillis" to dateMillis,
+    "originPresetId" to originPresetId
 )
 
 private fun Map<String, Any?>.toProtectedSlotEntity(): ProtectedSlotEntity? = runCatching {
@@ -1267,7 +1277,11 @@ private fun Map<String, Any?>.toProtectedSlotEntity(): ProtectedSlotEntity? = ru
         startMinute = int("startMinute") ?: 0,
         durationMinutes = int("durationMinutes") ?: 60,
         daysOfWeekMask = int("daysOfWeekMask") ?: 127,
-        isEnabled = bool("isEnabled") ?: true
+        isEnabled = bool("isEnabled") ?: true,
+        category = str("category") ?: "BREAK",
+        recoveryBufferMinutes = int("recoveryBufferMinutes") ?: 0,
+        dateMillis = long("dateMillis"),
+        originPresetId = str("originPresetId")
     )
 }.getOrNull()
 
@@ -1458,6 +1472,53 @@ private fun Map<String, Any?>.toAppCategoryRuleEntity(): AppCategoryRuleEntity? 
         appLabel = str("appLabel") ?: "",
         bucket = str("bucket") ?: "WASTED_LEAK",
         updatedAt = long("updatedAt") ?: System.currentTimeMillis()
+    )
+}.getOrNull()
+
+// ---------------------------------------------------------------------------
+// FlowPresetEntity
+// ---------------------------------------------------------------------------
+private fun FlowPresetEntity.toMap(): Map<String, Any?> = mapOf(
+    "id" to id,
+    "name" to name,
+    "subtitle" to subtitle,
+    "isBuiltIn" to isBuiltIn,
+    "soundscapeType" to soundscapeType,
+    "autoShieldHyperFocus" to autoShieldHyperFocus,
+    "flowChainEnabled" to flowChainEnabled,
+    "woopOnEveryTask" to woopOnEveryTask,
+    "ultradianWaveMinutes" to ultradianWaveMinutes,
+    "recoveryBreakMinutes" to recoveryBreakMinutes,
+    "burnoutBufferWeight" to burnoutBufferWeight,
+    "caffeineCutoffHoursBeforeBed" to caffeineCutoffHoursBeforeBed,
+    "hydrationTargetCups" to hydrationTargetCups,
+    "protectedSlotsJson" to protectedSlotsJson,
+    "checkInOverrideMaskJson" to checkInOverrideMaskJson,
+    "sortOrder" to sortOrder,
+    "createdAtMillis" to createdAtMillis,
+    "updatedAtMillis" to updatedAtMillis
+)
+
+private fun Map<String, Any?>.toFlowPresetEntity(): FlowPresetEntity? = runCatching {
+    FlowPresetEntity(
+        id = str("id") ?: return null,
+        name = str("name") ?: return null,
+        subtitle = str("subtitle") ?: "",
+        isBuiltIn = bool("isBuiltIn") ?: false,
+        soundscapeType = str("soundscapeType"),
+        autoShieldHyperFocus = bool("autoShieldHyperFocus") ?: false,
+        flowChainEnabled = bool("flowChainEnabled") ?: true,
+        woopOnEveryTask = bool("woopOnEveryTask") ?: false,
+        ultradianWaveMinutes = int("ultradianWaveMinutes") ?: 60,
+        recoveryBreakMinutes = int("recoveryBreakMinutes") ?: 10,
+        burnoutBufferWeight = float("burnoutBufferWeight") ?: 1.0f,
+        caffeineCutoffHoursBeforeBed = int("caffeineCutoffHoursBeforeBed") ?: 9,
+        hydrationTargetCups = int("hydrationTargetCups") ?: 10,
+        protectedSlotsJson = str("protectedSlotsJson") ?: "[]",
+        checkInOverrideMaskJson = str("checkInOverrideMaskJson"),
+        sortOrder = int("sortOrder") ?: 0,
+        createdAtMillis = long("createdAtMillis") ?: 0L,
+        updatedAtMillis = long("updatedAtMillis") ?: 0L
     )
 }.getOrNull()
 

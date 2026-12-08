@@ -1872,7 +1872,8 @@ class PlanViewModelV2 @Inject constructor(
                 reasonTag = reasonTag,
                 availableWindows = availableWindows,
                 apiKey = prefs.geminiApiKey,
-                userDirective = prefs.adaptiveSystemDirective
+                userDirective = prefs.adaptiveSystemDirective,
+                useAi = prefs.geminiAiEnabled && prefs.geminiApiKey.isNotBlank()
             )
 
             _feedbackRemedyProposal.value = remedy

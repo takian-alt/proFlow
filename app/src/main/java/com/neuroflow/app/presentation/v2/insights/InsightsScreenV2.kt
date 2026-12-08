@@ -73,6 +73,7 @@ fun InsightsScreenV2(
     onNavigateToSettings: () -> Unit = {},
     onStartDoorwayFocus: (String) -> Unit = {},
     onOpenHyperFocus: () -> Unit = {},
+    onOpenCalculators: () -> Unit = {},
     onStartBreakTimer: (Int) -> Unit = {},
     viewModel: InsightsViewModelV2 = hiltViewModel(),
     smartAssistantViewModel: SmartAssistantViewModel = hiltViewModel()
@@ -276,8 +277,25 @@ fun InsightsScreenV2(
                                 BriefActionType.TAKE_BREAK -> onStartBreakTimer(action.breakMinutes)
                                 BriefActionType.LOG_HYDRATION -> smartAssistantViewModel.logHydrationDrink()
                             }
+                        },
+                        onExecuteCoachingAction = { coachingAction ->
+                            viewModel.executeCoachingAction(
+                                action = coachingAction,
+                                onStartDoorway = onStartDoorwayFocus,
+                                onOpenCalculators = onOpenCalculators
+                            )
                         }
                     )
+
+                    if (state.preferences.firstWinCompleted &&
+                        state.preferences.geminiApiKey.isBlank() &&
+                        !state.preferences.byokBannerDismissed
+                    ) {
+                        VaultPostWinByokBanner(
+                            onAddKey = onNavigateToSettings,
+                            onDismiss = { viewModel.dismissByokBanner() }
+                        )
+                    }
 
                     VaultTodayLogbookCard(
                         entries = assistantState.todayLogbook,
@@ -316,7 +334,14 @@ fun InsightsScreenV2(
                     WeeklyAiFrictionAuditCard(
                         state = state,
                         isCalibrating = isCalibrating,
-                        onCalibrateCoach = { viewModel.calibrateAiCoach() }
+                        onCalibrateCoach = { viewModel.calibrateAiCoach() },
+                        onExecuteCoachingAction = { coachingAction ->
+                            viewModel.executeCoachingAction(
+                                action = coachingAction,
+                                onStartDoorway = onStartDoorwayFocus,
+                                onOpenCalculators = onOpenCalculators
+                            )
+                        }
                     )
 
                     // Collapsible "Advanced Science & Focus Tools" Drawer (Closed by Default)
@@ -578,12 +603,14 @@ private fun VaultSegmentButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VaultDailyBriefCard(
     state: InsightsUiStateV2,
     isCalibrating: Boolean,
     onRefreshCoach: () -> Unit,
-    onPrimaryAction: (BriefPrimaryAction) -> Unit = {}
+    onPrimaryAction: (BriefPrimaryAction) -> Unit = {},
+    onExecuteCoachingAction: (com.neuroflow.app.domain.flow.CoachingAction) -> Unit = {}
 ) {
     val brief = state.assistantBrief
     val usablePct = state.energyUi?.availableEnergy ?: brief.energyPercent
@@ -752,6 +779,90 @@ private fun VaultDailyBriefCard(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+            }
+            if (state.coachingActions.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.coachingActions.take(2).forEach { coachingAction ->
+                        AssistChip(
+                            onClick = { onExecuteCoachingAction(coachingAction) },
+                            label = {
+                                Text(
+                                    text = coachingAction.ctaLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("vault_brief_action_${coachingAction.id}")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultPostWinByokBanner(
+    onAddKey: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("vault_post_win_byok_banner"),
+        shape = RoundedCornerShape(16.dp),
+        color = NeuroFlowThemeV2Colors.SlateSurface,
+        border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.ElectricIndigoGlow.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Optional: Deeper AI Coaching (BYOK)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = NeuroFlowThemeV2Colors.TextPrimary
+            )
+            Text(
+                text = "Everything works 100% offline. Add your own Gemini key in Settings anytime to personalize weekly audits & goal breakdowns.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NeuroFlowThemeV2Colors.TextSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onAddKey,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                        contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_byok_add_key_btn")
+                ) {
+                    Text("Add Key in Settings", fontWeight = FontWeight.Bold)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_byok_dismiss_btn")
+                ) {
+                    Text("Dismiss", color = NeuroFlowThemeV2Colors.TextSecondary)
                 }
             }
         }
@@ -1582,11 +1693,13 @@ fun IdentityAffirmationsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WeeklyAiFrictionAuditCard(
     state: InsightsUiStateV2,
     isCalibrating: Boolean,
-    onCalibrateCoach: () -> Unit
+    onCalibrateCoach: () -> Unit,
+    onExecuteCoachingAction: (com.neuroflow.app.domain.flow.CoachingAction) -> Unit = {}
 ) {
     val prefs = state.preferences
     val directive = prefs.adaptiveSystemDirective
@@ -1786,6 +1899,31 @@ fun WeeklyAiFrictionAuditCard(
                     color = NeuroFlowThemeV2Colors.TextSecondary,
                     lineHeight = 19.sp
                 )
+            }
+
+            if (state.coachingActions.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.coachingActions.take(3).forEach { coachingAction ->
+                        FilledTonalButton(
+                            onClick = { onExecuteCoachingAction(coachingAction) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("vault_audit_action_${coachingAction.id}")
+                        ) {
+                            Text(
+                                text = coachingAction.ctaLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
 
             if (directive.isNotBlank()) {

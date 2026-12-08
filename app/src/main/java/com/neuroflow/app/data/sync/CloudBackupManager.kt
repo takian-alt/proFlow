@@ -6,6 +6,7 @@ import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
 import com.neuroflow.app.data.local.dao.EventReminderDao
+import com.neuroflow.app.data.local.dao.FlowPresetDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
@@ -20,6 +21,7 @@ import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.dao.TimeSessionDao
 import com.neuroflow.app.data.local.dao.UlyssesContractDao
 import com.neuroflow.app.data.local.dao.WoopDao
+import com.neuroflow.app.data.local.entity.FlowPresetEntity
 import com.neuroflow.app.data.local.entity.FocusSessionEntity
 import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.AppTheme
@@ -68,7 +70,8 @@ class CloudBackupManager @Inject constructor(
     private val eventReminderDao: EventReminderDao? = null,
     private val timeActivityLogDao: TimeActivityLogDao? = null,
     private val dailyAppUsageSnapshotDao: DailyAppUsageSnapshotDao? = null,
-    private val appCategoryRuleDao: AppCategoryRuleDao? = null
+    private val appCategoryRuleDao: AppCategoryRuleDao? = null,
+    private val flowPresetDao: FlowPresetDao? = null
 ) {
 
     // -------------------------------------------------------------------------
@@ -104,6 +107,7 @@ class CloudBackupManager @Inject constructor(
                 val timeActivityLogs = timeActivityLogDao?.getAll() ?: emptyList()
                 val dailyAppUsageSnapshots = dailyAppUsageSnapshotDao?.getAll() ?: emptyList()
                 val appCategoryRules = appCategoryRuleDao?.getAll() ?: emptyList()
+                val flowPresets = flowPresetDao?.getAll() ?: emptyList()
 
                 val prefs = preferencesDataStore.preferencesFlow.first()
                 val prefsMap = prefs.toBackupMap()
@@ -126,7 +130,8 @@ class CloudBackupManager @Inject constructor(
                     eventReminders = eventReminders,
                     timeActivityLogs = timeActivityLogs,
                     dailyAppUsageSnapshots = dailyAppUsageSnapshots,
-                    appCategoryRules = appCategoryRules
+                    appCategoryRules = appCategoryRules,
+                    flowPresets = flowPresets
                 )
 
                 stage = "uploading to Firestore"
@@ -311,6 +316,10 @@ class CloudBackupManager @Inject constructor(
             payload.appCategoryRules.forEach { rule ->
                 runCatching { appCategoryRuleDao?.upsert(rule); itemCount++ }
             }
+            payload.flowPresets.forEach { preset ->
+                runCatching { flowPresetDao?.upsert(preset); itemCount++ }
+            }
+            runCatching { flowPresetDao?.insertIgnoreAll(FlowPresetEntity.builtInSeedPresets()) }
 
             return itemCount
         }
@@ -440,6 +449,18 @@ internal fun UserPreferences.toBackupMap(): Map<String, String> = buildMap {
     put("dailyWillpowerMoodJson", dailyWillpowerMoodJson)
     put("activeWorkContextPreset", activeWorkContextPreset)
     put("lastEveningGapWrapUpEpochDay", lastEveningGapWrapUpEpochDay.toString())
+    put("onboardingCompletedAtMillis", onboardingCompletedAtMillis.toString())
+    put("firstWinCompleted", firstWinCompleted.toString())
+    put("activePresetId", activePresetId)
+    put("isPresetCustomized", isPresetCustomized.toString())
+    put("woopAutoPromptOnStart", woopAutoPromptOnStart.toString())
+    put("activeSoundscapeType", activeSoundscapeType)
+    put("autoShieldHyperFocus", autoShieldHyperFocus.toString())
+    put("flowChainAutoContinueEnabled", flowChainAutoContinueEnabled.toString())
+    put("caffeineCutoffHoursBeforeBed", caffeineCutoffHoursBeforeBed.toString())
+    put("hydrationTargetCount", hydrationTargetCount.toString())
+    put("byokBannerDismissed", byokBannerDismissed.toString())
+    put("notificationPrePrimerShown", notificationPrePrimerShown.toString())
 }
 
 // =============================================================================
@@ -567,6 +588,18 @@ internal fun UserPreferences.fromBackupMap(map: Map<String, String>): UserPrefer
             ?.takeIf { it.isNotBlank() }
             ?.let { com.neuroflow.app.domain.ml.WorkContextPreset.fromName(it).name }
             ?: activeWorkContextPreset,
-        lastEveningGapWrapUpEpochDay = long("lastEveningGapWrapUpEpochDay", lastEveningGapWrapUpEpochDay)
+        lastEveningGapWrapUpEpochDay = long("lastEveningGapWrapUpEpochDay", lastEveningGapWrapUpEpochDay),
+        onboardingCompletedAtMillis = long("onboardingCompletedAtMillis", onboardingCompletedAtMillis),
+        firstWinCompleted = bool("firstWinCompleted", firstWinCompleted),
+        activePresetId = str("activePresetId")?.takeIf { it.isNotBlank() } ?: activePresetId,
+        isPresetCustomized = bool("isPresetCustomized", isPresetCustomized),
+        woopAutoPromptOnStart = bool("woopAutoPromptOnStart", woopAutoPromptOnStart),
+        activeSoundscapeType = str("activeSoundscapeType") ?: activeSoundscapeType,
+        autoShieldHyperFocus = bool("autoShieldHyperFocus", autoShieldHyperFocus),
+        flowChainAutoContinueEnabled = bool("flowChainAutoContinueEnabled", flowChainAutoContinueEnabled),
+        caffeineCutoffHoursBeforeBed = int("caffeineCutoffHoursBeforeBed", caffeineCutoffHoursBeforeBed).coerceIn(4, 14),
+        hydrationTargetCount = int("hydrationTargetCount", hydrationTargetCount).coerceIn(4, 20),
+        byokBannerDismissed = bool("byokBannerDismissed", byokBannerDismissed),
+        notificationPrePrimerShown = bool("notificationPrePrimerShown", notificationPrePrimerShown)
     )
 }

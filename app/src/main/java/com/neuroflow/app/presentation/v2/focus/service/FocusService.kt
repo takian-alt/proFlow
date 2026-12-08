@@ -132,7 +132,8 @@ class FocusService : Service() {
                     taskTitle = taskTitle,
                     remainingSeconds = if (isStopwatch) timing.elapsedSeconds else timing.remainingSeconds,
                     totalSeconds = durationSeconds,
-                    isPaused = isPaused
+                    isPaused = isPaused,
+                    pausedAtMillis = if (isPaused) (pausedAtMillis ?: now) else null
                 )
                 updateNotification()
                 if (!isPaused) {
@@ -173,7 +174,8 @@ class FocusService : Service() {
                         taskTitle = taskTitle,
                         remainingSeconds = if (isStopwatch) timing.elapsedSeconds else timing.remainingSeconds,
                         totalSeconds = durationSeconds,
-                        isPaused = true
+                        isPaused = true,
+                        pausedAtMillis = pausedAtMillis ?: now
                     )
                     updateNotification()
                     serviceScope.launch(Dispatchers.IO) {
@@ -224,7 +226,8 @@ class FocusService : Service() {
                         taskTitle = taskTitle,
                         remainingSeconds = if (isStopwatch) timing.elapsedSeconds else timing.remainingSeconds,
                         totalSeconds = durationSeconds,
-                        isPaused = false
+                        isPaused = false,
+                        pausedAtMillis = null
                     )
                     updateNotification()
                     startTicker()
@@ -653,11 +656,19 @@ class FocusService : Service() {
             val taskTitle: String,
             val remainingSeconds: Long,
             val totalSeconds: Long,
-            val isPaused: Boolean
+            val isPaused: Boolean,
+            val pausedAtMillis: Long? = null
         )
 
         private val _activeSession = kotlinx.coroutines.flow.MutableStateFlow<ActiveFocusSession?>(null)
         val activeSession: kotlinx.coroutines.flow.StateFlow<ActiveFocusSession?> = _activeSession
+
+        private val _isFlowChainTransitionActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val isFlowChainTransitionActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _isFlowChainTransitionActive
+
+        fun setFlowChainTransitionActive(active: Boolean) {
+            _isFlowChainTransitionActive.value = active
+        }
 
         const val CHANNEL_ID = "focus_live"
         const val CHANNEL_NAME = "Active Focus Session"

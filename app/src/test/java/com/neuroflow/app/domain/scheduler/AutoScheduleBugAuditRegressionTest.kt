@@ -252,7 +252,7 @@ class AutoScheduleBugAuditRegressionTest {
             phase = EnergyPhase.PEAK
         )
         coEvery {
-            gemini.generateDailyBlueprintCoaching(any(), any(), any(), any(), any(), any(), any())
+            gemini.generateDailyBlueprintCoaching(any(), any(), any(), any(), any(), any(), any(), any())
         } returns DailyBlueprintCoachingResult(
             headline = "Overtime Plan",
             strategyBody = "Stay paced.",

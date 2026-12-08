@@ -16,13 +16,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+import androidx.compose.ui.platform.testTag
+import com.neuroflow.app.data.local.entity.FlowPresetEntity
+
 data class OnboardingData(
     val wakeUpHour: Int = 7,
     val sleepHour: Int = 23,
     val manualChronotype: String = "MODERATE_MORNING",
     val firstTask: String = "",
     val identityLabel: String = "Focused Professional",
-    val topGoal: String = ""
+    val topGoal: String = "",
+    val selectedPresetId: String = FlowPresetEntity.BUILT_IN_BALANCED_HEALTH
 )
 
 @Composable
@@ -31,7 +35,7 @@ fun OnboardingScreen(
 ) {
     var currentStep by remember { mutableIntStateOf(0) }
     var data by remember { mutableStateOf(OnboardingData()) }
-    val totalSteps = 3
+    val totalSteps = 4
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background
@@ -81,6 +85,10 @@ fun OnboardingScreen(
                         value = data.firstTask,
                         onValueChange = { data = data.copy(firstTask = it) }
                     )
+                    3 -> StarterRhythmPresetStep(
+                        selectedPresetId = data.selectedPresetId,
+                        onSelect = { data = data.copy(selectedPresetId = it) }
+                    )
                 }
             }
 
@@ -93,14 +101,18 @@ fun OnboardingScreen(
                 if (currentStep > 0) {
                     TextButton(
                         onClick = { currentStep-- },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("onboarding_back_button")
                     ) {
                         Text("Back", fontSize = 16.sp)
                     }
                 } else {
                     TextButton(
                         onClick = { onComplete(data) },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("onboarding_skip_button")
                     ) {
                         Text("Skip", fontSize = 16.sp)
                     }
@@ -116,6 +128,7 @@ fun OnboardingScreen(
                     },
                     modifier = Modifier
                         .height(48.dp)
+                        .testTag("onboarding_next_button")
                         .semantics { role = Role.Button },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -319,6 +332,96 @@ private fun FirstTaskStep(value: String, onValueChange: (String) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+@Composable
+private fun StarterRhythmPresetStep(
+    selectedPresetId: String,
+    onSelect: (String) -> Unit
+) {
+    val builtInPresets = remember { FlowPresetEntity.builtInSeedPresets() }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp)
+    ) {
+        Text(
+            "Starter Rhythm Preset",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            "Pick a starting autopilot rhythm for wave length, recovery breaks, and bio-wellness pacing. You can switch or customize anytime.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+
+        builtInPresets.forEach { preset ->
+            val isSelected = selectedPresetId == preset.id
+            val isRecommended = preset.id == FlowPresetEntity.BUILT_IN_BALANCED_HEALTH
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp)
+                    .heightIn(min = 64.dp)
+                    .testTag("onboarding_preset_${preset.id}"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    }
+                ),
+                border = if (isSelected) CardDefaults.outlinedCardBorder() else null,
+                onClick = { onSelect(preset.id) }
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            preset.name,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isRecommended) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    "Recommended",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        preset.subtitle,
+                        fontSize = 12.sp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -405,10 +405,26 @@ internal fun SettingsFocusSubPage(
             subtitle = "Automations and distractions guardrails during sprints"
         ) {
             SettingsToggleRow(
-                label = "WOOP planning prompt",
-                description = "Show the WOOP sheet when opening a task for the first time",
+                label = "WOOP planning tool",
+                description = "Keep the WOOP obstacle planner available in the Focus bar",
                 checked = prefs.woopEnabled,
                 onCheckedChange = { onUpdatePreferences { p -> p.copy(woopEnabled = it) } }
+            )
+            if (prefs.woopEnabled) {
+                SettingsV2Divider()
+                SettingsToggleRow(
+                    label = "Auto-prompt WOOP on task start",
+                    description = "Automatically open WOOP before starting a task (off = pull-only chip)",
+                    checked = prefs.woopAutoPromptOnStart,
+                    onCheckedChange = { onUpdatePreferences { p -> p.copy(woopAutoPromptOnStart = it) } }
+                )
+            }
+            SettingsV2Divider()
+            SettingsToggleRow(
+                label = "Flow Chain auto-continue",
+                description = "Offer a 5-second inline Flow Glide into your next task when finishing inside a wave",
+                checked = prefs.flowChainAutoContinueEnabled,
+                onCheckedChange = { onUpdatePreferences { p -> p.copy(flowChainAutoContinueEnabled = it) } }
             )
             SettingsV2Divider()
             SettingsToggleRow(

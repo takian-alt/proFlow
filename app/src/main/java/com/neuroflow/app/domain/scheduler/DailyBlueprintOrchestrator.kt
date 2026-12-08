@@ -640,7 +640,7 @@ class DailyBlueprintOrchestrator(
             nowMillis = dayNowMillis,
             isToday = isToday,
             burnoutRisk = currentBurnoutRisk,
-            breakDurationMinutes = prefs.autoSchedulingBreakDurationMinutes.coerceIn(15, 20)
+            breakDurationMinutes = prefs.autoSchedulingBreakDurationMinutes.coerceIn(10, 30)
         )
         includedItems.clear()
         includedItems.addAll(burnoutOptimized.items)
@@ -674,7 +674,8 @@ class DailyBlueprintOrchestrator(
                 peakStartHour = peakStartHour,
                 peakEndHour = peakEndHour,
                 apiKey = prefs.geminiApiKey.takeIf { it.isNotBlank() },
-                userDirective = prefs.adaptiveSystemDirective
+                userDirective = prefs.adaptiveSystemDirective,
+                useAi = prefs.geminiAiEnabled && prefs.geminiApiKey.isNotBlank()
             )
         } catch (e: Exception) {
             DailyBlueprintCoachingResult(

@@ -38,9 +38,11 @@ import com.neuroflow.app.feature.hyperfocus.data.HyperFocusSessionEntity
 import com.neuroflow.app.domain.model.StepByStepPlanCodec
 import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
 import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
+import com.neuroflow.app.data.local.dao.FlowPresetDao
 import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.entity.AppCategoryRuleEntity
 import com.neuroflow.app.data.local.entity.DailyAppUsageSnapshotEntity
+import com.neuroflow.app.data.local.entity.FlowPresetEntity
 import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.feature.hyperfocus.data.UnlockCodeDao
 import com.neuroflow.app.feature.hyperfocus.data.UnlockCodeEntity
@@ -631,6 +633,93 @@ val MIGRATION_31_32 = object : Migration(31, 32) {
     }
 }
 
+internal fun seedBuiltInFlowPresetsSql(db: SupportSQLiteDatabase) {
+    FlowPresetEntity.builtInSeedPresets(nowMillis = 0L).forEach { preset ->
+        db.execSQL(
+            """
+            INSERT OR IGNORE INTO `flow_presets` (
+                `id`, `name`, `subtitle`, `isBuiltIn`, `soundscapeType`,
+                `autoShieldHyperFocus`, `flowChainEnabled`, `woopOnEveryTask`,
+                `ultradianWaveMinutes`, `recoveryBreakMinutes`, `burnoutBufferWeight`,
+                `caffeineCutoffHoursBeforeBed`, `hydrationTargetCups`,
+                `protectedSlotsJson`, `checkInOverrideMaskJson`,
+                `sortOrder`, `createdAtMillis`, `updatedAtMillis`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            arrayOf<Any?>(
+                preset.id,
+                preset.name,
+                preset.subtitle,
+                if (preset.isBuiltIn) 1 else 0,
+                preset.soundscapeType,
+                if (preset.autoShieldHyperFocus) 1 else 0,
+                if (preset.flowChainEnabled) 1 else 0,
+                if (preset.woopOnEveryTask) 1 else 0,
+                preset.ultradianWaveMinutes,
+                preset.recoveryBreakMinutes,
+                preset.burnoutBufferWeight,
+                preset.caffeineCutoffHoursBeforeBed,
+                preset.hydrationTargetCups,
+                preset.protectedSlotsJson,
+                preset.checkInOverrideMaskJson,
+                preset.sortOrder,
+                preset.createdAtMillis,
+                preset.updatedAtMillis
+            )
+        )
+    }
+}
+
+val MIGRATION_32_33 = object : Migration(32, 33) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `flow_presets` (
+                `id` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `subtitle` TEXT NOT NULL,
+                `isBuiltIn` INTEGER NOT NULL,
+                `soundscapeType` TEXT,
+                `autoShieldHyperFocus` INTEGER NOT NULL,
+                `flowChainEnabled` INTEGER NOT NULL,
+                `woopOnEveryTask` INTEGER NOT NULL,
+                `ultradianWaveMinutes` INTEGER NOT NULL,
+                `recoveryBreakMinutes` INTEGER NOT NULL,
+                `burnoutBufferWeight` REAL NOT NULL,
+                `caffeineCutoffHoursBeforeBed` INTEGER NOT NULL,
+                `hydrationTargetCups` INTEGER NOT NULL,
+                `protectedSlotsJson` TEXT NOT NULL,
+                `checkInOverrideMaskJson` TEXT,
+                `sortOrder` INTEGER NOT NULL,
+                `createdAtMillis` INTEGER NOT NULL,
+                `updatedAtMillis` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        seedBuiltInFlowPresetsSql(db)
+
+        val existingColumns = mutableSetOf<String>()
+        db.query("PRAGMA table_info(`protected_slots`)").use { cursor ->
+            while (cursor.moveToNext()) {
+                existingColumns.add(cursor.getString(1))
+            }
+        }
+        if ("category" !in existingColumns) {
+            db.execSQL("ALTER TABLE `protected_slots` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'BREAK'")
+        }
+        if ("recoveryBufferMinutes" !in existingColumns) {
+            db.execSQL("ALTER TABLE `protected_slots` ADD COLUMN `recoveryBufferMinutes` INTEGER NOT NULL DEFAULT 0")
+        }
+        if ("dateMillis" !in existingColumns) {
+            db.execSQL("ALTER TABLE `protected_slots` ADD COLUMN `dateMillis` INTEGER")
+        }
+        if ("originPresetId" !in existingColumns) {
+            db.execSQL("ALTER TABLE `protected_slots` ADD COLUMN `originPresetId` TEXT")
+        }
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -651,9 +740,10 @@ val MIGRATION_31_32 = object : Migration(31, 32) {
         EventReminderEntity::class,
         TimeActivityLogEntity::class,
         DailyAppUsageSnapshotEntity::class,
-        AppCategoryRuleEntity::class
+        AppCategoryRuleEntity::class,
+        FlowPresetEntity::class
     ],
-    version = 32,
+    version = 33,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -677,4 +767,5 @@ abstract class NeuroFlowDatabase : RoomDatabase() {
     abstract fun timeActivityLogDao(): TimeActivityLogDao
     abstract fun dailyAppUsageSnapshotDao(): DailyAppUsageSnapshotDao
     abstract fun appCategoryRuleDao(): AppCategoryRuleDao
+    abstract fun flowPresetDao(): FlowPresetDao
 }

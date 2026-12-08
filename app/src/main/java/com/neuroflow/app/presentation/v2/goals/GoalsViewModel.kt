@@ -40,7 +40,8 @@ import javax.inject.Inject
 class GoalsViewModel @Inject constructor(
     private val goalRepository: GoalRepository,
     private val taskRepository: TaskRepository,
-    private val preferencesDataStore: UserPreferencesDataStore? = null
+    private val preferencesDataStore: UserPreferencesDataStore? = null,
+    private val geminiAiOnlineService: com.neuroflow.app.domain.service.GeminiAiOnlineService? = null
 ) : ViewModel() {
 
     private val _selectedGoalId = MutableStateFlow<String?>(null)
@@ -514,10 +515,32 @@ class GoalsViewModel @Inject constructor(
 
     fun requestSmartBreakdown(goalId: String) {
         val goal = cachedGoals.firstOrNull { it.id == goalId } ?: return
-        _breakdownPreview.value = GoalBreakdownEngine.generateLocalBreakdown(
+        // Show deterministic local breakdown immediately for zero latency
+        val local = GoalBreakdownEngine.generateLocalBreakdown(
             goalTitle = goal.title,
             goalDescription = goal.description
         )
+        _breakdownPreview.value = local
+
+        val aiService = geminiAiOnlineService ?: return
+        val prefsStore = preferencesDataStore ?: return
+        viewModelScope.launch {
+            val prefs = prefsStore.preferencesFlow.first()
+            val canUseAi = prefs.geminiAiEnabled && prefs.geminiApiKey.isNotBlank()
+            if (!canUseAi) return@launch
+            val enhanced = runCatching {
+                aiService.enhanceGoalBreakdown(
+                    goalTitle = goal.title,
+                    goalDescription = goal.description,
+                    userDirective = prefs.adaptiveSystemDirective,
+                    apiKey = prefs.geminiApiKey,
+                    useAi = true
+                )
+            }.getOrNull()
+            if (!enhanced.isNullOrEmpty() && _breakdownPreview.value != null) {
+                _breakdownPreview.value = enhanced
+            }
+        }
     }
 
     fun dismissSmartBreakdown() {

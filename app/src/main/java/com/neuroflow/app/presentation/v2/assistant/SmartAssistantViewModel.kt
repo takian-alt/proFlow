@@ -143,16 +143,23 @@ class SmartAssistantViewModel @Inject constructor(
         ) { sessions, tasksPair -> Triple(sessions, tasksPair.first, tasksPair.second) },
         combine(
             FocusService.activeSession,
+            FocusService.isFlowChainTransitionActive,
             _breakTimer,
             timeUsageBundleFlow
-        ) { activeFocus, breakTimer, timeUsage -> Triple(activeFocus, breakTimer, timeUsage) },
+        ) { activeFocus, inFlowChain, breakTimer, timeUsage ->
+            listOf(activeFocus, inFlowChain, breakTimer, timeUsage)
+        },
         combine(
             (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) },
             _sessionDismissedTypes,
             _catchUpFlowActive,
             _toastMessage
         ) { tick, dismissed, catchUpActive, msg -> listOf(tick, dismissed, catchUpActive, msg) }
-    ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), (activeFocus, breakTimer, timeUsage), meta ->
+    ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), focusBundle, meta ->
+        val activeFocus = focusBundle[0] as FocusService.Companion.ActiveFocusSession?
+        val inFlowChainTransition = focusBundle[1] as Boolean
+        val breakTimer = focusBundle[2] as ActiveBreakTimerState
+        val timeUsage = focusBundle[3] as TimeUsageBundle
         @Suppress("UNCHECKED_CAST")
         val dismissedTypes = meta[1] as Set<CheckInLogType>
         val catchUpFlowActive = meta[2] as Boolean
@@ -160,7 +167,13 @@ class SmartAssistantViewModel @Inject constructor(
         val nowMillis = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         val epochDay = SmartAssistantCodecs.currentEpochDay(nowMillis, zoneId)
-        val isFocusRunning = activeFocus != null && !activeFocus.isPaused
+        val isShortFocusPause = activeFocus != null &&
+            activeFocus.isPaused &&
+            activeFocus.pausedAtMillis != null &&
+            (nowMillis - activeFocus.pausedAtMillis) in 0L..(5 * 60_000L)
+        val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) ||
+            inFlowChainTransition ||
+            isShortFocusPause
 
         val (snapshot, _) = computeEnergyUiState(
             circadianEnergyService = circadianEnergyService,

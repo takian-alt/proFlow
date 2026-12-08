@@ -13,7 +13,8 @@ rules_version = '2';
 // Subcollections under users/{userId}/backups/{backupId}:
 //   - tasks/{taskId}, goals/{goalId}, eventReminders/{reminderId}, preferences/{docId}
 //   - timeSessions, woopData, ulyssesContracts, sleepLogs, hyperFocusSessions,
-//     energyPredictions, notes, protectedSlots, taskMicroSteps, quickNotes, focusSessions
+//     energyPredictions, notes, protectedSlots, taskMicroSteps, quickNotes, focusSessions,
+//     flowPresets
 //
 //   - timeActivityLogs/{logId}
 //     Fields:
@@ -116,6 +117,7 @@ service cloud.firestore {
         && (!('timeActivityLogCount' in data) || (data.timeActivityLogCount is int && data.timeActivityLogCount >= 0))
         && (!('dailyAppUsageSnapshotCount' in data) || (data.dailyAppUsageSnapshotCount is int && data.dailyAppUsageSnapshotCount >= 0))
         && (!('appCategoryRuleCount' in data) || (data.appCategoryRuleCount is int && data.appCategoryRuleCount >= 0))
+        && (!('flowPresetCount' in data) || (data.flowPresetCount is int && data.flowPresetCount >= 0))
         && data.keys().size() <= 40;
     }
 
@@ -287,20 +289,23 @@ service cloud.firestore {
             && subCollection in [
               'timeSessions', 'woopData', 'ulyssesContracts', 'sleepLogs',
               'hyperFocusSessions', 'energyPredictions', 'notes',
-              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions'
+              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions',
+              'flowPresets'
             ];
           allow create, update: if isOwner(userId)
             && subCollection in [
               'timeSessions', 'woopData', 'ulyssesContracts', 'sleepLogs',
               'hyperFocusSessions', 'energyPredictions', 'notes',
-              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions'
+              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions',
+              'flowPresets'
             ]
             && isValidEntityMap(request.resource.data, 60);
           allow delete: if isOwner(userId)
             && subCollection in [
               'timeSessions', 'woopData', 'ulyssesContracts', 'sleepLogs',
               'hyperFocusSessions', 'energyPredictions', 'notes',
-              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions'
+              'protectedSlots', 'taskMicroSteps', 'quickNotes', 'focusSessions',
+              'flowPresets'
             ];
         }
       }

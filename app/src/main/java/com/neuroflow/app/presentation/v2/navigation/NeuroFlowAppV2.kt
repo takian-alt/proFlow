@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.History
@@ -78,6 +79,7 @@ import com.neuroflow.app.presentation.settings.SleepLogsScreen
 import android.widget.Toast
 import com.neuroflow.app.presentation.v2.assistant.SmartAssistantOverlayHost
 import com.neuroflow.app.presentation.v2.assistant.SmartAssistantViewModel
+import com.neuroflow.app.presentation.v2.calculators.BioFlowCalculatorsScreen
 import com.neuroflow.app.presentation.v2.flow.FlowGroupingMode
 import com.neuroflow.app.presentation.v2.flow.FlowScreenV2
 import com.neuroflow.app.presentation.v2.flow.FlowViewModelV2
@@ -364,6 +366,7 @@ fun NeuroFlowAppV2(
                                     }
                                 },
                                 onOpenToolsSheet = { showToolsSheet = true },
+                                onOpenCalculators = { navController.navigate("bio_calculators") { launchSingleTop = true } },
                                 onStartDoorwayFocus = { taskId ->
                                     if (taskId.isNotBlank()) {
                                         navController.navigate("focus_v2/${android.net.Uri.encode(taskId)}?mode=JUST_5_MIN") {
@@ -390,6 +393,7 @@ fun NeuroFlowAppV2(
                                 onNavigateToWeeklySchedule = { navController.navigate("weekly_schedule") { launchSingleTop = true } },
                                 onNavigateToNotes = { navController.navigate("notes") { launchSingleTop = true } },
                                 onOpenToolsSheet = { showToolsSheet = true },
+                                onOpenCalculators = { navController.navigate("bio_calculators") { launchSingleTop = true } },
                                 burnoutRiskState = assistantState.burnoutRiskState,
                                 viewModel = planViewModel
                             )
@@ -424,6 +428,9 @@ fun NeuroFlowAppV2(
                                 },
                                 onOpenHyperFocus = {
                                     navController.navigate("hyperfocus_allowlist") { launchSingleTop = true }
+                                },
+                                onOpenCalculators = {
+                                    navController.navigate("bio_calculators") { launchSingleTop = true }
                                 },
                                 onStartBreakTimer = { mins ->
                                     smartAssistantViewModel.startBreakTimer(mins)
@@ -558,6 +565,13 @@ fun NeuroFlowAppV2(
                 composable("log_time") {
                     LogTimeScreen(
                         onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("bio_calculators") {
+                    BioFlowCalculatorsScreen(
+                        onNavigateBack = { navController.popBackStack() },
+                        onStartBreakTimer = { mins -> smartAssistantViewModel.startBreakTimer(mins) }
                     )
                 }
 
@@ -820,6 +834,7 @@ fun ToolsSheet(
         ToolHubEntry("log_time", "Log Time", Icons.Default.Schedule, NeuroFlowThemeV2Colors.ElectricIndigo),
         ToolHubEntry("identity", "Objectives", Icons.Default.Flag, NeuroFlowThemeV2Colors.SolarAmber),
         ToolHubEntry("hyperfocus_allowlist", "HyperFocus", Icons.Default.Shield, NeuroFlowThemeV2Colors.PulseCoral),
+        ToolHubEntry("bio_calculators", "Calculators", Icons.Default.Calculate, phaseAccentColor(EnergyPhase.SURGE)),
         ToolHubEntry("app_guide", "App Guide", Icons.Default.MenuBook, NeuroFlowThemeV2Colors.TextSecondary),
         ToolHubEntry("settings", "Settings", Icons.Default.Settings, NeuroFlowThemeV2Colors.TextPrimary)
     )

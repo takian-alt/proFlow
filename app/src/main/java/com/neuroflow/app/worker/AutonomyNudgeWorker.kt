@@ -34,6 +34,13 @@ class AutonomyNudgeWorker @AssistedInject constructor(
         val prefs = preferencesDataStore.preferencesFlow.first()
         if (!prefs.autonomyNudgeNotificationsEnabled) return Result.success()
 
+        // Never interrupt an active Focus session or Flow Chain transition
+        val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
+        val inFlowChain = com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
+        if ((activeFocus != null && !activeFocus.isPaused) || inFlowChain) {
+            return Result.success()
+        }
+
         val taskId = inputData.getString("taskId") ?: return Result.success()
 
         return try {

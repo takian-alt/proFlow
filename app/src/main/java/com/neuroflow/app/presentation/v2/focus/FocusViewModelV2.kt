@@ -53,6 +53,7 @@ import com.neuroflow.app.feature.hyperfocus.surface.HyperFocusBlockPolicy
 import com.neuroflow.app.feature.hyperfocus.surface.SystemExempt
 import com.neuroflow.app.feature.hyperfocus.surface.editableApps
 import com.neuroflow.app.feature.hyperfocus.util.AccessibilityUtil
+import com.neuroflow.app.domain.flow.UnifiedNextActionSelector
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.max
@@ -116,6 +117,14 @@ data class FocusUiStateV2(
     val isHyperFocusBlockerEnabled: Boolean = false,
     val showHyperFocusSetupPrompt: Boolean = false,
     val hyperFocusFeedbackMessage: String? = null,
+    val showFlowGlideBanner: Boolean = false,
+    val flowGlideCountdownSeconds: Int = 5,
+    val flowGlideCompletedTitle: String? = null,
+    val flowGlideNextTaskId: String? = null,
+    val flowGlideNextTaskTitle: String? = null,
+    val waveCumulativeFocusMinutes: Int = 0,
+    val waveCeilingMinutes: Int = 50,
+    val isWaveCeilingReached: Boolean = false,
     val isUltradianLimitExceeded: Boolean = elapsedSeconds >= ULTRADIAN_LIMIT_SECONDS,
     val ultradianWarning: String? = if (isUltradianLimitExceeded) ULTRADIAN_WARNING_MESSAGE else null
 ) {
@@ -142,16 +151,19 @@ class FocusViewModelV2 @Inject constructor(
     private val hyperFocusDataStore: HyperFocusDataStore? = null,
     private val hyperFocusManager: HyperFocusManager? = null,
     private val appCatalogRepository: AppCatalogRepository? = null,
-    private val allowlistMigrationRunner: AllowlistMigrationRunner? = null
+    private val allowlistMigrationRunner: AllowlistMigrationRunner? = null,
+    private val unifiedNextActionSelector: UnifiedNextActionSelector = UnifiedNextActionSelector()
 ) : ViewModel() {
 
-    val taskId: String = checkNotNull(savedStateHandle["taskId"])
+    var taskId: String = checkNotNull(savedStateHandle["taskId"])
+        private set
     private val initialModeName: String? = savedStateHandle["mode"]
 
     private val _uiState = MutableStateFlow(FocusUiStateV2(selectedSoundscape = activeSoundscape))
     val uiState: StateFlow<FocusUiStateV2> = _uiState.asStateFlow()
 
     private var timerJob: Job? = null
+    private var flowGlideJob: Job? = null
     private var pauseCount: Int = 0
     private var hasNotifiedCompletion = false
     private var twoMinuteWarningPlayed = false
@@ -801,6 +813,9 @@ class FocusViewModelV2 @Inject constructor(
     fun onScreenExit() {
         autoTrackerJob?.cancel()
         autoTrackerJob = null
+        flowGlideJob?.cancel()
+        flowGlideJob = null
+        FocusService.setFlowChainTransitionActive(false)
         val state = _uiState.value
         if (!state.isCompleted && !state.isSprintCompleted && state.elapsedSeconds in 5L..119L) {
             val sessionKey = state.activeSessionId ?: taskId
@@ -907,10 +922,39 @@ class FocusViewModelV2 @Inject constructor(
             }
         }
 
+        val prefs = _uiState.value.preferences
+        val presetSoundscape = prefs.activeSoundscapeType
+            .takeIf { it.isNotBlank() }
+            ?.let { name -> SoundscapeType.entries.firstOrNull { it.name == name } }
+        val effectiveSoundscape = if (_uiState.value.selectedSoundscape == SoundscapeType.NONE && presetSoundscape != null) {
+            activeSoundscape = presetSoundscape
+            _uiState.update { it.copy(selectedSoundscape = presetSoundscape) }
+            presetSoundscape
+        } else {
+            _uiState.value.selectedSoundscape
+        }
+
+        FocusService.setFlowChainTransitionActive(false)
         enableDndIfPermitted()
-        if (_uiState.value.selectedSoundscape != SoundscapeType.NONE) {
+        if (effectiveSoundscape != SoundscapeType.NONE && !soundscapePlayer.isAudioPlaying) {
             soundscapePlayer.setVolume(_uiState.value.soundscapeVolume)
-            soundscapePlayer.play(_uiState.value.selectedSoundscape)
+            soundscapePlayer.play(effectiveSoundscape)
+        }
+
+        // Silent best-effort wave-scoped HyperFocus auto-arm when preset enables it and permissions are ready
+        if (prefs.autoShieldHyperFocus && !_uiState.value.isHyperFocusActive && hyperFocusManager != null) {
+            val ctx = context
+            val blockerReady = ctx != null && runCatching { AccessibilityUtil.isAppBlockingServiceEnabled(ctx) }.getOrDefault(false)
+            if (blockerReady && _uiState.value.hyperFocusBlockedCount > 0) {
+                viewModelScope.launch {
+                    val waveMinutes = prefs.focusBreakThresholdMinutes.coerceIn(25, 120)
+                    val strictLock = _uiState.value.selectedHyperFocusStrictLock
+                    runCatching {
+                        hyperFocusManager.activateWaveShield(waveMinutes, strictLock = strictLock)
+                        hyperFocusArmedByFocusScreen = true
+                    }
+                }
+            }
         }
 
         FocusService.startService(
@@ -1093,6 +1137,9 @@ class FocusViewModelV2 @Inject constructor(
                     recordedPositiveMlForSessionId = sessionKey
                     recordFocusMlSignalAsync(isPositive = true, positiveSignal = PositiveFeedbackSignal.FOCUS_DWELL_DEEP)
                 }
+            }
+            if (durationSec >= 120L) {
+                viewModelScope.launch { runCatching { preferencesDataStore.markFirstWinCompleted() } }
             }
 
             if (!hasNotifiedCompletion) {
@@ -1376,10 +1423,11 @@ class FocusViewModelV2 @Inject constructor(
 
     fun completeTask() {
         if (_uiState.value.isCompleted || _uiState.value.task?.status == TaskStatus.COMPLETED) return
+        flowGlideJob?.cancel()
+        flowGlideJob = null
         timerJob?.cancel()
         timerJob = null
         disableDnd()
-        soundscapePlayer.pauseWithFadeOut()
         FocusService.stopService(context)
         context?.let { ctx ->
             runCatching { AutonomyNudgeEngine.cancelNudge(ctx, taskId) }
@@ -1387,15 +1435,6 @@ class FocusViewModelV2 @Inject constructor(
             runCatching {
                 val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
                 nm?.cancel(taskId.hashCode())
-            }
-        }
-
-        if (hyperFocusArmedByFocusScreen && _uiState.value.isHyperFocusActive) {
-            viewModelScope.launch {
-                val deactivated = runCatching { hyperFocusManager?.requestManualDeactivate() == true }.getOrDefault(false)
-                if (deactivated) {
-                    hyperFocusArmedByFocusScreen = false
-                }
             }
         }
         val now = System.currentTimeMillis()
@@ -1568,31 +1607,228 @@ class FocusViewModelV2 @Inject constructor(
                 }
             }
 
+            runCatching { preferencesDataStore.markFirstWinCompleted() }
             val prefs = preferencesDataStore.preferencesFlow.first()
             val affirmation = if (prefs.affirmations.isNotEmpty()) prefs.affirmations.random() else null
 
             val freshActiveTasks = taskRepository.getActiveTasks().filter { it.id != taskId }
             val freshNext = findNextActionableTask(freshActiveTasks, taskId)
 
-            _uiState.update {
-                it.copy(
-                    task = updatedTask,
+            val newWaveMins = _uiState.value.waveCumulativeFocusMinutes + actualMinutes
+            val waveCeiling = prefs.focusBreakThresholdMinutes.coerceIn(25, 120)
+            val reachedWaveCeiling = newWaveMins >= waveCeiling
+            val canFlowGlide = prefs.flowChainAutoContinueEnabled &&
+                !isUntracked &&
+                freshNext != null &&
+                !reachedWaveCeiling
+
+            if (canFlowGlide) {
+                // Keep soundscape continuous and wave-scoped HyperFocus armed across chained tasks
+                FocusService.setFlowChainTransitionActive(true)
+                _uiState.update {
+                    it.copy(
+                        task = updatedTask,
+                        isRunning = false,
+                        isPaused = false,
+                        isCompleted = true,
+                        nextTaskId = freshNext!!.id,
+                        nextTaskTitle = freshNext.title,
+                        showSprintCompletionSheet = false,
+                        showCompletionCelebration = false,
+                        showAffordanceRating = false,
+                        showDecompressionZone = false,
+                        showFlowGlideBanner = true,
+                        flowGlideCountdownSeconds = 5,
+                        flowGlideCompletedTitle = updatedTask?.title,
+                        flowGlideNextTaskId = freshNext.id,
+                        flowGlideNextTaskTitle = freshNext.title,
+                        waveCumulativeFocusMinutes = newWaveMins,
+                        waveCeilingMinutes = waveCeiling,
+                        isWaveCeilingReached = false,
+                        pointsEarned = points,
+                        completionAffirmation = affirmation
+                    )
+                }
+                startFlowGlideCountdown(freshNext!!.id)
+            } else {
+                // Wave finished (ultradian ceiling reached, queue cleared, or Flow Chain disabled)
+                FocusService.setFlowChainTransitionActive(false)
+                soundscapePlayer.pauseWithFadeOut()
+                if (hyperFocusArmedByFocusScreen && _uiState.value.isHyperFocusActive) {
+                    val unlocked = runCatching {
+                        hyperFocusManager?.deactivateForWaveCompletion() == true
+                    }.getOrDefault(false)
+                    if (unlocked) {
+                        hyperFocusArmedByFocusScreen = false
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        task = updatedTask,
+                        isRunning = false,
+                        isPaused = false,
+                        isCompleted = true,
+                        nextTaskId = freshNext?.id,
+                        nextTaskTitle = freshNext?.title,
+                        showSprintCompletionSheet = false,
+                        showFlowGlideBanner = false,
+                        showCompletionCelebration = true,
+                        showAffordanceRating = !isUntracked,
+                        pointsEarned = points,
+                        showDecompressionZone = true,
+                        decompressionRemainingSeconds = 180,
+                        isDecompressionSighActive = false,
+                        decompressionSighRemainingSeconds = 0,
+                        isDecompressionBypassed = false,
+                        waveCumulativeFocusMinutes = newWaveMins,
+                        waveCeilingMinutes = waveCeiling,
+                        isWaveCeilingReached = reachedWaveCeiling,
+                        completionAffirmation = affirmation
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startFlowGlideCountdown(nextTaskId: String) {
+        flowGlideJob?.cancel()
+        flowGlideJob = viewModelScope.launch {
+            for (remaining in 5 downTo 1) {
+                _uiState.update { it.copy(flowGlideCountdownSeconds = remaining) }
+                delay(1_000L)
+            }
+            // Countdown expired unattended -> load next task paused/ready (zero phantom focus minutes)
+            switchToChainedTaskInPlace(nextTaskId = nextTaskId, autoStart = false)
+        }
+    }
+
+    fun startFlowGlideNextNow() {
+        val nextId = _uiState.value.flowGlideNextTaskId ?: _uiState.value.nextTaskId ?: return
+        flowGlideJob?.cancel()
+        flowGlideJob = null
+        switchToChainedTaskInPlace(nextTaskId = nextId, autoStart = true)
+    }
+
+    fun pauseAndReflectFromFlowGlide() {
+        flowGlideJob?.cancel()
+        flowGlideJob = null
+        FocusService.setFlowChainTransitionActive(false)
+        soundscapePlayer.pauseWithFadeOut()
+        viewModelScope.launch {
+            if (hyperFocusArmedByFocusScreen && _uiState.value.isHyperFocusActive) {
+                val unlocked = runCatching {
+                    hyperFocusManager?.deactivateForWaveCompletion() == true
+                }.getOrDefault(false)
+                if (unlocked) {
+                    hyperFocusArmedByFocusScreen = false
+                }
+            }
+        }
+        val isUntracked = taskId == TaskEntity.TASK_UNTRACKED_FOCUS
+        _uiState.update {
+            it.copy(
+                showFlowGlideBanner = false,
+                showAffordanceRating = !isUntracked,
+                showDecompressionZone = true,
+                decompressionRemainingSeconds = 180,
+                showCompletionCelebration = true
+            )
+        }
+    }
+
+    fun triggerOneMinuteBreathFromFlowGlide() {
+        flowGlideJob?.cancel()
+        flowGlideJob = null
+        _uiState.update {
+            it.copy(
+                showFlowGlideBanner = false,
+                showDecompressionZone = true,
+                decompressionRemainingSeconds = 60,
+                isDecompressionSighActive = true,
+                decompressionSighRemainingSeconds = 60,
+                showAffordanceRating = false,
+                showCompletionCelebration = false
+            )
+        }
+        startDecompressionTicker()
+    }
+
+    /**
+     * In-place chained task swap preserving NeuralSoundscapePlayer audio continuity
+     * and wave-scoped HyperFocus state without popping the navigation destination.
+     */
+    fun switchToChainedTaskInPlace(nextTaskId: String, autoStart: Boolean) {
+        if (nextTaskId.isBlank()) return
+        flowGlideJob?.cancel()
+        flowGlideJob = null
+        timerJob?.cancel()
+        timerJob = null
+        decompressionJob?.cancel()
+        decompressionJob = null
+        autoTrackerJob?.cancel()
+        autoTrackerJob = null
+        hasNotifiedCompletion = false
+        twoMinuteWarningPlayed = false
+        pauseCount = 0
+        lastBodyDoublingPulseBucket = 0
+        bodyDoublingPromptShownAtElapsed = 0L
+
+        taskId = nextTaskId
+        context?.let { AutonomyNudgeEngine.cancelNudge(it, nextTaskId) }
+
+        viewModelScope.launch {
+            val isUntracked = nextTaskId == TaskEntity.TASK_UNTRACKED_FOCUS
+            var nextTask = taskRepository.getById(nextTaskId)
+            if (nextTask == null && isUntracked) {
+                nextTask = taskRepository.ensureUntrackedFocusTask()
+            }
+            val woop = if (isUntracked) null else woopRepository.getByTaskId(nextTaskId)
+            var steps = if (isUntracked) emptyList() else nextTask?.let { StepByStepPlanCodec.parse(it.ifThenPlan) } ?: emptyList()
+            if (!isUntracked && steps.isEmpty() && nextTask != null) {
+                val dbSteps = taskRepository.getMicroSteps(nextTask.id)
+                if (dbSteps.isNotEmpty()) {
+                    steps = dbSteps.map { StepByStepPlanStep(it.title, it.isCompleted) }
+                }
+            }
+            val activeTasks = taskRepository.getActiveTasks().filterNot { it.id == TaskEntity.TASK_UNTRACKED_FOCUS }
+            val upcomingNext = findNextActionableTask(activeTasks, nextTaskId)
+
+            _uiState.update { current ->
+                val mode = current.timerMode
+                current.copy(
+                    task = nextTask,
+                    woopData = woop,
+                    microSteps = steps,
+                    skippedMicroStepIndices = emptySet(),
+                    nextTaskId = upcomingNext?.id,
+                    nextTaskTitle = upcomingNext?.title,
                     isRunning = false,
                     isPaused = false,
-                    isCompleted = true,
-                    nextTaskId = freshNext?.id,
-                    nextTaskTitle = freshNext?.title,
+                    isCompleted = false,
+                    activeSessionId = null,
+                    startedAtMillis = 0L,
+                    accumulatedPauseMillis = 0L,
+                    pausedAtMillis = null,
+                    elapsedSeconds = 0L,
+                    remainingSeconds = if (mode == FocusTimerModeV2.FLOW_STOPWATCH) 0L else mode.durationSeconds,
+                    isSprintCompleted = false,
                     showSprintCompletionSheet = false,
-                    showCompletionCelebration = true,
-                    showAffordanceRating = !isUntracked,
-                    pointsEarned = points,
-                    showDecompressionZone = true,
-                    decompressionRemainingSeconds = 180,
-                    isDecompressionSighActive = false,
-                    decompressionSighRemainingSeconds = 0,
-                    isDecompressionBypassed = false,
-                    completionAffirmation = affirmation
+                    showCompletionCelebration = false,
+                    showAffordanceRating = false,
+                    affordanceRatingSubmitted = false,
+                    showDecompressionZone = false,
+                    showFlowGlideBanner = false,
+                    flowGlideCompletedTitle = null,
+                    flowGlideNextTaskId = null,
+                    flowGlideNextTaskTitle = null,
+                    isLoading = false
                 )
+            }
+
+            if (autoStart) {
+                startTimer()
+            } else {
+                FocusService.setFlowChainTransitionActive(false)
             }
         }
     }
@@ -2176,8 +2412,10 @@ class FocusViewModelV2 @Inject constructor(
 
     public override fun onCleared() {
         super.onCleared()
+        flowGlideJob?.cancel()
         timerJob?.cancel()
         decompressionJob?.cancel()
+        FocusService.setFlowChainTransitionActive(false)
         disableDnd()
         if ((!_uiState.value.isRunning && !_uiState.value.isPaused) || _uiState.value.isCompleted) {
             soundscapePlayer.release()
@@ -2197,71 +2435,11 @@ class FocusViewModelV2 @Inject constructor(
     }
 
     private fun findNextActionableTask(activeTasks: List<TaskEntity>, currentTaskId: String): TaskEntity? {
-        val activeTaskIds = activeTasks.map { it.id }.toSet()
-        val now = System.currentTimeMillis()
-        val dayEnd = startOfNextLocalDay(now) - 1
-
-        fun isContinuationBlocked(task: TaskEntity, activeIds: Set<String>): Boolean {
-            val partNumMatch = Regex("""[#_]part(\d+)""").find(task.id)
-            val partNum = partNumMatch?.groupValues?.get(1)?.toIntOrNull()
-                ?: Regex("""\(Part (\d+)/""").find(task.title)?.groupValues?.get(1)?.toIntOrNull()
-            val isContinuation = (partNum != null && partNum >= 2) ||
-                task.id.endsWith("_part2") ||
-                task.id.contains("#part2") ||
-                task.parentTaskId != null
-            if (!isContinuation) return false
-            val parentSlug = task.parentTaskId ?: task.id.replace(Regex("""[#_]part\d+.*$"""), "")
-            val isParentActive = (task.parentTaskId != null && task.parentTaskId in activeIds) ||
-                (parentSlug != task.id && parentSlug in activeIds)
-            val hasPartRegex = task.id.contains(Regex("""[#_]part\d+"""))
-            val isPart1Active = if (hasPartRegex) {
-                val part1Id = task.id.replace(Regex("""([#_]part)\d+"""), "$1" + "1")
-                part1Id != task.id && part1Id in activeIds
-            } else false
-            val isPrecedingPartActive = if (hasPartRegex && partNum != null) {
-                (1 until partNum).any { prevPart ->
-                    val prevId = task.id.replace(Regex("""([#_]part)\d+"""), "$1$prevPart")
-                    prevId != task.id && prevId in activeIds
-                }
-            } else if (task.parentTaskId != null && partNum != null && partNum > 1) {
-                activeTasks.any { other ->
-                    other.id != task.id &&
-                        (other.parentTaskId == task.parentTaskId || other.id == task.parentTaskId) &&
-                        (Regex("""\(Part (\d+)/""").find(other.title)?.groupValues?.get(1)?.toIntOrNull() ?: 1) < partNum
-                }
-            } else false
-            return isParentActive || isPart1Active || isPrecedingPartActive
-        }
-
-        return activeTasks
-            .filter { task ->
-                if (task.id == currentTaskId || task.status != TaskStatus.ACTIVE) return@filter false
-                if (task.quadrant == Quadrant.ELIMINATE) return@filter false
-                if (task.waitingFor.isNotBlank()) return@filter false
-
-                if (isContinuationBlocked(task, activeTaskIds)) return@filter false
-
-                val isBlockedByPrereq = task.dependencyIds().any { it in activeTaskIds }
-                if (isBlockedByPrereq) return@filter false
-
-                // Filter out tasks scheduled for future days
-                val scheduledStart = task.resolveScheduledEpochMillis(now)
-                val sDate = task.effectiveScheduledDateMillis()
-                val isScheduledInFuture = (scheduledStart != null && scheduledStart > dayEnd) || (sDate != null && sDate > dayEnd)
-                if (isScheduledInFuture) return@filter false
-
-                true
-            }
-            .sortedWith(
-                compareByDescending<TaskEntity> { it.isFrog }
-                    .thenBy { it.effectiveScheduledDateMillis() == null && (it.scheduledTime == null || it.scheduledTime!! < ONE_DAY_MILLIS) }
-                    .thenBy { it.scheduledTime == null }
-                    .thenBy {
-                        it.resolveScheduledEpochMillis(now) ?: Long.MAX_VALUE
-                    }
-                    .thenBy { it.createdAt }
-            )
-            .firstOrNull()
+        return unifiedNextActionSelector.selectNextActions(
+            allActiveTasks = activeTasks,
+            prefs = _uiState.value.preferences,
+            excludeTaskIds = setOf(currentTaskId)
+        ).recommendedTask
     }
 
     companion object {

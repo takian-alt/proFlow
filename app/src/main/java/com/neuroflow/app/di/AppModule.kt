@@ -36,11 +36,14 @@ import com.neuroflow.app.data.local.MIGRATION_28_29
 import com.neuroflow.app.data.local.MIGRATION_29_30
 import com.neuroflow.app.data.local.MIGRATION_30_31
 import com.neuroflow.app.data.local.MIGRATION_31_32
+import com.neuroflow.app.data.local.MIGRATION_32_33
 import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.local.seedBuiltInFlowPresetsSql
 import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
 import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
+import com.neuroflow.app.data.local.dao.FlowPresetDao
 import com.neuroflow.app.data.local.dao.TimeActivityLogDao
 import com.neuroflow.app.data.local.dao.EventReminderDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
@@ -112,12 +115,19 @@ object AppModule {
                 MIGRATION_28_29,
                 MIGRATION_29_30,
                 MIGRATION_30_31,
-                MIGRATION_31_32
+                MIGRATION_31_32,
+                MIGRATION_32_33
             )
             .addCallback(object : androidx.room.RoomDatabase.Callback() {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    runCatching { seedBuiltInFlowPresetsSql(db) }
+                }
+
                 override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                     super.onOpen(db)
                     db.execSQL("PRAGMA foreign_keys = ON;")
+                    runCatching { seedBuiltInFlowPresetsSql(db) }
                 }
             })
             .fallbackToDestructiveMigrationOnDowngrade()
@@ -171,6 +181,9 @@ object AppModule {
 
     @Provides
     fun provideAppCategoryRuleDao(database: NeuroFlowDatabase): AppCategoryRuleDao = database.appCategoryRuleDao()
+
+    @Provides
+    fun provideFlowPresetDao(database: NeuroFlowDatabase): FlowPresetDao = database.flowPresetDao()
 
     @Provides
     @Singleton

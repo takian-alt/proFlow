@@ -90,7 +90,7 @@ class DailyBlueprintOrchestratorTest {
         )
 
         coEvery {
-            geminiAiService.generateDailyBlueprintCoaching(any(), any(), any(), any(), any(), any(), any())
+            geminiAiService.generateDailyBlueprintCoaching(any(), any(), any(), any(), any(), any(), any(), any())
         } returns DailyBlueprintCoachingResult(
             headline = "Optimal Alignment",
             strategyBody = "Tackle deep architecture during your 9-12 peak window.",
@@ -282,7 +282,7 @@ class DailyBlueprintOrchestratorTest {
         } returns SchedulingOutcome(placements = listOf(p1))
 
         coEvery {
-            geminiAiService.generateDailyBlueprintCoaching(any(), any(), any(), any(), any(), any(), any())
+            geminiAiService.generateDailyBlueprintCoaching(any(), any(), any(), any(), any(), any(), any(), any())
         } returns DailyBlueprintCoachingResult(
             headline = "Local Heuristic Blueprint",
             strategyBody = "Planned 60m focus based on local circadian analysis.",

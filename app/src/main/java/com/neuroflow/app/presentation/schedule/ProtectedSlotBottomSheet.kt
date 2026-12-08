@@ -222,7 +222,7 @@ fun ProtectedSlotBottomSheet(
     val startMinuteOfDay = startHour * 60 + startMinute
     val effectiveEndMinuteOfDay = if (endHour == 0 && endMinute == 0 && startMinuteOfDay > 0) 1440 else endHour * 60 + endMinute
     val durationMinutes = effectiveEndMinuteOfDay - startMinuteOfDay
-    val isDurationValid = durationMinutes >= 15
+    val isDurationValid = durationMinutes in 10..360
     val isCustomDaysValid = recurrence != PtsRecurrence.CUSTOM || selectedWeekdayBitmask != 0
     val canSave = isDurationValid && isCustomDaysValid
 
@@ -519,6 +519,7 @@ fun ProtectedSlotBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
+                                10 to "+10m",
                                 15 to "+15m",
                                 30 to "+30m",
                                 45 to "+45m",
@@ -542,7 +543,7 @@ fun ProtectedSlotBottomSheet(
                         Spacer(modifier = Modifier.height(4.dp))
                         if (!isDurationValid) {
                             Text(
-                                text = "End time must be at least 15 minutes after start time.",
+                                text = "Duration must be between 10 minutes and 6 hours.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error
                             )
@@ -738,17 +739,20 @@ fun ProtectedSlotBottomSheet(
                                         1 shl (c.get(Calendar.DAY_OF_WEEK) - 1)
                                     }
                                 }
-                                val savedSlot = ProtectedTimeSlot(
-                                    id = editingSlotId ?: UUID.randomUUID().toString(),
-                                    label = if (label.isNotBlank()) label.trim() else "${getPtsCategoryEmoji(category)} ${category.name.lowercase().replaceFirstChar { it.uppercase() }}",
-                                    startMinuteOfDay = startMinuteOfDay,
-                                    durationMinutes = durationMinutes,
-                                    recurrence = recurrence,
-                                    weekdayBitmask = calculatedWeekdayBitmask,
-                                    category = category,
-                                    recoveryBufferMinutes = recoveryBufferMinutes,
-                                    isEnabled = if (editingSlotId != null) (protectedSlots.find { it.id == editingSlotId }?.isEnabled ?: true) else true,
-                                    dateMillis = if (recurrence == PtsRecurrence.SPECIFIC_DATE) selectedDateMillis else null
+                                val savedSlot = com.neuroflow.app.domain.flow.FlowPresetEngine.detachEditedSlotFromPreset(
+                                    ProtectedTimeSlot(
+                                        id = editingSlotId ?: UUID.randomUUID().toString(),
+                                        label = if (label.isNotBlank()) label.trim() else "${getPtsCategoryEmoji(category)} ${category.name.lowercase().replaceFirstChar { it.uppercase() }}",
+                                        startMinuteOfDay = startMinuteOfDay,
+                                        durationMinutes = durationMinutes,
+                                        recurrence = recurrence,
+                                        weekdayBitmask = calculatedWeekdayBitmask,
+                                        category = category,
+                                        recoveryBufferMinutes = recoveryBufferMinutes,
+                                        isEnabled = if (editingSlotId != null) (protectedSlots.find { it.id == editingSlotId }?.isEnabled ?: true) else true,
+                                        dateMillis = if (recurrence == PtsRecurrence.SPECIFIC_DATE) selectedDateMillis else null,
+                                        originPresetId = null
+                                    )
                                 )
                                 onSaveSlot(savedSlot)
                                 isAddingNew = false

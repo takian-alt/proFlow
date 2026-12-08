@@ -12,6 +12,7 @@ import com.neuroflow.app.data.local.dao.AppCategoryRuleDao
 import com.neuroflow.app.data.local.dao.DailyAppUsageSnapshotDao
 import com.neuroflow.app.data.local.dao.EnergyPredictionDao
 import com.neuroflow.app.data.local.dao.EventReminderDao
+import com.neuroflow.app.data.local.dao.FlowPresetDao
 import com.neuroflow.app.data.local.dao.FocusSessionDao
 import com.neuroflow.app.data.local.dao.GoalDao
 import com.neuroflow.app.data.local.dao.NoteDao
@@ -108,7 +109,8 @@ object SyncModule {
         eventReminderDao: EventReminderDao,
         timeActivityLogDao: TimeActivityLogDao,
         dailyAppUsageSnapshotDao: DailyAppUsageSnapshotDao,
-        appCategoryRuleDao: AppCategoryRuleDao
+        appCategoryRuleDao: AppCategoryRuleDao,
+        flowPresetDao: FlowPresetDao
     ): CloudBackupManager = CloudBackupManager(
         taskDao = taskDao,
         goalDao = goalDao,
@@ -131,6 +133,7 @@ object SyncModule {
         eventReminderDao = eventReminderDao,
         timeActivityLogDao = timeActivityLogDao,
         dailyAppUsageSnapshotDao = dailyAppUsageSnapshotDao,
-        appCategoryRuleDao = appCategoryRuleDao
+        appCategoryRuleDao = appCategoryRuleDao,
+        flowPresetDao = flowPresetDao
     )
 }

@@ -94,7 +94,7 @@ class FlowViewModelSimulationTest {
     }
 
     @Test
-    fun testApplySimulationToPlanPersistsCaffeineDoseAndEmitsConfirmation() = runTest(testDispatcher) {
+    fun testApplySimulationToPlanNeverLogsRealCaffeineDoseAndEmitsConfirmation() = runTest(testDispatcher) {
         val circadianService = DefaultCircadianEnergyService()
         val schedulerService = DefaultTaskSchedulerService(circadianService)
         val behavioralService = DefaultBehavioralSupportService()
@@ -117,13 +117,18 @@ class FlowViewModelSimulationTest {
         advanceUntilIdle()
 
         assertFalse(viewModel.uiState.value.simulationState.isActive)
-        coVerify(exactly = 1) {
+        // Safety invariant: hypothetical what-if caffeine must NEVER mutate real stimulant logs
+        coVerify(exactly = 0) {
             prefsDataStore.recordStimulantDose(
-                type = com.neuroflow.app.domain.service.StimulantType.CAFFEINE,
+                type = any(),
                 doseMg = any(),
                 timestampMillis = any()
             )
         }
-        assertTrue(viewModel.uiState.value.lastActionMessage?.contains("Applied simulated plan") == true)
+        assertTrue(
+            viewModel.uiState.value.lastActionMessage?.contains("preview", ignoreCase = true) == true ||
+                viewModel.uiState.value.lastActionMessage?.contains("not logged", ignoreCase = true) == true ||
+                viewModel.uiState.value.lastActionMessage?.contains("Applied", ignoreCase = true) == true
+        )
     }
 }

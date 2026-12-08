@@ -101,7 +101,7 @@ fun FocusScreenV2(
                 initialWoopHandled = true
                 showWoopPromptSheet = true
                 viewModel.markWoopPromptShown()
-            } else if (prefs.woopEnabled && !task.woopPromptShown && state.woopData == null &&
+            } else if (prefs.woopEnabled && prefs.woopAutoPromptOnStart && !task.woopPromptShown && state.woopData == null &&
                 !state.isCompleted && task.status != com.neuroflow.app.domain.model.TaskStatus.COMPLETED &&
                 !state.isSessionActive) {
                 showWoopPromptSheet = true
@@ -396,7 +396,119 @@ fun FocusScreenV2(
             }
 
             // Primary Control Actions
-            if (state.isCompleted) {
+            if (state.showFlowGlideBanner && state.flowGlideNextTaskId != null) {
+                Surface(
+                    color = NeuroFlowThemeV2Colors.SlateSurface,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.25.dp, NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("flow_glide_banner")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Task done",
+                                    tint = NeuroFlowThemeV2Colors.SageGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Task Done · Flow Wave (${state.waveCumulativeFocusMinutes}/${state.waveCeilingMinutes}m)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.SageGreen,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "Loading in ${state.flowGlideCountdownSeconds}s",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeuroFlowThemeV2Colors.ElectricIndigoGlow,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Up Next: ${state.flowGlideNextTaskTitle ?: "Next Task"}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Button(
+                            onClick = { viewModel.startFlowGlideNextNow() },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                                contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("flow_glide_start_now_button")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Start Now", fontWeight = FontWeight.Bold)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.pauseAndReflectFromFlowGlide() },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("flow_glide_pause_reflect_button")
+                            ) {
+                                Text("Pause & Reflect", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = { viewModel.triggerOneMinuteBreathFromFlowGlide() },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = NeuroFlowThemeV2Colors.SageGreen.copy(alpha = 0.16f),
+                                    contentColor = NeuroFlowThemeV2Colors.SageGreen
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("flow_glide_breath_button")
+                            ) {
+                                Text("1m Breath", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            } else if (state.isCompleted) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -414,18 +526,26 @@ fun FocusScreenV2(
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, tint = NeuroFlowThemeV2Colors.SageGreen)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Task Completed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = NeuroFlowThemeV2Colors.SageGreen)
+                            Text(
+                                if (state.isWaveCeilingReached) "Wave Complete · Take a Recovery Break" else "Task Completed",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.SageGreen
+                            )
                         }
                     }
                     if (state.nextTaskId != null) {
                         Button(
-                            onClick = { onNavigateToNextTask(state.nextTaskId!!) },
+                            onClick = { viewModel.switchToChainedTaskInPlace(state.nextTaskId!!, autoStart = false) },
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
                                 contentColor = NeuroFlowThemeV2Colors.OnPrimary
                             ),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("focus_start_next_button")
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))

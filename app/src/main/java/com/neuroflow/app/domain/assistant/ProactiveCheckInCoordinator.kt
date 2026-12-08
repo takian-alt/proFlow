@@ -6,10 +6,10 @@ import com.neuroflow.app.data.local.UserPreferences
 import com.neuroflow.app.data.local.entity.SleepLogEntity
 import com.neuroflow.app.data.local.parsePhysiologicalLogs
 import com.neuroflow.app.data.local.parseStimulantLogs
+import com.neuroflow.app.domain.flow.FlowPresetEngine
 import com.neuroflow.app.domain.scheduler.SchedulingContextFactory
 import com.neuroflow.app.domain.service.ChronotypeProfile
 import com.neuroflow.app.domain.service.StimulantDoseBout
-import com.neuroflow.app.domain.service.computeLatestSafeStimulantCutoffMinute
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
@@ -17,6 +17,7 @@ import kotlin.math.abs
 object ProactiveCheckInCoordinator {
 
     const val GLOBAL_POPUP_COOLDOWN_MS = 20 * 60_000L
+    const val DAY1_FIRST_WIN_GRACE_MS = 10 * 60_000L
     const val MAX_GENTLE_RETRIES = 2
     const val DEFAULT_QUICK_SNOOZE_MINUTES = 25
     const val DISMISS_FOLLOW_UP_MINUTES = 35
@@ -25,6 +26,17 @@ object ProactiveCheckInCoordinator {
     private const val MAX_DAILY_CAFFEINE_MG_FOR_PROMPT = 250.0
     private const val MIN_MINUTES_BEFORE_BED_FOR_NAP = 360
     private const val RECENT_MEAL_SNACK_SUPPRESSION_MS = 120 * 60_000L
+
+    /**
+     * Returns true on Day 1 during the 10-minute grace window after onboarding completes
+     * while the user has not yet completed their first win.
+     */
+    fun isInDay1PreFirstWinGrace(prefs: UserPreferences, nowMillis: Long): Boolean {
+        val onboardedAt = prefs.onboardingCompletedAtMillis
+        if (onboardedAt <= 0L || prefs.firstWinCompleted) return false
+        val elapsed = nowMillis - onboardedAt
+        return elapsed in 0 until DAY1_FIRST_WIN_GRACE_MS
+    }
 
     /**
      * Unified timestamp of the most recent interaction with ANY proactive assistant popup
@@ -92,7 +104,10 @@ object ProactiveCheckInCoordinator {
         val rawEndMin = (startMin + cfg.type.windowDurationMinutes).coerceAtMost(1439)
         val cappedEndMin = when (cfg.type) {
             CheckInLogType.CAFFEINE -> {
-                val safeCutoff = computeLatestSafeStimulantCutoffMinute(prefs.sleepHour)
+                val safeCutoff = FlowPresetEngine.computeEffectiveCaffeineCutoffMinute(
+                    sleepHour = prefs.sleepHour,
+                    caffeineCutoffHoursBeforeBed = prefs.caffeineCutoffHoursBeforeBed
+                )
                 if (safeCutoff >= wakeMin) minOf(rawEndMin, safeCutoff) else rawEndMin
             }
             CheckInLogType.NAP -> {
@@ -148,6 +163,7 @@ object ProactiveCheckInCoordinator {
         sleepPressureS: Double? = null
     ): DueCheckInProposal? {
         if (!prefs.checkInsMasterEnabled || isFocusSessionActive) return null
+        if (isInDay1PreFirstWinGrace(prefs, nowMillis)) return null
 
         val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
         val epochDay = zdt.toLocalDate().toEpochDay()
@@ -280,11 +296,19 @@ object ProactiveCheckInCoordinator {
         ignoreGlobalCooldown: Boolean = false
     ): MissedCheckInsProposal? {
         if (!prefs.checkInsMasterEnabled || isFocusSessionActive) return null
+        if (isInDay1PreFirstWinGrace(prefs, nowMillis)) return null
 
         val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
         val epochDay = zdt.toLocalDate().toEpochDay()
         val nowMinuteOfDay = zdt.hour * 60 + zdt.minute
         val dayStartMillis = zdt.toLocalDate().atStartOfDay(zoneId).toInstant().toEpochMilli()
+
+        val onboardingCutoffMinuteOnInstallDay: Int? = prefs.onboardingCompletedAtMillis
+            .takeIf { it > 0L }
+            ?.let { onboardedAt ->
+                val oz = Instant.ofEpochMilli(onboardedAt).atZone(zoneId)
+                if (oz.toLocalDate().toEpochDay() == epochDay) oz.hour * 60 + oz.minute else null
+            }
 
         val configs = SmartAssistantCodecs.parseCheckInConfigs(prefs.checkInConfigJson)
         val records = SmartAssistantCodecs.parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
@@ -305,6 +329,9 @@ object ProactiveCheckInCoordinator {
                 val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs)
                 if (effectiveEnd < effectiveStart) return@mapNotNull null
                 if (nowMinuteOfDay <= effectiveEnd) return@mapNotNull null
+                if (onboardingCutoffMinuteOnInstallDay != null && effectiveEnd <= onboardingCutoffMinuteOnInstallDay) {
+                    return@mapNotNull null
+                }
 
                 val rec = records[cfg.type]
                 if (rec?.status == CheckInDailyStatus.LOGGED || rec?.status == CheckInDailyStatus.SKIPPED) {
@@ -538,7 +565,10 @@ object ProactiveCheckInCoordinator {
 
         return when (type) {
             CheckInLogType.CAFFEINE -> {
-                val safeCutoff = computeLatestSafeStimulantCutoffMinute(prefs.sleepHour)
+                val safeCutoff = FlowPresetEngine.computeEffectiveCaffeineCutoffMinute(
+                    sleepHour = prefs.sleepHour,
+                    caffeineCutoffHoursBeforeBed = prefs.caffeineCutoffHoursBeforeBed
+                )
                 val pastSafeCutoff = safeCutoff >= wakeMin && nowMinuteOfDay > safeCutoff
                 val totalCaffeineMgToday = stimLogsToday.sumOf { it.doseMg }
                 !pastSafeCutoff && totalCaffeineMgToday < MAX_DAILY_CAFFEINE_MG_FOR_PROMPT

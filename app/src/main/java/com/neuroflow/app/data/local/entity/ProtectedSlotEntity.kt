@@ -12,5 +12,9 @@ data class ProtectedSlotEntity(
     val startMinute: Int,
     val durationMinutes: Int,
     val daysOfWeekMask: Int = 127,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val category: String = "BREAK",
+    val recoveryBufferMinutes: Int = 0,
+    val dateMillis: Long? = null,
+    val originPresetId: String? = null
 )

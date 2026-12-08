@@ -41,6 +41,15 @@ import com.neuroflow.app.domain.model.AppColorScheme
 import com.neuroflow.app.domain.model.Quadrant
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.repository.SleepPressureRepository
+import android.content.pm.PackageManager
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
+import com.neuroflow.app.domain.flow.FlowPresetRepository
+import com.neuroflow.app.domain.flow.UnifiedNextActionSelector
 import com.neuroflow.app.presentation.common.GoalPeriod
 import com.neuroflow.app.presentation.common.TopGoalsRefillCard
 import com.neuroflow.app.presentation.v2.navigation.NeuroFlowAppV2
@@ -49,6 +58,7 @@ import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2
 import com.neuroflow.app.presentation.onboarding.OnboardingScreen
 import com.neuroflow.app.worker.AutonomyNudgeWorker
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -60,6 +70,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var taskRepository: TaskRepository
     @Inject lateinit var sleepPressureRepository: SleepPressureRepository
     @Inject lateinit var goalRepository: com.neuroflow.app.data.repository.GoalRepository
+    @Inject lateinit var flowPresetRepository: FlowPresetRepository
+    @Inject lateinit var unifiedNextActionSelector: UnifiedNextActionSelector
 
     private var initialFocusTaskId by mutableStateOf<String?>(null)
     private var initialWoopTaskId by mutableStateOf<String?>(null)
@@ -122,6 +134,10 @@ class MainActivity : ComponentActivity() {
                 }
                 return
             }
+            "com.procus.ACTION_START_QUICK_FLOW", "com.neuroflow.app.ACTION_START_QUICK_FLOW" -> {
+                initialFocusTaskId = TaskEntity.TASK_UNTRACKED_FOCUS
+                return
+            }
             "com.procus.ACTION_OPEN_GUIDE", "com.neuroflow.app.ACTION_OPEN_GUIDE" -> {
                 initialGuideOpen = true
                 return
@@ -171,46 +187,14 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val dayStart = startOfLocalDay(now)
-                val dayEnd = startOfNextLocalDay(dayStart) - 1
                 val activeTasks = taskRepository.getActiveTasks()
-                val activeIds = activeTasks.map { it.id }.toSet()
-                val firstTask = activeTasks
-                    .filter {
-                        if (it.status != TaskStatus.ACTIVE || it.quadrant == Quadrant.ELIMINATE) return@filter false
-                        if (it.waitingFor.isNotBlank()) return@filter false
-                        // Blocked if active prerequisite is unmet
-                        val isBlockedByPrereq = it.dependencyIds().any { id -> id in activeIds }
-                        if (isBlockedByPrereq) return@filter false
-                        // Continuation parts (Part 2, 3, etc.) blocked if parent or preceding part is still active (BUG-432)
-                        val partNumMatch = Regex("""[#_]part(\d+)""").find(it.id)
-                        val partNum = partNumMatch?.groupValues?.get(1)?.toIntOrNull()
-                        val isContinuation = (partNum != null && partNum >= 2) ||
-                            it.id.endsWith("_part2") ||
-                            it.id.contains("#part2") ||
-                            it.parentTaskId != null
-                        val parentSlug = it.parentTaskId ?: it.id.replace(Regex("""[#_]part\d+.*$"""), "")
-                        val isParentActive = isContinuation && parentSlug in activeIds
-                        val isPart1Active = isContinuation && it.id.replace(Regex("""([#_]part)\d+"""), "$1" + "1") in activeIds
-                        val isPrecedingPartActive = partNum != null && (1 until partNum).any { prevPart ->
-                            it.id.replace(Regex("""([#_]part)\d+"""), "$1$prevPart") in activeIds
-                        }
-                        val isPartBlocked = isParentActive || isPart1Active || isPrecedingPartActive
-                        if (isPartBlocked) return@filter false
-                        // Filter out future-scheduled tasks
-                        val scheduledStart = it.resolveScheduledEpochMillis(now)
-                        val sDate = it.effectiveScheduledDateMillis()
-                        val isScheduledInFuture = (scheduledStart != null && scheduledStart > dayEnd) || (sDate != null && sDate > dayEnd)
-                        !isScheduledInFuture
-                    }
-                    .sortedWith(
-                        compareByDescending<TaskEntity> { it.isFrog }
-                            .thenBy { it.quadrant != Quadrant.DO_FIRST }
-                            .thenBy { it.resolveScheduledEpochMillis(now) ?: Long.MAX_VALUE }
-                            .thenByDescending { it.effectiveScheduledDateMillis() != null || ((it.scheduledTime ?: 0L) > 0L) }
-                            .thenBy { it.priority.ordinal }
-                    )
-                    .firstOrNull()
+                val prefs = preferencesDataStore.preferencesFlow.first()
+                val selection = unifiedNextActionSelector.selectNextActions(
+                    allActiveTasks = activeTasks,
+                    prefs = prefs,
+                    nowMillis = now
+                )
+                val firstTask = selection.recommendedTask
                 if (firstTask != null) {
                     if (openWoop) {
                         initialWoopTaskId = firstTask.id
@@ -244,9 +228,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
             goalRepository.checkAndMigrateLegacyGoals()
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         enableEdgeToEdge()
 
@@ -288,7 +269,10 @@ class MainActivity : ComponentActivity() {
                     old.weeklyGoals == new.weeklyGoals &&
                     old.lastYearlyGoalHandledYear == new.lastYearlyGoalHandledYear &&
                     old.lastWeeklyGoalHandledWeek == new.lastWeeklyGoalHandledWeek &&
-                    old.firstAppOpenMillis == new.firstAppOpenMillis
+                    old.firstAppOpenMillis == new.firstAppOpenMillis &&
+                    old.firstWinCompleted == new.firstWinCompleted &&
+                    old.notificationPrePrimerShown == new.notificationPrePrimerShown &&
+                    old.activePresetId == new.activePresetId
                 }
             }
             val preferences by preferencesFlow.collectAsState(initial = null)
@@ -343,6 +327,7 @@ class MainActivity : ComponentActivity() {
                                         com.neuroflow.app.domain.engine.MEQChronotypeDetector.Chronotype.INTERMEDIATE
                                     }
                                     val (peakStart, peakEnd) = com.neuroflow.app.domain.engine.MEQChronotypeDetector.baselinePeakWindow(chronotype)
+                                    val now = System.currentTimeMillis()
                                     preferencesDataStore.updatePreferences { it.copy(
                                         identityLabel      = data.identityLabel,
                                         topGoal            = data.topGoal,
@@ -352,8 +337,11 @@ class MainActivity : ComponentActivity() {
                                         peakEnergyEnd      = peakEnd,
                                         manualChronotype   = data.manualChronotype,
                                         onboardingCompleted = true,
-                                        firstAppOpenMillis = if (it.firstAppOpenMillis == 0L) System.currentTimeMillis() else it.firstAppOpenMillis
+                                        onboardingCompletedAtMillis = now,
+                                        firstWinCompleted  = false,
+                                        firstAppOpenMillis = if (it.firstAppOpenMillis == 0L) now else it.firstAppOpenMillis
                                     )}
+                                    flowPresetRepository.applyPreset(data.selectedPresetId)
                                     // Insert the "first task" as a DO_FIRST task if provided, using inference
                                     if (data.firstTask.isNotBlank()) {
                                         val inferred = com.neuroflow.app.domain.inference.TaskInferenceEngine.inferFromInput(data.firstTask)
@@ -382,9 +370,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         )
-                        // Fresh-start check — show NewChapterCard if applicable and no direct intent action pending
+                        // Fresh-start check — suppress until user has completed their first win
                         run {
-                            !hasDirectIntent && !freshStartHandled && FreshStartEngine.isFreshStart(
+                            prefs.firstWinCompleted && !hasDirectIntent && !freshStartHandled && FreshStartEngine.isFreshStart(
                                 nowMillis = System.currentTimeMillis(),
                                 lastOpenMillis = prefs.lastAppOpenMillis,
                                 dailyStreak = prefs.dailyStreak,
@@ -466,9 +454,9 @@ class MainActivity : ComponentActivity() {
                                 activeGoals.filter { it.description == "Weekly Objective" || (it.description != "Yearly Objective" && it.description.isBlank()) }
                                     .map { it.title }.filter { it.isNotBlank() }
                             }
-                            val needsYearlyRefill = !hasDirectIntent && !yearlyGoalHandled &&
+                            val needsYearlyRefill = prefs.firstWinCompleted && !hasDirectIntent && !yearlyGoalHandled &&
                                 (prefs.lastYearlyGoalHandledYear != currentYear)
-                            val needsWeeklyRefill = !hasDirectIntent && !weeklyGoalHandled && !needsYearlyRefill &&
+                            val needsWeeklyRefill = prefs.firstWinCompleted && !hasDirectIntent && !weeklyGoalHandled && !needsYearlyRefill &&
                                 (prefs.lastWeeklyGoalHandledWeek != yearWeekKey)
 
                             when {
@@ -567,6 +555,47 @@ class MainActivity : ComponentActivity() {
                                         dynamicColor = prefs.dynamicColorEnabled,
                                         colorScheme = preferences?.colorScheme ?: AppColorScheme.NORDIC_INK
                                     )
+                                    val needsNotificationPrimer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        prefs.firstWinCompleted &&
+                                        !prefs.notificationPrePrimerShown &&
+                                        ContextCompat.checkSelfPermission(
+                                            this@MainActivity,
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    if (needsNotificationPrimer) {
+                                        AlertDialog(
+                                            onDismissRequest = {
+                                                scope.launch { preferencesDataStore.markNotificationPrePrimerShown() }
+                                            },
+                                            title = { Text("Enable Smart Flow Alerts?") },
+                                            text = {
+                                                Text(
+                                                    "Get gentle peak-energy briefs, recovery break cues, and deadline reminders — always silenced during active Focus waves."
+                                                )
+                                            },
+                                            confirmButton = {
+                                                Button(
+                                                    onClick = {
+                                                        scope.launch { preferencesDataStore.markNotificationPrePrimerShown() }
+                                                        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                    },
+                                                    modifier = Modifier.testTag("notification_primer_enable_button")
+                                                ) {
+                                                    Text("Enable Alerts")
+                                                }
+                                            },
+                                            dismissButton = {
+                                                TextButton(
+                                                    onClick = {
+                                                        scope.launch { preferencesDataStore.markNotificationPrePrimerShown() }
+                                                    },
+                                                    modifier = Modifier.testTag("notification_primer_dismiss_button")
+                                                ) {
+                                                    Text("Not Now")
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

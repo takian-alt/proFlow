@@ -1317,6 +1317,12 @@ fun StimulantQuickLogRow(
                         }
                     }
                 }
+                Text(
+                    text = com.neuroflow.app.domain.flow.BioFlowCalculatorEngine.NON_MEDICAL_DISCLAIMER,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeuroFlowPaletteV2.TextSecondary,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                )
 
                 // Dose Management Actions
                 if (activePlasmaMg > 0.05 || stimulantDoses.isNotEmpty()) {

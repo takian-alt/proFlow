@@ -82,6 +82,7 @@ fun FlowScreenV2(
     onNavigateToNotes: () -> Unit = {},
     onNavigateToPlan: () -> Unit = {},
     onOpenToolsSheet: () -> Unit = {},
+    onOpenCalculators: () -> Unit = {},
     onStartDoorwayFocus: ((String) -> Unit)? = null,
     initialOpenComposer: Boolean = false,
     onInitialComposerConsumed: () -> Unit = {},
@@ -97,6 +98,7 @@ fun FlowScreenV2(
     val scrollState = rememberScrollState()
 
     var activeQuickSheet by remember { mutableStateOf(FlowQuickSheet.NONE) }
+    var showPresetSwitcher by remember { mutableStateOf(false) }
     var showFiltersExpanded by remember { mutableStateOf(false) }
     var showComposer by remember { mutableStateOf(false) }
     var composerInitialKind by remember { mutableStateOf(ComposerEntryKind.TASK) }
@@ -330,17 +332,27 @@ fun FlowScreenV2(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            SlimCircadianEnergyPill(
+            RhythmDailyWaveCard(
+                activePreset = state.activePreset,
+                isPresetCustomized = state.isPresetCustomized,
                 phase = currentPhase,
                 accent = headerAccent,
                 batteryPercent = battery,
                 boostPoints = state.currentEnergyBoostPoints,
                 highlightBadge = energyHubBadge,
                 cognitiveBudgetMinutes = budgetMinutes,
-                isOvertimeActive = summaryForPill?.isOvertimeActive ?: state.isOvertimeActive,
-                isStretchMode = summaryForPill?.isStretchMode ?: false,
                 isCrashWindow = state.isCrashWindow,
-                onClick = { activeQuickSheet = FlowQuickSheet.ENERGY }
+                topCoachingAction = state.topCoachingAction,
+                onOpenPresetSwitcher = { showPresetSwitcher = true },
+                onOpenEnergySheet = { activeQuickSheet = FlowQuickSheet.ENERGY },
+                onOpenCalculators = onOpenCalculators,
+                onExecuteCoachingAction = { action ->
+                    viewModel.executeCoachingAction(
+                        action = action,
+                        onStartDoorway = { taskId -> (onStartDoorwayFocus ?: onStartFocus)(taskId) },
+                        onOpenCalculators = onOpenCalculators
+                    )
+                }
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -558,7 +570,12 @@ fun FlowScreenV2(
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     FreeFlowHeroCard(
                         onStartFocus = { onStartFocus(com.neuroflow.app.data.local.entity.TaskEntity.TASK_UNTRACKED_FOCUS) },
-                        onPlanMyDay = { viewModel.openDailyBlueprint() }
+                        onPlanMyDay = { viewModel.openDailyBlueprint() },
+                        onApplyBioBooster = { activeQuickSheet = FlowQuickSheet.BOOST },
+                        onAddFirstTask = {
+                            composerInitialKind = ComposerEntryKind.TASK
+                            showComposer = true
+                        }
                     )
                 }
             }
@@ -1560,6 +1577,19 @@ fun FlowScreenV2(
                 }
             }
         }
+    }
+
+    if (showPresetSwitcher) {
+        PresetSwitcherSheet(
+            presets = state.presets,
+            activePreset = state.activePreset,
+            isPresetCustomized = state.isPresetCustomized,
+            onSelectPreset = { id -> viewModel.applyPreset(id) },
+            onSaveCurrentAsCustom = { name, subtitle -> viewModel.saveCurrentAsCustomPreset(name, subtitle) },
+            onCreateCustomPreset = { preset -> viewModel.upsertCustomPreset(preset, activate = true) },
+            onDeleteCustomPreset = { id -> viewModel.deleteCustomPreset(id) },
+            onDismiss = { showPresetSwitcher = false }
+        )
     }
 
     FrogConfettiOverlay(trigger = showFrogConfetti)

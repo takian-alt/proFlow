@@ -4,6 +4,7 @@ import android.app.backup.BackupManager
 import android.content.Context
 import android.os.Build
 import java.io.File
+import com.neuroflow.app.data.local.entity.FlowPresetEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -38,6 +39,7 @@ class DatabaseCleaner @Inject constructor(
     suspend fun clearAllDataAndInvalidateBackup() = withContext(Dispatchers.IO) {
         try {
             database.clearAllTables()
+            runCatching { database.flowPresetDao().insertIgnoreAll(FlowPresetEntity.builtInSeedPresets()) }
             preferencesDataStore.clearAll()
 
             // Clear SharedPreferences
@@ -82,6 +84,7 @@ class DatabaseCleaner @Inject constructor(
 
         if (shouldPurge) {
             database.clearAllTables()
+            runCatching { database.flowPresetDao().insertIgnoreAll(FlowPresetEntity.builtInSeedPresets()) }
             preferencesDataStore.clearAll()
             requestBackupRefresh()
             android.util.Log.w(

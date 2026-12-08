@@ -88,29 +88,6 @@ interface GeminiAiOnlineService {
         useAi: Boolean = false
     ): List<MicroStepSuggestion>
 
-    suspend fun suggestTaskSlot(
-        taskTitle: String,
-        estimatedMinutes: Int,
-        energyDemand: EnergyDemand,
-        isFrog: Boolean,
-        currentEpochMillis: Long,
-        candidateWindows: List<TimeSlotWindow>,
-        userDirective: String = "",
-        apiKey: String? = null,
-        useAi: Boolean = false
-    ): SlotRecommendation
-
-    suspend fun adviseEnergyControl(
-        phase: EnergyPhase,
-        usableEnergyPercent: Int,
-        hoursAwake: Float,
-        continuousFocusMinutes: Int,
-        hasSleepDebt: Boolean,
-        userDirective: String = "",
-        apiKey: String? = null,
-        useAi: Boolean = false
-    ): EnergyAdvisory
-
     suspend fun conductWeeklyAuditAndDirective(
         weeklyTelemetryJson: String,
         recentlyDeletedTasksJson: String,
@@ -138,7 +115,8 @@ interface GeminiAiOnlineService {
         peakStartHour: Int = 9,
         peakEndHour: Int = 12,
         apiKey: String? = null,
-        userDirective: String = ""
+        userDirective: String = "",
+        useAi: Boolean = false
     ): DailyBlueprintCoachingResult
 
     suspend fun remedyRejectedSlot(
@@ -147,8 +125,18 @@ interface GeminiAiOnlineService {
         reasonTag: String,
         availableWindows: List<TimeSlotWindow>,
         apiKey: String? = null,
-        userDirective: String = ""
+        userDirective: String = "",
+        useAi: Boolean = false
     ): SlotRemedyResult
+
+    suspend fun enhanceGoalBreakdown(
+        goalTitle: String,
+        goalDescription: String = "",
+        userDirective: String = "",
+        apiKey: String? = null,
+        useAi: Boolean = false
+    ): List<com.neuroflow.app.domain.assistant.GoalBreakdownMilestone> =
+        com.neuroflow.app.domain.assistant.GoalBreakdownEngine.generateLocalBreakdown(goalTitle, goalDescription)
 
     companion object {
         operator fun invoke(): GeminiAiOnlineService = DefaultGeminiAiOnlineService()
@@ -299,111 +287,6 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
             }
         } catch (_: Exception) {
             decomposeTaskLocally(cleanTitle, boundedMinutes)
-        }
-    }
-
-    override suspend fun suggestTaskSlot(
-        taskTitle: String,
-        estimatedMinutes: Int,
-        energyDemand: EnergyDemand,
-        isFrog: Boolean,
-        currentEpochMillis: Long,
-        candidateWindows: List<TimeSlotWindow>,
-        userDirective: String,
-        apiKey: String?,
-        useAi: Boolean
-    ): SlotRecommendation {
-        val firstWindow = candidateWindows.firstOrNull() ?: TimeSlotWindow(
-            currentEpochMillis + 15 * 60_000L,
-            currentEpochMillis + (15 + estimatedMinutes) * 60_000L
-        )
-
-        val trimmedKey = apiKey?.trim().orEmpty()
-        if (!useAi || trimmedKey.isBlank() || isRateLimited()) {
-            return localSlotRecommendation(firstWindow, energyDemand, isFrog)
-        }
-
-        val cacheKey = "slot_${taskTitle.take(30).lowercase()}_${estimatedMinutes}_${energyDemand.name}_${isFrog}_${firstWindow.startMillis}_${firstWindow.endMillis}_${userDirective.hashCode()}"
-        val cached = checkCache(cacheKey)
-        if (cached != null) {
-            parseSlotResponse(cached, firstWindow)?.let { return it }
-        }
-
-        val directiveBlock = if (userDirective.isNotBlank()) "USER ADAPTIVE DIRECTIVE:\n$userDirective\n" else ""
-        val prompt = """
-            $directiveBlock
-            You are a chronobiologist scheduler. Recommend the best time slot for the task.
-            Task: "$taskTitle", Duration: $estimatedMinutes mins, Demand: ${energyDemand.name}, Frog: $isFrog
-            Candidate window start: ${firstWindow.startMillis}, end: ${firstWindow.endMillis}
-
-            Return ONLY a valid JSON object:
-            {
-               "confidence": int (0-100),
-               "circadianPhase": string (e.g. "Morning Peak", "Afternoon Rebound"),
-               "rationale": string (1 concise sentence explaining biological alignment)
-            }
-        """.trimIndent()
-
-        return try {
-            val responseText = executeGeminiCall(prompt, trimmedKey, maxTokens = 250)
-            if (responseText != null) {
-                storeCache(cacheKey, responseText)
-                parseSlotResponse(responseText, firstWindow) ?: localSlotRecommendation(firstWindow, energyDemand, isFrog)
-            } else {
-                localSlotRecommendation(firstWindow, energyDemand, isFrog)
-            }
-        } catch (_: Exception) {
-            localSlotRecommendation(firstWindow, energyDemand, isFrog)
-        }
-    }
-
-    override suspend fun adviseEnergyControl(
-        phase: EnergyPhase,
-        usableEnergyPercent: Int,
-        hoursAwake: Float,
-        continuousFocusMinutes: Int,
-        hasSleepDebt: Boolean,
-        userDirective: String,
-        apiKey: String?,
-        useAi: Boolean
-    ): EnergyAdvisory {
-        val trimmedKey = apiKey?.trim().orEmpty()
-        if (!useAi || trimmedKey.isBlank() || isRateLimited()) {
-            return localEnergyAdvisory(phase, usableEnergyPercent, continuousFocusMinutes)
-        }
-
-        val cacheKey = "energy_${phase.name}_${usableEnergyPercent / 10}_${continuousFocusMinutes / 30}_${hasSleepDebt}_${(hoursAwake * 2).toInt()}_${userDirective.hashCode()}"
-        val cached = checkCache(cacheKey)
-        if (cached != null) {
-            parseEnergyResponse(cached)?.let { return it }
-        }
-
-        val directiveBlock = if (userDirective.isNotBlank()) "USER ADAPTIVE DIRECTIVE:\n$userDirective\n" else ""
-        val prompt = """
-            $directiveBlock
-            You are a circadian energy advisor. Provide real-time biological pacing guidance.
-            Current State: Phase=${phase.name}, UsableEnergy=$usableEnergyPercent%, HoursAwake=${"%.1f".format(Locale.ROOT, hoursAwake)}, ContinuousFocus=${continuousFocusMinutes}m, SleepDebt=$hasSleepDebt.
-
-            Return ONLY a valid JSON object:
-            {
-               "statusTitle": string (e.g. "Peak Focus Zone", "Post-Lunch Energy Dip", "Synaptic Saturation"),
-               "actionAdvice": string (1 concise, actionable science-backed recommendation),
-               "suggestedCategory": "DEEP_WORK" | "ADMIN" | "RECOVERY" | "REST",
-               "suggestedEnergyDemand": "HIGH" | "MODERATE" | "LOW",
-               "powerNapRecommended": boolean
-            }
-        """.trimIndent()
-
-        return try {
-            val responseText = executeGeminiCall(prompt, trimmedKey, maxTokens = 250)
-            if (responseText != null) {
-                storeCache(cacheKey, responseText)
-                parseEnergyResponse(responseText) ?: localEnergyAdvisory(phase, usableEnergyPercent, continuousFocusMinutes)
-            } else {
-                localEnergyAdvisory(phase, usableEnergyPercent, continuousFocusMinutes)
-            }
-        } catch (_: Exception) {
-            localEnergyAdvisory(phase, usableEnergyPercent, continuousFocusMinutes)
         }
     }
 
@@ -605,10 +488,11 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
         peakStartHour: Int,
         peakEndHour: Int,
         apiKey: String?,
-        userDirective: String
+        userDirective: String,
+        useAi: Boolean
     ): DailyBlueprintCoachingResult {
         val trimmedKey = apiKey?.trim().orEmpty()
-        if (trimmedKey.isBlank() || isRateLimited()) {
+        if (!useAi || trimmedKey.isBlank() || isRateLimited()) {
             return localBlueprintCoaching(tasks, plannedMinutes, capacityMinutes, peakStartHour, peakEndHour)
         }
 
@@ -667,10 +551,11 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
         reasonTag: String,
         availableWindows: List<TimeSlotWindow>,
         apiKey: String?,
-        userDirective: String
+        userDirective: String,
+        useAi: Boolean
     ): SlotRemedyResult {
         val trimmedKey = apiKey?.trim().orEmpty()
-        if (trimmedKey.isBlank() || isRateLimited()) {
+        if (!useAi || trimmedKey.isBlank() || isRateLimited()) {
             return localSlotRemedy(task, rejectedStartHour, reasonTag, availableWindows)
         }
 
@@ -727,6 +612,93 @@ class DefaultGeminiAiOnlineService @Inject constructor() : GeminiAiOnlineService
             localSlotRemedy(task, rejectedStartHour, reasonTag, availableWindows)
         }
     }
+
+    override suspend fun enhanceGoalBreakdown(
+        goalTitle: String,
+        goalDescription: String,
+        userDirective: String,
+        apiKey: String?,
+        useAi: Boolean
+    ): List<com.neuroflow.app.domain.assistant.GoalBreakdownMilestone> {
+        val localFallback = com.neuroflow.app.domain.assistant.GoalBreakdownEngine.generateLocalBreakdown(
+            goalTitle = goalTitle,
+            goalDescription = goalDescription
+        )
+        val trimmedKey = apiKey?.trim().orEmpty()
+        if (!useAi || trimmedKey.isBlank() || isRateLimited()) {
+            return localFallback
+        }
+
+        val cleanTitle = goalTitle.trim().take(80)
+        val cleanDesc = goalDescription.trim().take(240)
+        val cacheKey = "goal_breakdown_${cleanTitle.lowercase()}_${cleanDesc.hashCode()}_${userDirective.hashCode()}"
+        val cached = checkCache(cacheKey)
+        if (cached != null) {
+            parseGoalBreakdownResponse(cached)?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+
+        val directiveBlock = if (userDirective.isNotBlank()) "USER ADAPTIVE DIRECTIVE:\n$userDirective\n" else ""
+        val prompt = """
+            $directiveBlock
+            You are an ADHD Executive Function Goal Architect. Break this goal into 3 concrete milestones with 2 short, zero-friction subtasks each.
+            Goal: "$cleanTitle"
+            Details: "$cleanDesc"
+
+            Return ONLY a valid JSON object:
+            {
+              "milestones": [
+                {
+                  "title": string,
+                  "subtasks": [string, string],
+                  "estimatedMinutesPerTask": int (15-60)
+                }
+              ]
+            }
+        """.trimIndent()
+
+        return try {
+            val responseText = executeGeminiCall(prompt, trimmedKey, maxTokens = 450)
+            if (responseText != null) {
+                storeCache(cacheKey, responseText)
+                parseGoalBreakdownResponse(responseText)?.takeIf { it.isNotEmpty() } ?: localFallback
+            } else {
+                localFallback
+            }
+        } catch (_: Exception) {
+            localFallback
+        }
+    }
+
+    private fun parseGoalBreakdownResponse(rawJson: String): List<com.neuroflow.app.domain.assistant.GoalBreakdownMilestone>? = runCatching {
+        val clean = rawJson.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val obj = JSONObject(clean)
+        val arr = obj.optJSONArray("milestones") ?: return null
+        buildList {
+            for (i in 0 until minOf(4, arr.length())) {
+                val m = arr.optJSONObject(i) ?: continue
+                val title = m.optString("title", "").trim()
+                if (title.isBlank()) continue
+                val subsArr = m.optJSONArray("subtasks")
+                val subs = buildList {
+                    if (subsArr != null) {
+                        for (j in 0 until minOf(4, subsArr.length())) {
+                            val s = subsArr.optString(j, "").trim()
+                            if (s.isNotBlank()) add(s)
+                        }
+                    }
+                }
+                if (subs.isEmpty()) continue
+                val mins = m.optInt("estimatedMinutesPerTask", 30).coerceIn(10, 90)
+                add(
+                    com.neuroflow.app.domain.assistant.GoalBreakdownMilestone(
+                        title = title,
+                        subtasks = subs,
+                        estimatedMinutesPerTask = mins
+                    )
+                )
+            }
+        }
+    }.getOrNull()
 
     private suspend fun executeGeminiCall(
         prompt: String,

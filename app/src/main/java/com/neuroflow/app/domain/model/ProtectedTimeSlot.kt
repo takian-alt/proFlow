@@ -23,11 +23,12 @@ data class ProtectedTimeSlot(
     val id: String,
     val label: String,
     val startMinuteOfDay: Int, // 0..1439
-    val durationMinutes: Int,   // 15..360
+    val durationMinutes: Int,   // 10..360
     val recurrence: PtsRecurrence = PtsRecurrence.DAILY,
     val weekdayBitmask: Int = 0b1111111, // bit 1 = Sunday, bit 2 = Monday, etc.
     val category: PtsCategory = PtsCategory.BREAK,
     val recoveryBufferMinutes: Int = 0, // buffer after slot
     val isEnabled: Boolean = true,
-    val dateMillis: Long? = null
+    val dateMillis: Long? = null,
+    val originPresetId: String? = null
 )

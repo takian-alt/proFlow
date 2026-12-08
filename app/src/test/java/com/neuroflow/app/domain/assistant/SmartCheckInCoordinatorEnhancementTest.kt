@@ -418,5 +418,74 @@ class SmartCheckInCoordinatorEnhancementTest {
         assertTrue(afterExpiry!!.isFollowUp)
         assertEquals(listOf(CheckInLogType.BREAKFAST, CheckInLogType.CAFFEINE), afterExpiry.items.map { it.type })
     }
+
+    @Test
+    fun `Day-1 live check-ins wait until firstWinCompleted or 10m grace elapses`() {
+        val onboardingTime = epochAt(13, 30) // During lunch check-in window
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            checkInConfigJson = singleTypeConfig(CheckInLogType.LUNCH),
+            wakeUpHour = 7,
+            sleepHour = 23,
+            onboardingCompleted = true,
+            onboardingCompletedAtMillis = onboardingTime,
+            firstWinCompleted = false
+        )
+
+        // 4 minutes post-onboarding without first win -> held quietly
+        val heldDuringGrace = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = onboardingTime + 4 * 60_000L,
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNull("Day-1 live check-in should hold during 10m grace before first win", heldDuringGrace)
+
+        // With firstWinCompleted = true -> fires immediately even at +4 minutes
+        val releasedByWin = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs.copy(firstWinCompleted = true),
+            nowMillis = onboardingTime + 4 * 60_000L,
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNotNull("Day-1 live check-in should release immediately after firstWinCompleted", releasedByWin)
+        assertEquals(CheckInLogType.LUNCH, releasedByWin?.type)
+
+        // Without first win, once 10 minutes elapse -> fires automatically
+        val releasedAfterGrace = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+            prefs = prefs,
+            nowMillis = onboardingTime + 10 * 60_000L,
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        assertNotNull("Day-1 live check-in should release after 10m grace elapses", releasedAfterGrace)
+        assertEquals(CheckInLogType.LUNCH, releasedAfterGrace?.type)
+    }
+
+    @Test
+    fun `install-day missed catch-up ignores windows that closed before onboardingCompletedAtMillis`() {
+        // User installs & completes onboarding at 16:30 -> Sleep, Breakfast, Caffeine, Lunch, Nap already closed prior to install
+        val onboardingAt = epochAt(16, 30)
+        val prefs = UserPreferences(
+            checkInsMasterEnabled = true,
+            wakeUpHour = 7,
+            sleepHour = 23,
+            onboardingCompleted = true,
+            onboardingCompletedAtMillis = onboardingAt,
+            firstWinCompleted = true
+        )
+
+        val catchUpAtEvening = ProactiveCheckInCoordinator.evaluateMissedCheckInCatchUp(
+            prefs = prefs,
+            nowMillis = epochAt(20, 0),
+            isFocusSessionActive = false,
+            zoneId = zone
+        )
+        val missedTypes = catchUpAtEvening?.items?.map { it.type }.orEmpty()
+        assertFalse("Pre-install Sleep window must not appear in Day-1 catch-up", CheckInLogType.SLEEP_RECAP in missedTypes)
+        assertFalse("Pre-install Breakfast window must not appear in Day-1 catch-up", CheckInLogType.BREAKFAST in missedTypes)
+        assertFalse("Pre-install Lunch window must not appear in Day-1 catch-up", CheckInLogType.LUNCH in missedTypes)
+    }
 }
+
 

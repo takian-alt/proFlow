@@ -103,6 +103,7 @@ fun PlanScreenV2(
     onNavigateToWeeklySchedule: () -> Unit = {},
     onNavigateToNotes: () -> Unit = {},
     onOpenToolsSheet: () -> Unit = {},
+    onOpenCalculators: () -> Unit = {},
     burnoutRiskState: com.neuroflow.app.domain.assistant.BurnoutRiskState? = null,
     viewModel: PlanViewModelV2 = hiltViewModel()
 ) {
@@ -987,7 +988,8 @@ fun TimelineScheduleView(
     onLogPastTime: (TaskEntity) -> Unit = {},
     onEditTask: (TaskEntity) -> Unit = {},
     onRatePlacement: (TaskEntity, Int) -> Unit = { _, _ -> },
-    onInspectFatigueScore: (TaskFatigueScoreUi) -> Unit = {}
+    onInspectFatigueScore: (TaskFatigueScoreUi) -> Unit = {},
+    onOpenCalculators: () -> Unit = {}
 ) {
     val peakPrefs = state.preferences
     val manualPeak = if (peakPrefs.manualPeakProfileEnabled) (peakPrefs.manualPeakAnchorMinuteOfDay / 60).coerceIn(0, 23) else null
@@ -1040,12 +1042,31 @@ fun TimelineScheduleView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "7-Day Load Balance",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NeuroFlowThemeV2Colors.TextSecondary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "7-Day Load Balance",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = onOpenCalculators,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("plan_open_calculators_button")
+                        ) {
+                            Text(
+                                text = "Budgeter",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.BioMint
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = onAutoBalanceClick,
                         enabled = !state.isAutoScheduling,

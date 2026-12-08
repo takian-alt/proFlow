@@ -88,6 +88,7 @@ data class InsightsUiStateV2(
     val appUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
     val appCategoryRules: List<AppCategoryRuleEntity> = emptyList(),
     val recentActivityLogs: List<TimeActivityLogEntity> = emptyList(),
+    val coachingActions: List<com.neuroflow.app.domain.flow.CoachingAction> = emptyList(),
     val feedbackMessage: String? = null,
     val isLoading: Boolean = true
 )
@@ -107,7 +108,8 @@ class InsightsViewModelV2 @Inject constructor(
     private val timeActivityLogRepository: TimeActivityLogRepository? = null,
     private val timeUsageLedgerService: TimeUsageLedgerService = DefaultTimeUsageLedgerService(),
     private val dailyAppUsageSyncService: DailyAppUsageSyncService? = null,
-    private val timeBlockPersistenceCoordinator: TimeBlockPersistenceCoordinator? = null
+    private val timeBlockPersistenceCoordinator: TimeBlockPersistenceCoordinator? = null,
+    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null
 ) : ViewModel() {
 
     private val _isCalibratingCoach = MutableStateFlow(false)
@@ -649,6 +651,30 @@ class InsightsViewModelV2 @Inject constructor(
             }
         }
 
+        val activeTasksOnly = allTasks.filter {
+            it.status == com.neuroflow.app.domain.model.TaskStatus.ACTIVE && it.isSchedulableUserTask()
+        }
+        val completedTasksOnly = allTasks.filter {
+            it.status == com.neuroflow.app.domain.model.TaskStatus.COMPLETED
+        }
+        val burnoutRisk = com.neuroflow.app.domain.assistant.BurnoutGuardEngine.evaluateBurnoutRisk(
+            prefs = prefs,
+            sessions = allSessions,
+            completedTasks = completedTasksOnly,
+            activeTasks = activeTasksOnly,
+            snapshot = circadianSnapshot,
+            nowMillis = now,
+            zoneId = zoneId
+        )
+        val coachingActions = com.neuroflow.app.domain.flow.CoachingActionResolver.resolveActions(
+            prefs = prefs,
+            snapshot = circadianSnapshot,
+            burnoutRisk = burnoutRisk,
+            activeTasks = activeTasksOnly,
+            nowMillis = now,
+            zoneId = zoneId
+        )
+
         InsightsUiStateV2(
             energyUi = energyUi,
             analyticsSummary = analyticsSummary,
@@ -677,6 +703,7 @@ class InsightsViewModelV2 @Inject constructor(
             appUsageSnapshots = timeUsageBundle.snapshots,
             appCategoryRules = timeUsageBundle.appRules,
             recentActivityLogs = timeUsageBundle.activityLogs,
+            coachingActions = coachingActions,
             feedbackMessage = timeUsageBundle.feedbackMessage,
             isLoading = false
         )
@@ -767,5 +794,92 @@ class InsightsViewModelV2 @Inject constructor(
             smapeGrade = smapeGrade,
             hourlyDensity = hourlyDensity
         )
+    }
+
+    fun dismissByokBanner() {
+        viewModelScope.launch {
+            preferencesDataStore.dismissByokBanner()
+        }
+    }
+
+    fun executeCoachingAction(
+        action: com.neuroflow.app.domain.flow.CoachingAction,
+        onStartDoorway: (String) -> Unit,
+        onOpenCalculators: () -> Unit
+    ) {
+        when (action.type) {
+            com.neuroflow.app.domain.flow.CoachingActionType.SWITCH_PRESET -> {
+                val targetId = action.targetPresetId ?: return
+                viewModelScope.launch {
+                    val applied = flowPresetRepository?.applyPreset(targetId)
+                    _feedbackMessage.value = if (applied != null) {
+                        "Switched to ${applied.name}"
+                    } else {
+                        "Updated rhythm preset"
+                    }
+                }
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.START_TWO_MIN_DOORWAY -> {
+                val targetId = action.targetTaskId ?: TaskEntity.TASK_UNTRACKED_FOCUS
+                onStartDoorway(targetId)
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.APPLY_BURNOUT_SHIELD,
+            com.neuroflow.app.domain.flow.CoachingActionType.ADD_PROTECTED_RESET -> {
+                viewModelScope.launch {
+                    val now = System.currentTimeMillis()
+                    val zone = ZoneId.systemDefault()
+                    val zdt = Instant.ofEpochMilli(now).atZone(zone)
+                    val startMin = ((zdt.hour * 60 + zdt.minute + 10) / 5 * 5).coerceIn(0, 1420)
+                    val dayStart = zdt.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+                    val existing = preferencesDataStore.preferencesFlow.first().protectedTimeSlots.toMutableList()
+                    existing.add(
+                        com.neuroflow.app.domain.model.ProtectedTimeSlot(
+                            id = "pts_vault_reset_$now",
+                            label = if (action.type == com.neuroflow.app.domain.flow.CoachingActionType.APPLY_BURNOUT_SHIELD) {
+                                "Burnout Recovery Shield"
+                            } else {
+                                "Protected Reset"
+                            },
+                            startMinuteOfDay = startMin,
+                            durationMinutes = action.resetMinutes.coerceIn(10, 45),
+                            recurrence = com.neuroflow.app.domain.model.PtsRecurrence.SPECIFIC_DATE,
+                            category = com.neuroflow.app.domain.model.PtsCategory.BREAK,
+                            isEnabled = true,
+                            dateMillis = dayStart
+                        )
+                    )
+                    preferencesDataStore.updateProtectedTimeSlots(existing)
+                    preferencesDataStore.markFirstWinCompleted()
+                    _feedbackMessage.value = "Protected ${action.resetMinutes}m recovery block added for today"
+                }
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.DEFER_HEAVY_AFTERNOON_TASKS -> {
+                viewModelScope.launch {
+                    val now = System.currentTimeMillis()
+                    val tomorrow = com.neuroflow.app.data.local.entity.startOfNextLocalDay(
+                        com.neuroflow.app.data.local.entity.startOfLocalDay(now)
+                    )
+                    val heavy = uiState.value.allTasks.filter {
+                        it.status == com.neuroflow.app.domain.model.TaskStatus.ACTIVE &&
+                            it.isSchedulableUserTask() &&
+                            it.energyLevel == EnergyLevel.HIGH &&
+                            !it.isFrog
+                    }.take(3)
+                    heavy.forEach { task ->
+                        taskRepository.update(
+                            task.copy(scheduledDate = tomorrow, scheduledTime = null, updatedAt = now)
+                        )
+                    }
+                    _feedbackMessage.value = if (heavy.isNotEmpty()) {
+                        "Deferred ${heavy.size} heavy task(s) to tomorrow's peak"
+                    } else {
+                        "No heavy tasks needed deferral"
+                    }
+                }
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.OPEN_CALCULATORS -> {
+                onOpenCalculators()
+            }
+        }
     }
 }

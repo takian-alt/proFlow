@@ -57,7 +57,8 @@ class SettingsViewModel @Inject constructor(
     private val sleepTelemetryRepository: SleepTelemetryRepository? = null,
     private val geminiAiOnlineService: com.neuroflow.app.domain.service.GeminiAiOnlineService,
     val passiveSleepSyncRepository: com.neuroflow.app.domain.repository.PassiveSleepSyncRepository? = null,
-    private val calendarSyncRepository: CalendarSyncRepository? = null
+    private val calendarSyncRepository: CalendarSyncRepository? = null,
+    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null
 ) : ViewModel() {
 
     // Test convenience constructor
@@ -364,6 +365,20 @@ class SettingsViewModel @Inject constructor(
 
             if (appearanceChanged) {
                 runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
+            }
+
+            val presetKnobChanged =
+                before.flowChainAutoContinueEnabled != after.flowChainAutoContinueEnabled ||
+                    before.woopAutoPromptOnStart != after.woopAutoPromptOnStart ||
+                    before.focusBreakThresholdMinutes != after.focusBreakThresholdMinutes ||
+                    before.defaultBreakMinutes != after.defaultBreakMinutes ||
+                    before.autoShieldHyperFocus != after.autoShieldHyperFocus ||
+                    before.activeSoundscapeType != after.activeSoundscapeType ||
+                    before.caffeineCutoffHoursBeforeBed != after.caffeineCutoffHoursBeforeBed ||
+                    before.hydrationTargetCount != after.hydrationTargetCount
+
+            if (presetKnobChanged) {
+                runCatching { flowPresetRepository?.markPresetCustomizedIfDivergent() }
             }
         }
     }

@@ -35,6 +35,9 @@ import com.neuroflow.app.domain.service.EnergyDemand
 import com.neuroflow.app.domain.service.SchedulableTask
 import com.neuroflow.app.domain.service.TaskCategory
 import com.neuroflow.app.domain.service.TaskSchedulerService
+import com.neuroflow.app.domain.flow.FlowPresetEngine
+import com.neuroflow.app.domain.flow.FlowPresetRepository
+import com.neuroflow.app.domain.flow.UnifiedNextActionSelector
 import com.neuroflow.app.presentation.widget.CompleteTaskReceiver
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -114,7 +117,9 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
     private val preferencesDataStore: UserPreferencesDataStore,
     private val taskSchedulerService: TaskSchedulerService,
     private val circadianEnergyService: CircadianEnergyService,
-    private val sleepTelemetryRepository: SleepTelemetryRepository? = null
+    private val sleepTelemetryRepository: SleepTelemetryRepository? = null,
+    private val unifiedNextActionSelector: UnifiedNextActionSelector = UnifiedNextActionSelector(),
+    private val flowPresetRepository: FlowPresetRepository? = null
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
@@ -123,10 +128,6 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
             val preferences = preferencesDataStore.preferencesFlow.first()
             val nowMillis = System.currentTimeMillis()
             val zoneId = ZoneId.systemDefault()
-            val dayStart = com.neuroflow.app.data.local.entity.startOfLocalDay(nowMillis)
-            val dayEnd = com.neuroflow.app.data.local.entity.startOfNextLocalDay(dayStart) - 1
-            val candidateTasks = filterCandidateTasks(tasks, dayEnd)
-
             val baseWakeMillis = ScheduleAutoTasksWorker.calculateWakeTimeMillis(nowMillis, preferences.wakeUpHour, zoneId)
             val sleepSignal = sleepTelemetryRepository?.getLatestNormalizedSleep(
                 baseWakeMillis = baseWakeMillis,
@@ -147,40 +148,30 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                 chronotype = chronotype
             )
 
-            val priorityWeights = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.toPriorityWeights(preferences)
-            val schedulableMap = candidateTasks.associate { task ->
-                task.id to com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.toSchedulableTask(
-                    task = task,
-                    allContextTasks = tasks,
-                    dayStartMillis = dayStart,
-                    usePlannedBlockForScoring = true
-                )
-            }
-            val dependentCounts = com.neuroflow.app.domain.scheduler.SchedulableTaskMapper.computeDependentCounts(
-                schedulableMap.values.toList()
+            val selection = unifiedNextActionSelector.selectNextActions(
+                allActiveTasks = tasks,
+                prefs = preferences,
+                snapshot = snapshot,
+                nowMillis = nowMillis,
+                zoneId = zoneId
             )
-            val sortedWithScores = candidateTasks.map { task ->
-                val schedulable = schedulableMap[task.id]!!
-                val breakdown = taskSchedulerService.evaluateTaskScoreWithFatigue(
-                    task = schedulable,
-                    snapshot = snapshot,
-                    dependentCount = dependentCounts[task.id] ?: 0,
-                    weights = priorityWeights,
-                    referenceNowMillis = nowMillis,
-                    cumulativeCognitiveLoadMinutes = 0.0
-                )
-                val frogBoost = if (task.isFrog) 8.0 * preferences.weightFrogBonus else 0.0
-                val personalBoost = if (schedulable.isPersonalTask) 6.0 else 0.0
-                val totalPriority = breakdown.totalScore + frogBoost + personalBoost
-                Triple(task, breakdown, totalPriority)
-            }.sortedByDescending { it.third }
-
-            val topTriple = sortedWithScores.firstOrNull()
-            val topTask = topTriple?.first
-            val topScore = topTriple?.second?.totalScore?.roundToInt() ?: 0
+            val topRanked = selection.recommendedAction
+            val topTask = topRanked?.task
+            val topScore = topRanked?.score?.roundToInt() ?: 0
+            val activePresetName = runCatching { flowPresetRepository?.getActivePreset()?.name }.getOrNull()
+                ?: FlowPresetEngine.resolvePresetById(emptyList(), preferences.activePresetId).name
 
             val appWidgetManager = AppWidgetManager.getInstance(appContext)
             val themeSpec = WidgetThemeSpec.forScheme(preferences.colorScheme)
+
+            val quickFlowIntent = Intent(appContext, MainActivity::class.java).apply {
+                action = "com.procus.ACTION_START_QUICK_FLOW"
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val quickFlowPendingIntent = PendingIntent.getActivity(
+                appContext, 1009, quickFlowIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
             // 1. Update FocusWidgetProvider (widget_focus)
             val focusViews = RemoteViews(appContext.packageName, R.layout.widget_focus)
@@ -190,7 +181,7 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                     action = "com.procus.ACTION_OPEN_FOCUS"
                     putExtra("taskId", topTask.id)
                 } else {
-                    action = "com.procus.ACTION_OPEN_NEW_TASK"
+                    action = "com.procus.ACTION_START_QUICK_FLOW"
                 }
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -202,10 +193,11 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
 
             if (topTask != null) {
                 focusViews.setViewVisibility(R.id.widget_start_button, android.view.View.VISIBLE)
+                focusViews.setTextViewText(R.id.widget_start_button, "▶ Start Focus")
                 focusViews.setTextViewText(R.id.widget_task_title, topTask.title)
                 focusViews.setTextViewText(
                     R.id.widget_task_score,
-                    "Priority Score: $topScore"
+                    "Score $topScore · $activePresetName"
                 )
 
                 val startIntent = Intent(appContext, MainActivity::class.java).apply {
@@ -219,9 +211,15 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                 )
                 focusViews.setOnClickPendingIntent(R.id.widget_start_button, startPendingIntent)
             } else {
-                focusViews.setViewVisibility(R.id.widget_start_button, android.view.View.GONE)
-                focusViews.setTextViewText(R.id.widget_task_title, "No tasks — add one in neuroFlow")
-                focusViews.setTextViewText(R.id.widget_task_score, "Score: —")
+                val fatigueLabel = FatigueZone.fromUsableEnergy(snapshot.usableEnergy).label
+                focusViews.setViewVisibility(R.id.widget_start_button, android.view.View.VISIBLE)
+                focusViews.setTextViewText(R.id.widget_task_title, "$activePresetName · Free Flow")
+                focusViews.setTextViewText(
+                    R.id.widget_task_score,
+                    "⚡ ${snapshot.usableEnergy}% $fatigueLabel · Peak ${formatHourShort(preferences.peakEnergyStart)}–${formatHourShort(preferences.peakEnergyEnd)}"
+                )
+                focusViews.setTextViewText(R.id.widget_start_button, "⚡ Quick Flow (2m)")
+                focusViews.setOnClickPendingIntent(R.id.widget_start_button, quickFlowPendingIntent)
             }
 
             val focusComponentName = ComponentName(
@@ -243,6 +241,7 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                 val quadrantText = topTask.quadrant.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
                 nextActionViews.setTextViewText(R.id.widget_next_task_meta, "$quadrantText · $durationText")
                 nextActionViews.setViewVisibility(R.id.widget_button_row, android.view.View.VISIBLE)
+                nextActionViews.setViewVisibility(R.id.widget_complete_button, android.view.View.VISIBLE)
 
                 val focusIntent = Intent(appContext, MainActivity::class.java).apply {
                     action = "com.procus.ACTION_OPEN_FOCUS"
@@ -265,9 +264,16 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                 )
                 nextActionViews.setOnClickPendingIntent(R.id.widget_complete_button, completePendingIntent)
             } else {
-                nextActionViews.setTextViewText(R.id.widget_next_task_title, "All clear! Plan what's next")
-                nextActionViews.setTextViewText(R.id.widget_next_task_meta, "No active tasks")
-                nextActionViews.setViewVisibility(R.id.widget_button_row, android.view.View.GONE)
+                val contextHint = if (selection.filteredOutByContextCount > 0) {
+                    "${selection.filteredOutByContextCount} hidden by context · Tap for 2m Quick Flow"
+                } else {
+                    "Peak ${formatHourShort(preferences.peakEnergyStart)}–${formatHourShort(preferences.peakEnergyEnd)} · Tap for 2m Quick Flow"
+                }
+                nextActionViews.setTextViewText(R.id.widget_next_task_title, "$activePresetName")
+                nextActionViews.setTextViewText(R.id.widget_next_task_meta, contextHint)
+                nextActionViews.setViewVisibility(R.id.widget_button_row, android.view.View.VISIBLE)
+                nextActionViews.setViewVisibility(R.id.widget_complete_button, android.view.View.GONE)
+                nextActionViews.setOnClickPendingIntent(R.id.widget_next_start_button, quickFlowPendingIntent)
             }
 
             val containerIntent = Intent(appContext, MainActivity::class.java).apply {
@@ -275,7 +281,7 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                     action = "com.procus.ACTION_OPEN_FOCUS"
                     putExtra("taskId", topTask.id)
                 } else {
-                    action = "com.procus.ACTION_OPEN_NEW_TASK"
+                    action = "com.procus.ACTION_START_QUICK_FLOW"
                 }
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -364,11 +370,22 @@ class FocusWidgetUpdateWorker @AssistedInject constructor(
                         .any { it in activeTaskIds }
 
                 task.status == TaskStatus.ACTIVE &&
+                    task.isSchedulableUserTask() &&
                     task.quadrant != com.neuroflow.app.domain.model.Quadrant.ELIMINATE &&
                     !isContinuationBlocked &&
                     !isBlockedByPrereq &&
                     task.waitingFor.isBlank() &&
                     isNotFuture
+            }
+        }
+
+        private fun formatHourShort(hour: Int): String {
+            val h = ((hour % 24) + 24) % 24
+            return when {
+                h == 0 -> "12 AM"
+                h < 12 -> "$h AM"
+                h == 12 -> "12 PM"
+                else -> "${h - 12} PM"
             }
         }
 

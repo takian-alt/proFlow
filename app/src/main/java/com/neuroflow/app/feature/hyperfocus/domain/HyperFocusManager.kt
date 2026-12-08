@@ -39,10 +39,14 @@ sealed class UnlockResult {
 interface HyperFocusManager {
     suspend fun activate(dailyTaskTarget: Int, lockedTaskIds: Set<String>, strictLock: Boolean = true)
     suspend fun activateTimed(durationMinutes: Int, strictLock: Boolean = true)
+    suspend fun activateWaveShield(durationMinutes: Int, strictLock: Boolean = true) {
+        activateTimed(durationMinutes, strictLock)
+    }
     suspend fun addTasksToSession(taskIds: Set<String>)
     suspend fun isTaskDeletionBlocked(taskId: String): Boolean
     suspend fun deactivate()
     suspend fun requestManualDeactivate(): Boolean
+    suspend fun deactivateForWaveCompletion(): Boolean = requestManualDeactivate()
     suspend fun resyncSuspension(active: Boolean)
     suspend fun onTaskCompleted()
     suspend fun submitCode(enteredCode: String): UnlockResult
@@ -72,6 +76,9 @@ class HyperFocusManagerImpl @Inject constructor(
         private const val EMERGENCY_MINUTES = 10
     }
 
+    @Volatile
+    private var waveShieldSessionId: String? = null
+
     private fun currentElapsedRealtimeOrNull(): Long? =
         runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()
 
@@ -85,7 +92,30 @@ class HyperFocusManagerImpl @Inject constructor(
         return true
     }
 
+    override suspend fun activateWaveShield(durationMinutes: Int, strictLock: Boolean) {
+        activateTimed(durationMinutes = durationMinutes, strictLock = strictLock)
+        waveShieldSessionId = hyperFocusDataStore.current().sessionId
+    }
+
+    override suspend fun deactivateForWaveCompletion(): Boolean {
+        val currentPrefs = hyperFocusDataStore.current()
+        if (!currentPrefs.isActive) {
+            waveShieldSessionId = null
+            return true
+        }
+        val isWaveOwned = (waveShieldSessionId != null && currentPrefs.sessionId == waveShieldSessionId) ||
+            currentPrefs.sessionMode == HyperFocusSessionMode.TIME_BASED
+        if (!isWaveOwned) {
+            return requestManualDeactivate()
+        }
+        Log.d(TAG, "Wave-completion auto-unlock token granted for HyperFocus session ${currentPrefs.sessionId}")
+        waveShieldSessionId = null
+        deactivate()
+        return true
+    }
+
     override suspend fun deactivate() {
+        waveShieldSessionId = null
         val currentPrefs = hyperFocusDataStore.current()
         val sessionId = currentPrefs.sessionId
         Log.d(TAG, "Deactivating Hyper Focus session: $sessionId")

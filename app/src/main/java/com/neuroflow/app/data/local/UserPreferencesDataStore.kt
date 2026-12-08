@@ -227,7 +227,20 @@ data class UserPreferences(
     val nextUpMlStateJson: String = "",
     val dailyWillpowerMoodJson: String = "",
     val activeWorkContextPreset: String = "ANYWHERE",
-    val lastEveningGapWrapUpEpochDay: Long = 0L
+    val lastEveningGapWrapUpEpochDay: Long = 0L,
+    // Day-in-Flow Autopilot & Rhythm Presets (ADR-004 scalar fields)
+    val onboardingCompletedAtMillis: Long = 0L,
+    val firstWinCompleted: Boolean = false,
+    val activePresetId: String = com.neuroflow.app.data.local.entity.FlowPresetEntity.BUILT_IN_BALANCED_HEALTH,
+    val isPresetCustomized: Boolean = false,
+    val woopAutoPromptOnStart: Boolean = false,
+    val activeSoundscapeType: String = "",
+    val autoShieldHyperFocus: Boolean = false,
+    val flowChainAutoContinueEnabled: Boolean = true,
+    val caffeineCutoffHoursBeforeBed: Int = 9,
+    val hydrationTargetCount: Int = 10,
+    val byokBannerDismissed: Boolean = false,
+    val notificationPrePrimerShown: Boolean = false
 )
 
 @Singleton
@@ -408,6 +421,18 @@ class UserPreferencesDataStore @Inject constructor(
         val DAILY_WILLPOWER_MOOD_JSON = stringPreferencesKey("daily_willpower_mood_json")
         val ACTIVE_WORK_CONTEXT_PRESET = stringPreferencesKey("active_work_context_preset")
         val LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY = longPreferencesKey("last_evening_gap_wrap_up_epoch_day")
+        val ONBOARDING_COMPLETED_AT_MILLIS = longPreferencesKey("onboarding_completed_at_millis")
+        val FIRST_WIN_COMPLETED = booleanPreferencesKey("first_win_completed")
+        val ACTIVE_PRESET_ID = stringPreferencesKey("active_preset_id")
+        val IS_PRESET_CUSTOMIZED = booleanPreferencesKey("is_preset_customized")
+        val WOOP_AUTO_PROMPT_ON_START = booleanPreferencesKey("woop_auto_prompt_on_start")
+        val ACTIVE_SOUNDSCAPE_TYPE = stringPreferencesKey("active_soundscape_type")
+        val AUTO_SHIELD_HYPERFOCUS = booleanPreferencesKey("auto_shield_hyperfocus")
+        val FLOW_CHAIN_AUTO_CONTINUE_ENABLED = booleanPreferencesKey("flow_chain_auto_continue_enabled")
+        val CAFFEINE_CUTOFF_HOURS_BEFORE_BED = intPreferencesKey("caffeine_cutoff_hours_before_bed")
+        val HYDRATION_TARGET_COUNT = intPreferencesKey("hydration_target_count")
+        val BYOK_BANNER_DISMISSED = booleanPreferencesKey("byok_banner_dismissed")
+        val NOTIFICATION_PRE_PRIMER_SHOWN = booleanPreferencesKey("notification_pre_primer_shown")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -590,7 +615,23 @@ class UserPreferencesDataStore @Inject constructor(
             nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
             dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: "",
             activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE",
-            lastEveningGapWrapUpEpochDay = prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] ?: 0L
+            lastEveningGapWrapUpEpochDay = prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] ?: 0L,
+            onboardingCompletedAtMillis = prefs[Keys.ONBOARDING_COMPLETED_AT_MILLIS] ?: 0L,
+            firstWinCompleted = prefs[Keys.FIRST_WIN_COMPLETED]
+                ?: ((prefs[Keys.ONBOARDING_COMPLETED] ?: false) ||
+                    (prefs[Keys.TOTAL_TASKS_COMPLETED] ?: 0) > 0 ||
+                    (prefs[Keys.TOTAL_FOCUS_MINUTES] ?: 0) > 0),
+            activePresetId = prefs[Keys.ACTIVE_PRESET_ID]
+                ?: com.neuroflow.app.data.local.entity.FlowPresetEntity.BUILT_IN_BALANCED_HEALTH,
+            isPresetCustomized = prefs[Keys.IS_PRESET_CUSTOMIZED] ?: false,
+            woopAutoPromptOnStart = prefs[Keys.WOOP_AUTO_PROMPT_ON_START] ?: false,
+            activeSoundscapeType = prefs[Keys.ACTIVE_SOUNDSCAPE_TYPE] ?: "",
+            autoShieldHyperFocus = prefs[Keys.AUTO_SHIELD_HYPERFOCUS] ?: false,
+            flowChainAutoContinueEnabled = prefs[Keys.FLOW_CHAIN_AUTO_CONTINUE_ENABLED] ?: true,
+            caffeineCutoffHoursBeforeBed = (prefs[Keys.CAFFEINE_CUTOFF_HOURS_BEFORE_BED] ?: 9).coerceIn(4, 14),
+            hydrationTargetCount = (prefs[Keys.HYDRATION_TARGET_COUNT] ?: 10).coerceIn(4, 20),
+            byokBannerDismissed = prefs[Keys.BYOK_BANNER_DISMISSED] ?: false,
+            notificationPrePrimerShown = prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] ?: false
         )
     }
 
@@ -632,13 +673,16 @@ class UserPreferencesDataStore @Inject constructor(
                                 id = obj.optString("id", java.util.UUID.randomUUID().toString()),
                                 label = obj.optString("label", "Protected Block"),
                                 startMinuteOfDay = obj.optInt("startMinuteOfDay", 480).coerceIn(0, 1439),
-                                durationMinutes = obj.optInt("durationMinutes", 60).coerceIn(15, 360),
+                                durationMinutes = obj.optInt("durationMinutes", 60).coerceIn(10, 360),
                                 recurrence = runCatching { PtsRecurrence.valueOf(obj.optString("recurrence", "DAILY")) }.getOrDefault(PtsRecurrence.DAILY),
                                 weekdayBitmask = obj.optInt("weekdayBitmask", 0b1111111),
                                 category = runCatching { PtsCategory.valueOf(obj.optString("category", "BREAK")) }.getOrDefault(PtsCategory.BREAK),
                                 recoveryBufferMinutes = obj.optInt("recoveryBufferMinutes", 0).coerceIn(0, 120),
                                 isEnabled = obj.optBoolean("isEnabled", true),
-                                dateMillis = if (obj.has("dateMillis") && !obj.isNull("dateMillis")) obj.optLong("dateMillis") else null
+                                dateMillis = if (obj.has("dateMillis") && !obj.isNull("dateMillis")) obj.optLong("dateMillis") else null,
+                                originPresetId = if (obj.has("originPresetId") && !obj.isNull("originPresetId")) {
+                                    obj.optString("originPresetId").takeIf { it.isNotBlank() }
+                                } else null
                             )
                         )
                     }
@@ -664,6 +708,9 @@ class UserPreferencesDataStore @Inject constructor(
                     put("isEnabled", slot.isEnabled)
                     if (slot.dateMillis != null) {
                         put("dateMillis", slot.dateMillis)
+                    }
+                    if (!slot.originPresetId.isNullOrBlank()) {
+                        put("originPresetId", slot.originPresetId)
                     }
                 }
                 arr.put(obj)
@@ -853,7 +900,23 @@ class UserPreferencesDataStore @Inject constructor(
                 nextUpMlStateJson = prefs[Keys.NEXT_UP_ML_STATE_JSON] ?: "",
                 dailyWillpowerMoodJson = prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] ?: "",
                 activeWorkContextPreset = prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] ?: "ANYWHERE",
-                lastEveningGapWrapUpEpochDay = prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] ?: 0L
+                lastEveningGapWrapUpEpochDay = prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] ?: 0L,
+                onboardingCompletedAtMillis = prefs[Keys.ONBOARDING_COMPLETED_AT_MILLIS] ?: 0L,
+                firstWinCompleted = prefs[Keys.FIRST_WIN_COMPLETED]
+                    ?: ((prefs[Keys.ONBOARDING_COMPLETED] ?: false) ||
+                        (prefs[Keys.TOTAL_TASKS_COMPLETED] ?: 0) > 0 ||
+                        (prefs[Keys.TOTAL_FOCUS_MINUTES] ?: 0) > 0),
+                activePresetId = prefs[Keys.ACTIVE_PRESET_ID]
+                    ?: com.neuroflow.app.data.local.entity.FlowPresetEntity.BUILT_IN_BALANCED_HEALTH,
+                isPresetCustomized = prefs[Keys.IS_PRESET_CUSTOMIZED] ?: false,
+                woopAutoPromptOnStart = prefs[Keys.WOOP_AUTO_PROMPT_ON_START] ?: false,
+                activeSoundscapeType = prefs[Keys.ACTIVE_SOUNDSCAPE_TYPE] ?: "",
+                autoShieldHyperFocus = prefs[Keys.AUTO_SHIELD_HYPERFOCUS] ?: false,
+                flowChainAutoContinueEnabled = prefs[Keys.FLOW_CHAIN_AUTO_CONTINUE_ENABLED] ?: true,
+                caffeineCutoffHoursBeforeBed = (prefs[Keys.CAFFEINE_CUTOFF_HOURS_BEFORE_BED] ?: 9).coerceIn(4, 14),
+                hydrationTargetCount = (prefs[Keys.HYDRATION_TARGET_COUNT] ?: 10).coerceIn(4, 20),
+                byokBannerDismissed = prefs[Keys.BYOK_BANNER_DISMISSED] ?: false,
+                notificationPrePrimerShown = prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] ?: false
             )
             val updated = update(current)
             val nextWakeHour = if (updated.wakeTimeHour != current.wakeTimeHour && updated.wakeUpHour == current.wakeUpHour) {
@@ -1044,6 +1107,36 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.DAILY_WILLPOWER_MOOD_JSON] = updated.dailyWillpowerMoodJson
             prefs[Keys.ACTIVE_WORK_CONTEXT_PRESET] = updated.activeWorkContextPreset
             prefs[Keys.LAST_EVENING_GAP_WRAP_UP_EPOCH_DAY] = updated.lastEveningGapWrapUpEpochDay
+            prefs[Keys.ONBOARDING_COMPLETED_AT_MILLIS] = updated.onboardingCompletedAtMillis
+            prefs[Keys.FIRST_WIN_COMPLETED] = updated.firstWinCompleted
+            prefs[Keys.ACTIVE_PRESET_ID] = updated.activePresetId
+            prefs[Keys.IS_PRESET_CUSTOMIZED] = updated.isPresetCustomized
+            prefs[Keys.WOOP_AUTO_PROMPT_ON_START] = updated.woopAutoPromptOnStart
+            prefs[Keys.ACTIVE_SOUNDSCAPE_TYPE] = updated.activeSoundscapeType
+            prefs[Keys.AUTO_SHIELD_HYPERFOCUS] = updated.autoShieldHyperFocus
+            prefs[Keys.FLOW_CHAIN_AUTO_CONTINUE_ENABLED] = updated.flowChainAutoContinueEnabled
+            prefs[Keys.CAFFEINE_CUTOFF_HOURS_BEFORE_BED] = updated.caffeineCutoffHoursBeforeBed.coerceIn(4, 14)
+            prefs[Keys.HYDRATION_TARGET_COUNT] = updated.hydrationTargetCount.coerceIn(4, 20)
+            prefs[Keys.BYOK_BANNER_DISMISSED] = updated.byokBannerDismissed
+            prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] = updated.notificationPrePrimerShown
+        }
+    }
+
+    suspend fun markFirstWinCompleted() {
+        updatePreferences { prefs ->
+            if (prefs.firstWinCompleted) prefs else prefs.copy(firstWinCompleted = true)
+        }
+    }
+
+    suspend fun dismissByokBanner() {
+        updatePreferences { prefs ->
+            prefs.copy(byokBannerDismissed = true)
+        }
+    }
+
+    suspend fun markNotificationPrePrimerShown() {
+        updatePreferences { prefs ->
+            prefs.copy(notificationPrePrimerShown = true)
         }
     }
 
@@ -1178,7 +1271,11 @@ class UserPreferencesDataStore @Inject constructor(
                         startMinute = slot.startMinuteOfDay % 60,
                         durationMinutes = slot.durationMinutes,
                         daysOfWeekMask = mask,
-                        isEnabled = slot.isEnabled
+                        isEnabled = slot.isEnabled,
+                        category = slot.category.name,
+                        recoveryBufferMinutes = slot.recoveryBufferMinutes,
+                        dateMillis = slot.dateMillis,
+                        originPresetId = slot.originPresetId
                     )
                 })
             }

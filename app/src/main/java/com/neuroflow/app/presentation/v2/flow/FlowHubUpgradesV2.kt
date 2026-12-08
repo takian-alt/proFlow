@@ -1256,6 +1256,8 @@ fun EasyWinPickerSheet(
 fun FreeFlowHeroCard(
     onStartFocus: () -> Unit,
     onPlanMyDay: (() -> Unit)? = null,
+    onApplyBioBooster: (() -> Unit)? = null,
+    onAddFirstTask: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val cardShape = RoundedCornerShape(20.dp)
@@ -1304,7 +1306,7 @@ fun FreeFlowHeroCard(
                     )
                 }
                 Text(
-                    text = "Free Flow",
+                    text = "Quick Start",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = NeuroFlowPaletteV2.TextSecondary
                 )
@@ -1313,13 +1315,13 @@ fun FreeFlowHeroCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Ready to Focus",
+                text = "Start With Zero Friction",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                 color = NeuroFlowPaletteV2.TextPrimary
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Plan your day or start an untracked deep-work session.",
+                text = "Jump into a 2-minute focus wave, boost your energy, or capture your first task.",
                 style = MaterialTheme.typography.bodySmall,
                 color = NeuroFlowPaletteV2.TextSecondary,
                 maxLines = 2
@@ -1327,87 +1329,95 @@ fun FreeFlowHeroCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (onPlanMyDay != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = onPlanMyDay,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
-                            contentColor = NeuroFlowThemeV2Colors.OnPrimary
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("free_flow_plan_day_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Plan My Day",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            Button(
+                onClick = onStartFocus,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,
+                    contentColor = NeuroFlowThemeV2Colors.OnPrimary
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("free_flow_start_untracked_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Start 2m Quick Flow",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
+                )
+            }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onApplyBioBooster != null) {
                     OutlinedButton(
-                        onClick = onStartFocus,
+                        onClick = onApplyBioBooster,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("free_flow_start_untracked_button")
+                            .testTag("free_flow_bio_booster_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Free Focus",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            text = "Bio Booster",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-            } else {
-                Button(
-                    onClick = onStartFocus,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accentColor,
-                        contentColor = NeuroFlowPaletteV2.onAccentColorForTheme(accentColor)
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("free_flow_start_untracked_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Start Free Focus",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
-                    )
+                if (onAddFirstTask != null) {
+                    OutlinedButton(
+                        onClick = onAddFirstTask,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("free_flow_add_task_button")
+                    ) {
+                        Text(
+                            text = "Add 1 Task",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = NeuroFlowPaletteV2.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (onPlanMyDay != null) {
+                    OutlinedButton(
+                        onClick = onPlanMyDay,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NeuroFlowPaletteV2.BorderSubtle),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("free_flow_plan_day_button")
+                    ) {
+                        Text(
+                            text = "Plan My Day",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = NeuroFlowPaletteV2.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

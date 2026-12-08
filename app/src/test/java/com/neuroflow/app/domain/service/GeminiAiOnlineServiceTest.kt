@@ -55,69 +55,61 @@ class GeminiAiOnlineServiceTest {
     }
 
     @Test
-    fun testSlotRecommendationFallback() = runBlocking {
-        val window = TimeSlotWindow(1700000000000L, 1700003600000L)
-        val rec = service.suggestTaskSlot(
-            taskTitle = "Deep Coding",
-            estimatedMinutes = 60,
-            energyDemand = EnergyDemand.HIGH,
-            isFrog = true,
-            currentEpochMillis = 1700000000000L,
-            candidateWindows = listOf(window),
-            apiKey = "",
+    fun testDailyBlueprintCoachingRespectsUseAiFalseGate() = runBlocking {
+        val result = service.generateDailyBlueprintCoaching(
+            tasks = listOf(
+                com.neuroflow.app.data.local.entity.TaskEntity(
+                    id = "t-blue",
+                    title = "Deep Architecture",
+                    estimatedDurationMinutes = 60
+                )
+            ),
+            plannedMinutes = 180,
+            capacityMinutes = 240,
+            peakStartHour = 9,
+            peakEndHour = 12,
+            apiKey = "fake-key-should-not-hit-network",
+            userDirective = "",
             useAi = false
         )
-        assertNotNull(rec)
-        assertEquals(window.startMillis, rec.suggestedStartMillis)
-        assertEquals(window.endMillis, rec.suggestedEndMillis)
-        assertEquals("Morning Peak", rec.circadianPhase)
-        assertTrue(rec.confidence >= 80)
+        assertNotNull(result)
+        assertTrue("Local blueprint coaching headline must not be blank", result.headline.isNotBlank())
+        assertTrue("Local blueprint coaching body must not be blank", result.strategyBody.isNotBlank())
     }
 
     @Test
-    fun testEnergyAdvisoryCircadianLogic() = runBlocking {
-        // Peak phase
-        val peakAdvice = service.adviseEnergyControl(
-            phase = EnergyPhase.PEAK,
-            usableEnergyPercent = 88,
-            hoursAwake = 3.5f,
-            continuousFocusMinutes = 45,
-            hasSleepDebt = false,
-            apiKey = "",
+    fun testRemedyRejectedSlotRespectsUseAiFalseGate() = runBlocking {
+        val window = TimeSlotWindow(1700000000000L, 1700003600000L)
+        val result = service.remedyRejectedSlot(
+            task = com.neuroflow.app.data.local.entity.TaskEntity(
+                id = "t-remedy",
+                title = "System Design",
+                estimatedDurationMinutes = 60
+            ),
+            rejectedStartHour = 14,
+            reasonTag = "TOO_LOW_ENERGY",
+            availableWindows = listOf(window),
+            apiKey = "fake-key-should-not-hit-network",
+            userDirective = "",
             useAi = false
         )
-        assertEquals("Biological Peak Window", peakAdvice.statusTitle)
-        assertEquals("DEEP_WORK", peakAdvice.suggestedCategory)
-        assertEquals(EnergyDemand.HIGH, peakAdvice.suggestedEnergyDemand)
-        assertFalse(peakAdvice.powerNapRecommended)
+        assertNotNull(result)
+        assertEquals(window.startMillis, result.recommendedStartMillis)
+        assertTrue(result.reasoning.isNotBlank())
+    }
 
-        // Dip phase
-        val dipAdvice = service.adviseEnergyControl(
-            phase = EnergyPhase.DIP,
-            usableEnergyPercent = 42,
-            hoursAwake = 7.0f,
-            continuousFocusMinutes = 30,
-            hasSleepDebt = false,
+    @Test
+    fun testEnhanceGoalBreakdownLocalFallbackWhenDisabledOrNoKey() = runBlocking {
+        val milestones = service.enhanceGoalBreakdown(
+            goalTitle = "Launch Android App",
+            goalDescription = "Ship MVP to Play Store",
+            userDirective = "",
             apiKey = "",
             useAi = false
         )
-        assertEquals("Circadian Post-Lunch Dip", dipAdvice.statusTitle)
-        assertEquals("ADMIN", dipAdvice.suggestedCategory)
-        assertTrue("Power nap recommended during dip", dipAdvice.powerNapRecommended)
-
-        // Continuous focus >= 90 mins synaptic depletion
-        val depletionAdvice = service.adviseEnergyControl(
-            phase = EnergyPhase.PEAK,
-            usableEnergyPercent = 75,
-            hoursAwake = 4.0f,
-            continuousFocusMinutes = 95,
-            hasSleepDebt = false,
-            apiKey = "",
-            useAi = false
-        )
-        assertEquals("Synaptic Saturation Warning", depletionAdvice.statusTitle)
-        assertEquals("RECOVERY", depletionAdvice.suggestedCategory)
-        assertEquals(EnergyDemand.LOW, depletionAdvice.suggestedEnergyDemand)
+        assertNotNull(milestones)
+        assertTrue("Local goal breakdown must return starter milestones", milestones.isNotEmpty())
+        assertTrue("Local goal breakdown milestones must contain subtasks", milestones.any { it.subtasks.isNotEmpty() })
     }
 
     @Test

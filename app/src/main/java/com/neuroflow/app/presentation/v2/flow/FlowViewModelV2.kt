@@ -209,7 +209,15 @@ data class FlowUiStateV2(
     val lastSkippedTaskUndoAvailable: Boolean = false,
     val activeWorkContext: com.neuroflow.app.domain.ml.WorkContextPreset = com.neuroflow.app.domain.ml.WorkContextPreset.ANYWHERE,
     val hiddenByContextCount: Int = 0,
-    val snoozedTasks: List<TaskEntity> = emptyList()
+    val snoozedTasks: List<TaskEntity> = emptyList(),
+    val presets: List<com.neuroflow.app.data.local.entity.FlowPresetEntity> =
+        com.neuroflow.app.data.local.entity.FlowPresetEntity.builtInSeedPresets(),
+    val activePreset: com.neuroflow.app.data.local.entity.FlowPresetEntity =
+        com.neuroflow.app.data.local.entity.FlowPresetEntity.builtInSeedPresets()
+            .first { it.id == com.neuroflow.app.data.local.entity.FlowPresetEntity.BUILT_IN_BALANCED_HEALTH },
+    val isPresetCustomized: Boolean = false,
+    val effectiveCaffeineCutoffMinute: Int = 14 * 60,
+    val topCoachingAction: com.neuroflow.app.domain.flow.CoachingAction? = null
 )
 
 @HiltViewModel
@@ -229,7 +237,8 @@ class FlowViewModelV2 @Inject constructor(
     private val dailyBlueprintOrchestrator: DailyBlueprintOrchestrator? = null,
     private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null,
     private val eventReminderRepository: EventReminderRepository? = null,
-    private val goalRepository: GoalRepository? = null
+    private val goalRepository: GoalRepository? = null,
+    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null
 ) : ViewModel() {
 
     private val _dismissedZeroGuilt = MutableStateFlow(false)
@@ -354,7 +363,15 @@ class FlowViewModelV2 @Inject constructor(
                     old.eveningShutdownCycleKey == new.eveningShutdownCycleKey &&
                     old.nextUpMlStateJson == new.nextUpMlStateJson &&
                     old.dailyWillpowerMoodJson == new.dailyWillpowerMoodJson &&
-                    old.activeWorkContextPreset == new.activeWorkContextPreset
+                    old.activeWorkContextPreset == new.activeWorkContextPreset &&
+                    old.activePresetId == new.activePresetId &&
+                    old.isPresetCustomized == new.isPresetCustomized &&
+                    old.caffeineCutoffHoursBeforeBed == new.caffeineCutoffHoursBeforeBed &&
+                    old.weeklyAiAuditJson == new.weeklyAiAuditJson &&
+                    old.flowChainAutoContinueEnabled == new.flowChainAutoContinueEnabled &&
+                    old.autoShieldHyperFocus == new.autoShieldHyperFocus &&
+                    old.activeSoundscapeType == new.activeSoundscapeType &&
+                    old.hydrationTargetCount == new.hydrationTargetCount
             },
             (sleepTelemetryRepository?.observeAllSleepLogs() ?: flowOf(emptyList())).onEmpty { emit(emptyList()) }
         ) { active, completed, prefs, sleepLogs ->
@@ -384,7 +401,10 @@ class FlowViewModelV2 @Inject constructor(
             _energyBoostDeltaBanner,
             (goalRepository?.observeAll() ?: flowOf(emptyList<GoalEntity>())).onEmpty { emit(emptyList<GoalEntity>()) },
             com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession,
-            _hasPendingSkipUndo
+            _hasPendingSkipUndo,
+            (flowPresetRepository?.observeAllPresets()
+                ?: flowOf(com.neuroflow.app.data.local.entity.FlowPresetEntity.builtInSeedPresets()))
+                .onEmpty { emit(com.neuroflow.app.data.local.entity.FlowPresetEntity.builtInSeedPresets()) }
         ) { args ->
             args.toList()
         }
@@ -406,6 +426,11 @@ class FlowViewModelV2 @Inject constructor(
         val allGoals = thirdList[11] as List<GoalEntity>
         val activeFocusSession = thirdList[12] as com.neuroflow.app.presentation.v2.focus.service.FocusService.Companion.ActiveFocusSession?
         val hasPendingSkipUndo = thirdList[13] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val allPresets = (thirdList[14] as? List<com.neuroflow.app.data.local.entity.FlowPresetEntity>)
+            ?.takeIf { it.isNotEmpty() }
+            ?: com.neuroflow.app.data.local.entity.FlowPresetEntity.builtInSeedPresets()
+        val activePreset = com.neuroflow.app.domain.flow.FlowPresetEngine.resolvePresetById(allPresets, prefs.activePresetId)
         val isFocusSessionRunning = activeFocusSession != null && !activeFocusSession.isPaused
         val goalsById = allGoals.associateBy { it.id }
         val activeGoals = allGoals.filter { it.isActive }
@@ -486,7 +511,10 @@ class FlowViewModelV2 @Inject constructor(
             doses = allStimulants
         ) * 100.0).roundToInt().coerceIn(0, 35)
 
-        val cutoffMin = computeLatestSafeStimulantCutoffMinute(sleepHour = prefs.sleepHour)
+        val cutoffMin = com.neuroflow.app.domain.flow.FlowPresetEngine.computeEffectiveCaffeineCutoffMinute(
+            sleepHour = prefs.sleepHour,
+            caffeineCutoffHoursBeforeBed = prefs.caffeineCutoffHoursBeforeBed
+        )
         val cutoffFormatted = String.format(Locale.US, "%02d:%02d", cutoffMin / 60, cutoffMin % 60)
 
         val sleepWindows = sleepLogs.map { TimeSlotWindow(it.startAt, it.endAt) }
@@ -1120,6 +1148,21 @@ class FlowViewModelV2 @Inject constructor(
         )
         val isShutdownCompletedForCycle = prefs.eveningShutdownCycleKey == currentSleepCycleKey
 
+        val topCoachingAction = if (isFocusSessionRunning) {
+            null
+        } else {
+            com.neuroflow.app.domain.flow.CoachingActionResolver.resolveTopAction(
+                prefs = prefs,
+                snapshot = effectiveSnapshot,
+                burnoutRisk = burnoutRiskState,
+                activeTasks = activeTasks,
+                effectiveMood = psychState.effectiveMood,
+                topRecommendedTask = recommended,
+                nowMillis = now,
+                zoneId = systemZone
+            )
+        }
+
         FlowUiStateV2(
             activeTasks = activeTasks,
             filteredTasks = filtered,
@@ -1192,13 +1235,141 @@ class FlowViewModelV2 @Inject constructor(
             lastSkippedTaskUndoAvailable = hasPendingSkipUndo,
             activeWorkContext = activeWorkContext,
             hiddenByContextCount = hiddenByContextCount,
-            snoozedTasks = snoozedTasks
+            snoozedTasks = snoozedTasks,
+            presets = allPresets,
+            activePreset = activePreset,
+            isPresetCustomized = prefs.isPresetCustomized,
+            effectiveCaffeineCutoffMinute = cutoffMin,
+            topCoachingAction = topCoachingAction
         )
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         FlowUiStateV2(isLoading = true)
     )
+
+    fun applyPreset(presetId: String) {
+        viewModelScope.launch {
+            val repo = flowPresetRepository
+            if (repo != null) {
+                val applied = repo.applyPreset(presetId)
+                _lastActionMessage.value = "Switched to ${applied.name}"
+            } else {
+                val preset = com.neuroflow.app.domain.flow.FlowPresetEngine.resolvePresetById(
+                    com.neuroflow.app.data.local.entity.FlowPresetEntity.builtInSeedPresets(),
+                    presetId
+                )
+                val current = preferencesDataStore.preferencesFlow.first()
+                val (updated, slots) = com.neuroflow.app.domain.flow.FlowPresetEngine.applyPresetToPreferences(current, preset)
+                preferencesDataStore.updatePreferences { updated }
+                preferencesDataStore.updateProtectedTimeSlots(slots)
+                _lastActionMessage.value = "Switched to ${preset.name}"
+            }
+            context?.let { runCatching { com.neuroflow.app.worker.FocusWidgetUpdateWorker.enqueueImmediateUpdate(it) } }
+        }
+    }
+
+    fun saveCurrentAsCustomPreset(name: String, subtitle: String = "") {
+        viewModelScope.launch {
+            val repo = flowPresetRepository ?: return@launch
+            val saved = repo.saveCurrentAsCustomPreset(name = name, subtitle = subtitle)
+            _lastActionMessage.value = "Saved custom preset \"${saved.name}\""
+        }
+    }
+
+    fun upsertCustomPreset(preset: com.neuroflow.app.data.local.entity.FlowPresetEntity, activate: Boolean = true) {
+        viewModelScope.launch {
+            val repo = flowPresetRepository ?: return@launch
+            val saved = repo.upsertCustomPreset(preset, activate = activate)
+            _lastActionMessage.value = if (activate) "Applied \"${saved.name}\"" else "Saved \"${saved.name}\""
+        }
+    }
+
+    fun deleteCustomPreset(id: String) {
+        viewModelScope.launch {
+            val repo = flowPresetRepository ?: return@launch
+            repo.deleteCustomPreset(id)
+            _lastActionMessage.value = "Deleted custom preset"
+        }
+    }
+
+    fun executeCoachingAction(
+        action: com.neuroflow.app.domain.flow.CoachingAction,
+        onStartDoorway: (String) -> Unit,
+        onOpenCalculators: () -> Unit
+    ) {
+        when (action.type) {
+            com.neuroflow.app.domain.flow.CoachingActionType.SWITCH_PRESET -> {
+                val targetId = action.targetPresetId ?: return
+                applyPreset(targetId)
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.START_TWO_MIN_DOORWAY -> {
+                val targetId = action.targetTaskId ?: uiState.value.recommendedTask?.id ?: TaskEntity.TASK_UNTRACKED_FOCUS
+                onStartDoorway(targetId)
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.APPLY_BURNOUT_SHIELD -> {
+                applyTodayOnlyBurnoutShield(action.resetMinutes.coerceIn(10, 30))
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.ADD_PROTECTED_RESET -> {
+                applyTodayOnlyBurnoutShield(action.resetMinutes.coerceIn(10, 30), label = "Protected Reset")
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.DEFER_HEAVY_AFTERNOON_TASKS -> {
+                deferHeavyAfternoonTasksToTomorrow()
+            }
+            com.neuroflow.app.domain.flow.CoachingActionType.OPEN_CALCULATORS -> {
+                onOpenCalculators()
+            }
+        }
+    }
+
+    private fun applyTodayOnlyBurnoutShield(durationMinutes: Int, label: String = "Burnout Recovery Shield") {
+        viewModelScope.launch {
+            val now = nowProvider()
+            val zone = ZoneId.systemDefault()
+            val zdt = Instant.ofEpochMilli(now).atZone(zone)
+            val startMin = ((zdt.hour * 60 + zdt.minute + 10) / 5 * 5).coerceIn(0, 1420)
+            val dayStart = zdt.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+            val existing = preferencesDataStore.preferencesFlow.first().protectedTimeSlots.toMutableList()
+            val shieldSlot = ProtectedTimeSlot(
+                id = "pts_shield_${now}",
+                label = label,
+                startMinuteOfDay = startMin,
+                durationMinutes = durationMinutes.coerceIn(10, 60),
+                recurrence = com.neuroflow.app.domain.model.PtsRecurrence.SPECIFIC_DATE,
+                category = PtsCategory.BREAK,
+                isEnabled = true,
+                dateMillis = dayStart
+            )
+            existing.add(shieldSlot)
+            preferencesDataStore.updateProtectedTimeSlots(existing)
+            preferencesDataStore.markFirstWinCompleted()
+            _lastActionMessage.value = "Protected ${durationMinutes}m recovery block added for today"
+        }
+    }
+
+    private fun deferHeavyAfternoonTasksToTomorrow() {
+        viewModelScope.launch {
+            val now = nowProvider()
+            val tomorrowStart = com.neuroflow.app.data.local.entity.startOfNextLocalDay(startOfLocalDay(now))
+            val heavyToday = uiState.value.activeTasks.filter { task ->
+                task.energyLevel == EnergyLevel.HIGH && !task.isFrog && task.status == TaskStatus.ACTIVE
+            }.take(3)
+            heavyToday.forEach { task ->
+                taskRepository.update(
+                    task.copy(
+                        scheduledDate = tomorrowStart,
+                        scheduledTime = null,
+                        updatedAt = now
+                    )
+                )
+            }
+            _lastActionMessage.value = if (heavyToday.isNotEmpty()) {
+                "Deferred ${heavyToday.size} heavy task(s) to tomorrow's peak"
+            } else {
+                "No heavy tasks needed deferral"
+            }
+        }
+    }
 
     fun logRestBreak(durationMinutes: Int) {
         val tapNow = nowProvider()
@@ -1343,6 +1514,7 @@ class FlowViewModelV2 @Inject constructor(
                 }
             }
             preferencesDataStore.recordBoosterCompleted(type = rec.type, nowMillis = now)
+            preferencesDataStore.markFirstWinCompleted()
             _previewedBooster.value = null
             if (rec.type != com.neuroflow.app.domain.assistant.EnergyBoosterType.SLEEP_WIND_DOWN) {
                 val isDirectImpulse = rec.type in setOf(
@@ -1606,20 +1778,20 @@ class FlowViewModelV2 @Inject constructor(
                 }
             }
 
-            if (current.simulatedStimulants.isNotEmpty()) {
-                current.simulatedStimulants.forEach { dose ->
-                    preferencesDataStore.recordStimulantDose(dose.type)
-                }
-            }
-
+            // Hypothetical caffeine simulations are preview-only and MUST NEVER log real stimulant intake.
             val hasAppliedChanges = current.simulatedNaps.isNotEmpty() ||
                 current.simulatedImpulses.isNotEmpty() ||
-                current.simulatedBedtimeDeltaMinutes > 0 ||
-                current.simulatedStimulants.isNotEmpty()
+                current.simulatedBedtimeDeltaMinutes > 0
 
             _simulationState.value = SimulationState(isActive = false)
             if (hasAppliedChanges) {
-                _lastActionMessage.value = "Applied simulated plan adjustments ⚡"
+                _lastActionMessage.value = if (current.simulatedStimulants.isNotEmpty()) {
+                    "Applied plan adjustments (caffeine preview was not logged)"
+                } else {
+                    "Applied simulated plan adjustments ⚡"
+                }
+            } else if (current.simulatedStimulants.isNotEmpty()) {
+                _lastActionMessage.value = "Caffeine preview cleared — log real doses manually in Bio Log"
             }
         }
     }

@@ -139,7 +139,8 @@ class SchedulingFeedbackViewModelTest {
                 reasonTag = any(),
                 availableWindows = any(),
                 apiKey = any(),
-                userDirective = any()
+                userDirective = any(),
+                useAi = any()
             )
         } returns remedyProposal
 

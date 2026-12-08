@@ -86,46 +86,66 @@ internal fun buildNotificationWorkerPlan(
     )
 }
 
+private const val WORKER_SCHEDULE_PREFS = "neuroflow_worker_schedule_sig"
+private const val KEY_DAILY_SIG = "sig_daily"
+private const val KEY_STREAK_SIG = "sig_streak"
+private const val KEY_ESCALATION_SIG = "sig_escalation"
+
 fun scheduleNotificationWorkers(context: Context, prefs: UserPreferences) {
     val workManager = WorkManager.getInstance(context)
     val plan = buildNotificationWorkerPlan(prefs)
+    val sigStore = runCatching {
+        context.getSharedPreferences(WORKER_SCHEDULE_PREFS, Context.MODE_PRIVATE)
+    }.getOrNull()
 
+    val dailySig = "${plan.dailyPlanEnabled}:${prefs.dailyPlanNotificationHour}"
+    val prevDailySig = sigStore?.getString(KEY_DAILY_SIG, null)
     if (plan.dailyPlanEnabled) {
         val dailyPlanRequest = PeriodicWorkRequestBuilder<DailyPlanWorker>(1, TimeUnit.DAYS)
             .setInitialDelay(plan.dailyPlanDelayMs, TimeUnit.MILLISECONDS)
             .build()
-        workManager.enqueueUniquePeriodicWork(
-            WORK_DAILY_PLAN,
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
-            dailyPlanRequest
-        )
+        val policy = if (prevDailySig == dailySig) {
+            ExistingPeriodicWorkPolicy.KEEP
+        } else {
+            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+        }
+        workManager.enqueueUniquePeriodicWork(WORK_DAILY_PLAN, policy, dailyPlanRequest)
     } else {
         workManager.cancelUniqueWork(WORK_DAILY_PLAN)
     }
+    sigStore?.edit()?.putString(KEY_DAILY_SIG, dailySig)?.apply()
 
+    val streakSig = "${plan.streakEnabled}:${prefs.streakCheckNotificationHour}"
+    val prevStreakSig = sigStore?.getString(KEY_STREAK_SIG, null)
     if (plan.streakEnabled) {
         val streakCheckRequest = PeriodicWorkRequestBuilder<StreakCheckWorker>(1, TimeUnit.DAYS)
             .setInitialDelay(plan.streakDelayMs, TimeUnit.MILLISECONDS)
             .build()
-        workManager.enqueueUniquePeriodicWork(
-            WORK_STREAK_CHECK,
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
-            streakCheckRequest
-        )
+        val policy = if (prevStreakSig == streakSig) {
+            ExistingPeriodicWorkPolicy.KEEP
+        } else {
+            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+        }
+        workManager.enqueueUniquePeriodicWork(WORK_STREAK_CHECK, policy, streakCheckRequest)
     } else {
         workManager.cancelUniqueWork(WORK_STREAK_CHECK)
     }
+    sigStore?.edit()?.putString(KEY_STREAK_SIG, streakSig)?.apply()
 
+    val escalationSig = "${plan.escalationEnabled}"
+    val prevEscalationSig = sigStore?.getString(KEY_ESCALATION_SIG, null)
     if (plan.escalationEnabled) {
         val escalationRequest = PeriodicWorkRequestBuilder<DeadlineEscalationWorker>(4, TimeUnit.HOURS).build()
-        workManager.enqueueUniquePeriodicWork(
-            WORK_DEADLINE_ESCALATION,
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
-            escalationRequest
-        )
+        val policy = if (prevEscalationSig == escalationSig) {
+            ExistingPeriodicWorkPolicy.KEEP
+        } else {
+            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+        }
+        workManager.enqueueUniquePeriodicWork(WORK_DEADLINE_ESCALATION, policy, escalationRequest)
     } else {
         workManager.cancelUniqueWork(WORK_DEADLINE_ESCALATION)
     }
+    sigStore?.edit()?.putString(KEY_ESCALATION_SIG, escalationSig)?.apply()
 
     if (plan.energyRecoveryEnabled) {
         val recoveryRequest = PeriodicWorkRequestBuilder<EnergyRecoveryNotificationWorker>(30, TimeUnit.MINUTES)
@@ -272,6 +292,16 @@ class DailyPlanWorker @AssistedInject constructor(
                     "Your $countText: $taskNames. Tap to confirm.",
                     prefs
                 )
+            } else {
+                val presetName = com.neuroflow.app.domain.flow.FlowPresetEngine
+                    .resolvePresetById(emptyList(), prefs.activePresetId).name
+                val peakLabel = "${formatHourShort(prefs.peakEnergyStart)}–${formatHourShort(prefs.peakEnergyEnd)}"
+                showNotification(
+                    "Morning Wave Brief · $presetName",
+                    "Predicted peak window: $peakLabel (energy ${snapshot.usableEnergy}%). Tap to launch a 2m Quick Flow or plan your wave.",
+                    prefs,
+                    launchAction = "com.procus.ACTION_START_QUICK_FLOW"
+                )
             }
             Result.success()
         }
@@ -281,7 +311,12 @@ class DailyPlanWorker @AssistedInject constructor(
         Result.failure()
     }
 
-    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
+    private fun showNotification(
+        title: String,
+        message: String,
+        prefs: UserPreferences,
+        launchAction: String = "com.procus.ACTION_OPEN_SCHEDULE"
+    ) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val channelId = NotificationSoundManager.ensureChannelForCategory(
@@ -290,7 +325,7 @@ class DailyPlanWorker @AssistedInject constructor(
                 NotificationCategory.CHECK_INS
             )
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
-                action = "com.procus.ACTION_OPEN_SCHEDULE"
+                action = launchAction
                 putExtra("notificationId", NOTIFICATION_ID_DAILY_PLAN)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -304,6 +339,7 @@ class DailyPlanWorker @AssistedInject constructor(
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
             val notification = NotificationSoundManager.applyAlertStyle(
@@ -321,6 +357,16 @@ class DailyPlanWorker @AssistedInject constructor(
             }
         } catch (e: Exception) {
             android.util.Log.e("NotificationWorker", "Failed to dispatch daily plan notification", e)
+        }
+    }
+
+    private fun formatHourShort(hour: Int): String {
+        val h = ((hour % 24) + 24) % 24
+        return when {
+            h == 0 -> "12 AM"
+            h < 12 -> "$h AM"
+            h == 12 -> "12 PM"
+            else -> "${h - 12} PM"
         }
     }
 
@@ -359,12 +405,37 @@ class StreakCheckWorker @AssistedInject constructor(
             prefs = prefs.copy(dailyStreak = 0)
         }
 
-        if (prefs.streakNotificationsEnabled && !completedToday && prefs.dailyStreak > 0 && taskRepository.getActiveTasks().isNotEmpty()) {
-            showNotification(
-                "Streak at risk! 🔥",
-                "Your ${prefs.dailyStreak}-day streak ends tonight. Complete 1 task!",
-                prefs
-            )
+        val activeTasks = taskRepository.getActiveTasks()
+        if (prefs.streakNotificationsEnabled && !completedToday) {
+            if (prefs.dailyStreak > 0 && activeTasks.isNotEmpty()) {
+                showNotification(
+                    "Streak at risk! 🔥",
+                    "Your ${prefs.dailyStreak}-day streak ends tonight. Complete 1 task!",
+                    prefs,
+                    launchAction = "com.procus.ACTION_OPEN_FOCUS"
+                )
+            } else if (prefs.dailyStreak == 0) {
+                val nowMs = System.currentTimeMillis()
+                val cooldownStore = runCatching {
+                    applicationContext.getSharedPreferences(WORKER_SCHEDULE_PREFS, Context.MODE_PRIVATE)
+                }.getOrNull()
+                val lastRecoveryMs = cooldownStore?.getLong(KEY_LAST_RECOVERY_KICKOFF_MS, 0L) ?: 0L
+                val canPromptRecovery = (nowMs - lastRecoveryMs) >= RECOVERY_KICKOFF_COOLDOWN_MS
+                if (canPromptRecovery) {
+                    val launchAction = if (activeTasks.isNotEmpty()) {
+                        "com.procus.ACTION_OPEN_FOCUS"
+                    } else {
+                        "com.procus.ACTION_START_QUICK_FLOW"
+                    }
+                    showNotification(
+                        "Fresh wave today",
+                        "Start a calm 2-minute kickoff to build fresh momentum—no guilt, just one small win.",
+                        prefs,
+                        launchAction = launchAction
+                    )
+                    cooldownStore?.edit()?.putLong(KEY_LAST_RECOVERY_KICKOFF_MS, nowMs)?.apply()
+                }
+            }
         }
 
         Result.success()
@@ -374,7 +445,12 @@ class StreakCheckWorker @AssistedInject constructor(
         Result.failure()
     }
 
-    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
+    private fun showNotification(
+        title: String,
+        message: String,
+        prefs: UserPreferences,
+        launchAction: String = "com.procus.ACTION_OPEN_FOCUS"
+    ) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val channelId = NotificationSoundManager.ensureChannelForCategory(
@@ -383,7 +459,7 @@ class StreakCheckWorker @AssistedInject constructor(
                 NotificationCategory.FOCUS
             )
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
-                action = "com.procus.ACTION_OPEN_FOCUS"
+                action = launchAction
                 putExtra("notificationId", NOTIFICATION_ID_STREAK)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -397,6 +473,7 @@ class StreakCheckWorker @AssistedInject constructor(
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
             val notification = NotificationSoundManager.applyAlertStyle(
@@ -419,6 +496,8 @@ class StreakCheckWorker @AssistedInject constructor(
 
     companion object {
         private const val NOTIFICATION_ID_STREAK = 10_001
+        private const val KEY_LAST_RECOVERY_KICKOFF_MS = "last_streak_recovery_kickoff_ms"
+        private const val RECOVERY_KICKOFF_COOLDOWN_MS = 3L * 24 * 60 * 60 * 1000L
     }
 }
 
