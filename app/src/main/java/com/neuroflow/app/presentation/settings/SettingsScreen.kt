@@ -249,12 +249,19 @@ fun SettingsScreen(
                             onNavigateToAccountSync = onNavigateToAccountSync
                         )
 
-                        SettingsSubPage.DATA_AND_ABOUT -> SettingsDataAndAboutSubPage(
-                            onNavigateToAppGuide = onNavigateToAppGuide,
-                            onNavigateToPrivacyPermissions = onNavigateToPrivacyPermissions,
-                            onSeedSystemsRoadmap = { viewModel.seedSystemsRoadmap() },
-                            onRequestClearAllData = { showClearDialog = true }
-                        )
+                        SettingsSubPage.DATA_AND_ABOUT -> {
+                            val mlDecisionLogCount by viewModel.mlDecisionLogCount.collectAsStateWithLifecycle()
+                            LaunchedEffect(Unit) { viewModel.refreshMlDecisionLogCount() }
+                            SettingsDataAndAboutSubPage(
+                                onNavigateToAppGuide = onNavigateToAppGuide,
+                                onNavigateToPrivacyPermissions = onNavigateToPrivacyPermissions,
+                                onSeedSystemsRoadmap = { viewModel.seedSystemsRoadmap() },
+                                onRequestClearAllData = { showClearDialog = true },
+                                mlDecisionLogCount = mlDecisionLogCount,
+                                onExportMlDecisionLogs = { viewModel.exportMlDecisionLogs() },
+                                onClearMlDecisionLogs = { viewModel.clearMlDecisionLogs() }
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(28.dp))

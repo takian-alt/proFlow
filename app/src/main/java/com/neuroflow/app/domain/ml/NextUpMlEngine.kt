@@ -73,6 +73,27 @@ object NextUpMlEngine {
         "Low-willpower x heavy task"
     )
 
+    private val COLD_START_PRIOR_WEIGHTS = doubleArrayOf(
+        0.10,   // 0: Baseline preference
+        -0.65,  // 1: Energy deficit
+        -0.75,  // 2: Low-battery heavy task
+        -0.25,  // 3: Peak-on-easy opportunity cost
+        -0.20,  // 4: Duration load
+        -0.30,  // 5: Unbroken monolith risk
+        0.45,   // 6: Micro-step progress
+        0.85,   // 7: Deadline urgency (rescue-first)
+        0.40,   // 8: Impact, Goal & Frog weight
+        -0.35,  // 9: Fatigue pressure
+        0.45,   // 10: Circadian phase alignment
+        -0.25,  // 11: Avoidance / anxiety resistance
+        0.35,   // 12: Daily Frog emphasis
+        0.10,   // 13: Day completion progress
+        -0.20,  // 14: Low-willpower friction
+        0.30,   // 15: Enjoyment vs dread
+        0.55,   // 16: Time-window fit
+        -0.45   // 17: Low-willpower x heavy task
+    )
+
     private data class DynamicResurfacePlan(
         val resurfaceAtMillis: Long,
         val label: String?,
@@ -80,7 +101,7 @@ object NextUpMlEngine {
     )
 
     fun emptyState(): NextUpMlState = NextUpMlState(
-        weights = DoubleArray(FEATURE_COUNT) { 0.0 },
+        weights = COLD_START_PRIOR_WEIGHTS.copyOf(),
         diagGradSq = DoubleArray(FEATURE_COUNT) { 1.0 }
     )
 
@@ -88,11 +109,11 @@ object NextUpMlEngine {
         if (json.isNullOrBlank()) return emptyState()
         return runCatching {
             val root = JSONObject(json)
-            val weights = DoubleArray(FEATURE_COUNT) { 0.0 }
+            val weights = COLD_START_PRIOR_WEIGHTS.copyOf()
             val wArr = root.optJSONArray("w")
             if (wArr != null) {
                 for (i in 0 until minOf(FEATURE_COUNT, wArr.length())) {
-                    weights[i] = wArr.optDouble(i, 0.0).coerceIn(-4.5, 4.5)
+                    weights[i] = wArr.optDouble(i, COLD_START_PRIOR_WEIGHTS[i]).coerceIn(-4.5, 4.5)
                 }
             }
             val diag = DoubleArray(FEATURE_COUNT) { 1.0 }
@@ -517,10 +538,11 @@ object NextUpMlEngine {
         val (rawCrossLogit, topCrossKey, topCrossVal) = evaluateCrosses(crossKeys, mlState.crossWeights, nowMillis)
 
         val prob = sigmoid(linearLogit + rawCrossLogit)
-        val confidenceScale = (mlState.totalSignals / 10.0).coerceIn(0.0, 1.0)
+        val confidenceScale = (0.35 + 0.65 * (mlState.totalSignals / 10.0)).coerceIn(0.35, 1.0)
         val banditCentered = (sigmoid(linearLogit) - 0.5) * 26.0 * confidenceScale
-        val crossDelta = (rawCrossLogit * 4.5 * confidenceScale).coerceIn(-6.0, 6.0)
-        val topCrossReason = if (abs(topCrossVal) >= 0.14 && confidenceScale > 0.1 && topCrossKey != null) {
+        val crossConfidenceScale = (mlState.totalSignals / 10.0).coerceIn(0.0, 1.0)
+        val crossDelta = (rawCrossLogit * 4.5 * crossConfidenceScale).coerceIn(-6.0, 6.0)
+        val topCrossReason = if (abs(topCrossVal) >= 0.14 && crossConfidenceScale > 0.1 && topCrossKey != null) {
             formatCrossReason(topCrossKey, topCrossVal > 0.0)
         } else null
 
@@ -1183,6 +1205,81 @@ object NextUpMlEngine {
     fun confidencePercent(state: NextUpMlState): Int =
         ((state.totalSignals / 25.0).coerceIn(0.0, 1.0) * 100.0).roundToInt()
 
+    /**
+     * Builds a single anonymized JSONL decision snapshot for offline evaluation and prior calibration.
+     * Omits all PII (no task title, notes, or raw tags).
+     */
+    fun buildDecisionSnapshotJson(
+        task: TaskEntity,
+        mlState: NextUpMlState,
+        outcome: String,
+        availableEnergy: Int,
+        phase: EnergyPhase,
+        fatigueScore: Double = 30.0,
+        dayProgressRatio: Double = 0.0,
+        moodJson: String? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        contextSnapshot: MlContextSnapshot = MlContextSnapshot(),
+        isOvertimeActive: Boolean = false,
+        evaluation: MlTaskEvaluation? = null
+    ): String {
+        val zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val psych = computePsychologicalState(mlState, moodJson, nowMillis, zoneId)
+        val windowRes = TaskTimeWindowResolver.resolveForTask(
+            task = task,
+            nowMillis = nowMillis,
+            zoneId = zoneId
+        )
+        val features = extractFeatures(
+            task = task,
+            windowResolution = windowRes,
+            psychState = psych,
+            availableEnergy = availableEnergy,
+            phase = phase,
+            fatigueScore = fatigueScore,
+            dayProgressRatio = dayProgressRatio,
+            nowMillis = nowMillis,
+            zoneId = zoneId
+        )
+        val deadlineMillis = task.resolveDeadlineEpochMillis()
+        val hoursToDeadline = deadlineMillis?.let { round4((it - nowMillis) / 3_600_000.0) }
+        val steps = StepByStepPlanCodec.parse(task.ifThenPlan)
+        return JSONObject().apply {
+            put("ts", nowMillis)
+            put("hour", zdt.hour)
+            put("dow", zdt.dayOfWeek.value)
+            put("outcome", outcome)
+            put("energy", availableEnergy)
+            put("phase", phase.name)
+            put("fatigue", round4(fatigueScore))
+            put("dayProgress", round4(dayProgressRatio))
+            put("sleepDebt", round4(contextSnapshot.sleepDebtHours))
+            put("caffMg", round4(contextSnapshot.activeCaffeineMg))
+            put("crashWindow", contextSnapshot.isCrashWindow)
+            put("overtime", isOvertimeActive)
+            put("friction", round4(psych.frictionIndex))
+            put("taskHash", task.id.hashCode().toUInt().toString(16))
+            put("mins", TaskBlockPlan.plannedMinutes(task))
+            put("taskEnergy", task.energyLevel.name)
+            put("priority", task.priority.name)
+            put("quadrant", task.quadrant.name)
+            put("isFrog", task.isFrog)
+            put("hasGoal", task.goalId != null)
+            put("remReps", (task.targetRepetitions - task.completedRepetitions).coerceAtLeast(0))
+            put("hasMicroSteps", steps.isNotEmpty())
+            if (hoursToDeadline != null) put("hoursToDeadline", hoursToDeadline)
+            put("postponeCount", task.postponeCount)
+            if (evaluation != null) {
+                put("predProb", round4(evaluation.predictedProbability))
+                put("mlDelta", round4(evaluation.mlDeltaPoints))
+            }
+            put("features", JSONArray().apply {
+                for (i in 0 until FEATURE_COUNT) put(round4(features[i]))
+            })
+        }.toString()
+    }
+
     fun formatSummaryForLlm(
         mlJson: String?,
         moodJson: String?,
@@ -1332,12 +1429,13 @@ object NextUpMlEngine {
         val deadlineMillis = task.resolveDeadlineEpochMillis()
         val urgency = when {
             deadlineMillis == null -> 0.0
-            deadlineMillis <= nowMillis -> 1.0
+            deadlineMillis <= nowMillis -> 0.78
             else -> {
                 val hoursLeft = (deadlineMillis - nowMillis) / 3_600_000.0
                 when {
-                    hoursLeft <= 6.0 -> 0.95
-                    hoursLeft <= 24.0 -> 0.75
+                    hoursLeft <= 6.0 -> 1.00
+                    hoursLeft <= 14.0 -> 0.90
+                    hoursLeft <= 24.0 -> 0.70
                     hoursLeft <= 72.0 -> 0.45
                     else -> 0.15
                 }
@@ -1355,7 +1453,10 @@ object NextUpMlEngine {
         x[5] = unbrokenInertia
         x[6] = microStepRatio
         x[7] = urgency
-        x[8] = ((task.impactScore.coerceIn(0, 100) / 100.0) * 0.7 + if (task.isFrog) 0.3 else 0.0).coerceIn(0.0, 1.0)
+        x[8] = ((task.impactScore.coerceIn(0, 100) / 100.0) * 0.55 +
+            (if (task.isFrog) 0.25 else 0.0) +
+            (if (task.goalId != null) 0.12 else 0.0) +
+            (if (task.hasRemainingRepetitions()) 0.08 else 0.0)).coerceIn(0.0, 1.0)
         x[9] = (fatigueScore / 100.0).coerceIn(0.0, 1.0)
         x[10] = circadianAlignment
         x[11] = ((task.postponeCount / 5.0) + if (task.isAnxietyTask) 0.35 else 0.0).coerceIn(0.0, 1.0)
@@ -1551,8 +1652,8 @@ object NextUpMlEngine {
         val nextW = weights.copyOf()
         val nextH = diagGradSq.copyOf()
         for (i in 0 until FEATURE_COUNT) {
-            val grad = err * features[i] + L2_LAMBDA * weights[i]
-            val newH = (nextH[i] + grad * grad).coerceIn(1.0, 10_000.0)
+            val grad = err * features[i] + L2_LAMBDA * (weights[i] - COLD_START_PRIOR_WEIGHTS[i])
+            val newH = (0.94 * nextH[i] + 0.06 * (1.0 + grad * grad * 8.0)).coerceIn(1.0, 25.0)
             nextH[i] = newH
             val step = (LEARNING_RATE * learningWeight) / sqrt(newH + EPS)
             nextW[i] = (nextW[i] - step * grad).coerceIn(-4.5, 4.5)

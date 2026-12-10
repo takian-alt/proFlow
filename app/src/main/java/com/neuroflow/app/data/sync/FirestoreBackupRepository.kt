@@ -910,7 +910,9 @@ private fun TaskEntity.toMap(): Map<String, Any?> = mapOf(
     "lastStabilizedAt" to lastStabilizedAt,
     "goalSortOrder" to goalSortOrder,
     "timeWindow" to timeWindow.name,
-    "workContext" to workContext.name
+    "workContext" to workContext.name,
+    "targetRepetitions" to targetRepetitions,
+    "completedRepetitions" to completedRepetitions
 )
 
 private fun Map<String, Any?>.toTaskEntity(): TaskEntity? = runCatching {
@@ -974,7 +976,9 @@ private fun Map<String, Any?>.toTaskEntity(): TaskEntity? = runCatching {
         lastStabilizedAt = long("lastStabilizedAt"),
         goalSortOrder = int("goalSortOrder") ?: 0,
         timeWindow = enumOf<TaskTimeWindow>("timeWindow") ?: TaskTimeWindow.ANYTIME,
-        workContext = enumOf<TaskWorkContext>("workContext") ?: TaskWorkContext.AUTO
+        workContext = enumOf<TaskWorkContext>("workContext") ?: TaskWorkContext.AUTO,
+        targetRepetitions = (int("targetRepetitions") ?: 1).coerceAtLeast(1),
+        completedRepetitions = (int("completedRepetitions") ?: 0).coerceAtLeast(0)
     )
 }.getOrNull()
 

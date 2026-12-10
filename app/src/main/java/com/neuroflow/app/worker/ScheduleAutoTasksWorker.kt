@@ -184,7 +184,7 @@ class ScheduleAutoTasksWorker @AssistedInject constructor(
                     val unfinishedPrereqGoals = DependencyGraphResolver.unfinishedPrerequisiteGoals(taskGoal, goalsById)
                     val blockedByEmptyOrCrossDayGoal = unfinishedPrereqGoals.any { prereqGoal ->
                         val prereqTasks = allActiveKnown.filter { it.goalId == prereqGoal.id }
-                        if (prereqTasks.isEmpty()) return@any true
+                        if (prereqTasks.isEmpty()) return@any false
                         prereqTasks.any { pTask ->
                             val pStart = pTask.resolveScheduledEpochMillis()
                             (pStart != null && pStart > dayEnd) || (pTask.id !in candidateIds)

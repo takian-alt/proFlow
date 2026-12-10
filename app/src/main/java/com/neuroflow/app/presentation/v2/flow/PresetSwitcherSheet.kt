@@ -193,10 +193,11 @@ fun PresetSwitcherSheet(
                 ) {
                     listOf(
                         "" to "Silent",
-                        "BROWN_NOISE" to "Brown Noise",
-                        "PINK_NOISE" to "Pink Noise",
-                        "RAIN" to "Rain",
-                        "BINAURAL_40HZ" to "40Hz Gamma"
+                        "BROWN_NOISE" to "Deep Brown Noise",
+                        "PINK_NOISE" to "Pink Noise / Rain",
+                        "BETA_16HZ" to "16Hz SMR Beta",
+                        "GAMMA_40HZ" to "40Hz Gamma",
+                        "THETA_GAMMA_ENCODE" to "Memory θ-γ"
                     ).forEach { (id, label) ->
                         FilterChip(
                             selected = customSoundscape == id,

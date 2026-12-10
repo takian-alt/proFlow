@@ -862,8 +862,9 @@ class InsightsViewModelV2 @Inject constructor(
                     val heavy = uiState.value.allTasks.filter {
                         it.status == com.neuroflow.app.domain.model.TaskStatus.ACTIVE &&
                             it.isSchedulableUserTask() &&
-                            it.energyLevel == EnergyLevel.HIGH &&
-                            !it.isFrog
+                            !it.isFrog &&
+                            (it.energyLevel == EnergyLevel.HIGH ||
+                                com.neuroflow.app.domain.scheduler.TaskBlockPlan.plannedMinutes(it) >= 45)
                     }.take(3)
                     heavy.forEach { task ->
                         taskRepository.update(

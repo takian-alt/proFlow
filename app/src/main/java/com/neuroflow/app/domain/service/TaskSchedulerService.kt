@@ -352,7 +352,13 @@ class DefaultTaskSchedulerService @Inject constructor(
             val ignitionBoost = if (slackHours in 0.25..6.0) {
                 12.0 * exp(-((slackHours - 2.5) * (slackHours - 2.5)) / 4.0)
             } else 0.0
-            val overdueFloor = if (slackHours <= 0.0) 92.0 else 0.0
+            val overdueFloor = when {
+                slackHours in 0.0..6.0 -> 95.0
+                slackHours > 6.0 && slackHours <= 14.0 -> 91.0
+                slackHours in -12.0..0.0 -> 89.0
+                slackHours < -12.0 -> 84.0
+                else -> 0.0
+            }
             max(overdueFloor, (deadlineBase + ignitionBoost + postponeBonus).coerceIn(18.5, 100.0))
         } else {
             val ageDays = max(0.0, (nowAnchor - task.createdAtMillis) / 86_400_000.0)
@@ -396,9 +402,9 @@ class DefaultTaskSchedulerService @Inject constructor(
         val dependencyBonus = 6.0 * min(3, dependentCount)
         val personalBonus = if (task.isPersonalTask) 10.0 else 0.0
         val goalRiskBonus = when {
-            task.goalRiskLevel >= 2 -> 12.0
-            task.goalRiskLevel == 1 -> 6.0
-            task.hasGoalAlignment -> 2.5
+            task.goalRiskLevel >= 2 -> 14.0
+            task.goalRiskLevel == 1 -> 10.0
+            task.hasGoalAlignment -> 10.0
             else -> 0.0
         }
         val commitmentBonus = if (task.isPublicCommitment) 6.0 else 0.0

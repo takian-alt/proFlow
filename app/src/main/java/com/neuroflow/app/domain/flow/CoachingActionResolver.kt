@@ -132,7 +132,7 @@ object CoachingActionResolver {
 
                 if (combinedText.contains("afternoon") || combinedText.contains("crash") || combinedText.contains("dip") || combinedText.contains("trough")) {
                     val heavyTasks = schedulableTasks.filter {
-                        it.energyLevel == EnergyLevel.HIGH || TaskBlockPlan.plannedMinutes(it) >= 45
+                        !it.isFrog && (it.energyLevel == EnergyLevel.HIGH || TaskBlockPlan.plannedMinutes(it) >= 45)
                     }
                     if (heavyTasks.isNotEmpty() && nowMinute >= 12 * 60) {
                         actions += CoachingAction(

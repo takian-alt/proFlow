@@ -58,7 +58,8 @@ class SettingsViewModel @Inject constructor(
     private val geminiAiOnlineService: com.neuroflow.app.domain.service.GeminiAiOnlineService,
     val passiveSleepSyncRepository: com.neuroflow.app.domain.repository.PassiveSleepSyncRepository? = null,
     private val calendarSyncRepository: CalendarSyncRepository? = null,
-    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null
+    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null,
+    private val decisionLogStore: com.neuroflow.app.domain.ml.NextUpDecisionLogStore? = null
 ) : ViewModel() {
 
     // Test convenience constructor
@@ -82,8 +83,50 @@ class SettingsViewModel @Inject constructor(
         sleepTelemetryRepository,
         com.neuroflow.app.domain.service.DefaultGeminiAiOnlineService(),
         null,
-        calendarSyncRepository
+        calendarSyncRepository,
+        null,
+        null
     )
+
+    private val _mlDecisionLogCount = MutableStateFlow(0)
+    val mlDecisionLogCount: StateFlow<Int> = _mlDecisionLogCount.asStateFlow()
+
+    init {
+        refreshMlDecisionLogCount()
+    }
+
+    fun refreshMlDecisionLogCount() {
+        val store = decisionLogStore ?: return
+        viewModelScope.launch {
+            _mlDecisionLogCount.value = store.getSnapshotCount()
+        }
+    }
+
+    fun exportMlDecisionLogs() {
+        val store = decisionLogStore ?: return
+        viewModelScope.launch {
+            val content = store.readAllJsonl()
+            if (content.isBlank()) return@launch
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "neuroFlow Next Up ML Decision Logs (JSONL)")
+                putExtra(Intent.EXTRA_TEXT, content)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Export Next Up ML Decision Logs").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(chooser) }
+        }
+    }
+
+    fun clearMlDecisionLogs() {
+        val store = decisionLogStore ?: return
+        viewModelScope.launch {
+            store.clear()
+            _mlDecisionLogCount.value = 0
+        }
+    }
 
     val isPassiveSyncing = MutableStateFlow(false)
     val passiveSyncStatus = MutableStateFlow<String?>(null)

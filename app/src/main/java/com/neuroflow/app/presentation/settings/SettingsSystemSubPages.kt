@@ -632,7 +632,10 @@ internal fun SettingsDataAndAboutSubPage(
     onNavigateToAppGuide: () -> Unit,
     onNavigateToPrivacyPermissions: () -> Unit,
     onSeedSystemsRoadmap: () -> Unit,
-    onRequestClearAllData: () -> Unit
+    onRequestClearAllData: () -> Unit,
+    mlDecisionLogCount: Int = 0,
+    onExportMlDecisionLogs: () -> Unit = {},
+    onClearMlDecisionLogs: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Guides & Permissions
@@ -671,6 +674,33 @@ internal fun SettingsDataAndAboutSubPage(
                 Icon(Icons.Filled.AccountTree, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Seed 24-Month Systems Roadmap")
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onExportMlDecisionLogs,
+                enabled = mlDecisionLogCount > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Export ML Decision Logs ($mlDecisionLogCount)")
+            }
+
+            if (mlDecisionLogCount > 0) {
+                TextButton(
+                    onClick = onClearMlDecisionLogs,
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text(
+                        text = "Clear ML Logs",
+                        color = NeuroFlowThemeV2Colors.TextSecondary
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))

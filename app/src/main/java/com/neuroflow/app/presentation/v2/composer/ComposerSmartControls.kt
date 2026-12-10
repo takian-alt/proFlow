@@ -879,7 +879,10 @@ fun ComposerManualOptionsSection(
     onSelectTimeWindow: (TaskTimeWindow) -> Unit = {},
     effectiveWorkContext: TaskWorkContext = TaskWorkContext.AUTO,
     inferredAutoContext: WorkContextPreset = WorkContextPreset.ANYWHERE,
-    onSelectWorkContext: (TaskWorkContext) -> Unit = {}
+    onSelectWorkContext: (TaskWorkContext) -> Unit = {},
+    targetRepetitions: Int = 1,
+    completedRepetitions: Int = 0,
+    onTargetRepetitionsChange: (Int) -> Unit = {}
 ) {
     var showTagCatalogGuide by remember { mutableStateOf(false) }
 
@@ -1192,6 +1195,70 @@ fun ComposerManualOptionsSection(
                                         .testTag("composer_goal_${goal.id}")
                                 )
                             }
+                        }
+                    }
+
+                    HorizontalDivider(color = NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.45f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Goal Repetition Target",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.TextPrimary
+                            )
+                            if (targetRepetitions > 1) {
+                                Text(
+                                    text = "$completedRepetitions / $targetRepetitions done",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NeuroFlowThemeV2Colors.BioMint
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Complete this task after repeating it N times (great for goal milestones & habits).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeuroFlowThemeV2Colors.TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(1 to "1x (Once)", 3 to "3x", 5 to "5x", 10 to "10x").forEach { (count, label) ->
+                                FilterChip(
+                                    selected = targetRepetitions == count,
+                                    onClick = { onTargetRepetitionsChange(count) },
+                                    label = { Text(label, fontSize = 12.sp) },
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .testTag("composer_rep_target_$count")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onTargetRepetitionsChange((targetRepetitions - 1).coerceAtLeast(1)) },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.heightIn(min = 42.dp)
+                            ) { Text("-") }
+                            Text(
+                                text = "${targetRepetitions}x",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = NeuroFlowThemeV2Colors.TextPrimary
+                            )
+                            OutlinedButton(
+                                onClick = { onTargetRepetitionsChange((targetRepetitions + 1).coerceAtMost(100)) },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.heightIn(min = 42.dp)
+                            ) { Text("+") }
                         }
                     }
 

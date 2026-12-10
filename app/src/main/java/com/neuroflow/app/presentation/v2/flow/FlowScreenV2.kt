@@ -434,8 +434,8 @@ fun FlowScreenV2(
                     vmRecommended
                 } else {
                     state.filteredTasks.firstOrNull {
-                        isTaskActionable(it) && state.mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown != true
-                    }
+                        isTaskActionable(it) && (state.isOvertimeActive || state.mlEvaluationsByTaskId[it.id]?.isHiddenByWindowOrCooldown != true)
+                    } ?: state.filteredTasks.firstOrNull { isTaskActionable(it) }
                 }
             }
             val easyWinTasks = remember(state.activeTasks, topTask?.id, completedIds) {
@@ -1237,6 +1237,9 @@ fun FlowScreenV2(
             task = task,
             mlSignalCount = state.mlSignalCount,
             mlConfidencePercent = state.mlConfidencePercent,
+            taskFitPercent = state.mlEvaluationsByTaskId[task.id]?.let {
+                (it.predictedProbability * 100.0).toInt().coerceIn(0, 100)
+            },
             onSelectReason = { reason, autoBreakDown ->
                 skippingHeroTask = null
                 viewModel.skipNextUpTask(task = task, reason = reason, autoBreakDown = autoBreakDown)

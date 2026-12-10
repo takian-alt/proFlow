@@ -129,11 +129,17 @@ data class TaskEntity(
     val timeWindow: TaskTimeWindow = TaskTimeWindow.ANYTIME,
 
     // Explicit place-context override (AUTO uses weighted inference + learned context affinity)
-    val workContext: TaskWorkContext = TaskWorkContext.AUTO
+    val workContext: TaskWorkContext = TaskWorkContext.AUTO,
+
+    // Multi-repetition Goal/Habit completion target (1 = standard single completion)
+    val targetRepetitions: Int = 1,
+    val completedRepetitions: Int = 0
 ) {
     fun isSyntheticFocusTask(): Boolean = id == TASK_UNTRACKED_FOCUS
 
     fun isSchedulableUserTask(): Boolean = !isSyntheticFocusTask()
+
+    fun hasRemainingRepetitions(): Boolean = targetRepetitions > 1 && completedRepetitions < targetRepetitions
 
     companion object {
         const val TASK_UNTRACKED_FOCUS = "untracked_focus_session"

@@ -720,6 +720,23 @@ val MIGRATION_32_33 = object : Migration(32, 33) {
     }
 }
 
+val MIGRATION_33_34 = object : Migration(33, 34) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        val existingTaskCols = mutableSetOf<String>()
+        db.query("PRAGMA table_info(`tasks`)").use { cursor ->
+            while (cursor.moveToNext()) {
+                existingTaskCols.add(cursor.getString(1))
+            }
+        }
+        if ("targetRepetitions" !in existingTaskCols) {
+            db.execSQL("ALTER TABLE `tasks` ADD COLUMN `targetRepetitions` INTEGER NOT NULL DEFAULT 1")
+        }
+        if ("completedRepetitions" !in existingTaskCols) {
+            db.execSQL("ALTER TABLE `tasks` ADD COLUMN `completedRepetitions` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+}
+
 @Database(
     entities = [
         TaskEntity::class,
@@ -743,7 +760,7 @@ val MIGRATION_32_33 = object : Migration(32, 33) {
         AppCategoryRuleEntity::class,
         FlowPresetEntity::class
     ],
-    version = 33,
+    version = 34,
     exportSchema = true
 )
 @TypeConverters(Converters::class)

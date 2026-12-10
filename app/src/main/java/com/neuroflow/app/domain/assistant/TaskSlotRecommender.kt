@@ -178,9 +178,19 @@ object TaskSlotRecommender {
 
         val roundedNow = roundUpToStep(nowMillis + 5 * 60_000L, STEP_MINUTES)
         val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
-        val horizonStart = if (date == today) max(horizonStartBase, roundedNow) else horizonStartBase
-        val finalHorizonEnd = if (deadlineMillis != null && deadlineMillis in (horizonStart + durationMinutes * 60_000L)..effectiveHorizonEnd) {
-            deadlineMillis
+        val isDeadlineUnpassed = deadlineMillis != null && deadlineMillis > nowMillis
+        val deadlineDate = if (isDeadlineUnpassed) {
+            Instant.ofEpochMilli(deadlineMillis!!).atZone(zoneId).toLocalDate()
+        } else null
+        val adjustedHorizonStartBase = if (isDeadlineUnpassed && deadlineDate == date && deadlineMillis!! < horizonStartBase) {
+            val earlyStartHour = min(workStartHour, 6)
+            date.atTime(LocalTime.of(earlyStartHour, 0)).atZone(zoneId).toInstant().toEpochMilli()
+        } else {
+            horizonStartBase
+        }
+        val horizonStart = if (date == today) max(adjustedHorizonStartBase, roundedNow) else adjustedHorizonStartBase
+        val finalHorizonEnd = if (isDeadlineUnpassed) {
+            min(effectiveHorizonEnd, deadlineMillis!!)
         } else {
             effectiveHorizonEnd
         }

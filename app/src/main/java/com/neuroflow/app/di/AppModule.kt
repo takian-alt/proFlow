@@ -37,6 +37,7 @@ import com.neuroflow.app.data.local.MIGRATION_29_30
 import com.neuroflow.app.data.local.MIGRATION_30_31
 import com.neuroflow.app.data.local.MIGRATION_31_32
 import com.neuroflow.app.data.local.MIGRATION_32_33
+import com.neuroflow.app.data.local.MIGRATION_33_34
 import com.neuroflow.app.data.local.NeuroFlowDatabase
 import com.neuroflow.app.data.local.UserPreferencesDataStore
 import com.neuroflow.app.data.local.seedBuiltInFlowPresetsSql
@@ -116,7 +117,8 @@ object AppModule {
                 MIGRATION_29_30,
                 MIGRATION_30_31,
                 MIGRATION_31_32,
-                MIGRATION_32_33
+                MIGRATION_32_33,
+                MIGRATION_33_34
             )
             .addCallback(object : androidx.room.RoomDatabase.Callback() {
                 override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

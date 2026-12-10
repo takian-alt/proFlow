@@ -925,7 +925,13 @@ class FocusViewModelV2 @Inject constructor(
         val prefs = _uiState.value.preferences
         val presetSoundscape = prefs.activeSoundscapeType
             .takeIf { it.isNotBlank() }
-            ?.let { name -> SoundscapeType.entries.firstOrNull { it.name == name } }
+            ?.let { name ->
+                SoundscapeType.entries.firstOrNull { it.name == name } ?: when (name) {
+                    "RAIN", "RAIN_STORM", "BINAURAL_ALPHA" -> SoundscapeType.PINK_NOISE
+                    "BINAURAL_40HZ" -> SoundscapeType.GAMMA_40HZ
+                    else -> null
+                }
+            }
         val effectiveSoundscape = if (_uiState.value.selectedSoundscape == SoundscapeType.NONE && presetSoundscape != null) {
             activeSoundscape = presetSoundscape
             _uiState.update { it.copy(selectedSoundscape = presetSoundscape) }
@@ -1545,9 +1551,16 @@ class FocusViewModelV2 @Inject constructor(
                     updated
                 } else {
                     taskRepository.completeAndRecur(taskToComplete, now)
+                    val isRemainingRepetition = taskToComplete.targetRepetitions > 1 &&
+                        taskToComplete.completedRepetitions + 1 < taskToComplete.targetRepetitions
                     taskToComplete.copy(
-                        status = TaskStatus.COMPLETED,
-                        completedAt = now,
+                        status = if (isRemainingRepetition) TaskStatus.ACTIVE else TaskStatus.COMPLETED,
+                        completedRepetitions = if (taskToComplete.targetRepetitions > 1) {
+                            (taskToComplete.completedRepetitions + 1).coerceAtMost(taskToComplete.targetRepetitions)
+                        } else {
+                            taskToComplete.completedRepetitions
+                        },
+                        completedAt = if (isRemainingRepetition) null else now,
                         updatedAt = now
                     )
                 }
@@ -1793,8 +1806,16 @@ class FocusViewModelV2 @Inject constructor(
             val activeTasks = taskRepository.getActiveTasks().filterNot { it.id == TaskEntity.TASK_UNTRACKED_FOCUS }
             val upcomingNext = findNextActionableTask(activeTasks, nextTaskId)
 
+            val waveCeilingMin = _uiState.value.preferences.focusBreakThresholdMinutes.coerceIn(25, 120)
+            val remainingWaveSeconds = maxOf(60L, (waveCeilingMin - _uiState.value.waveCumulativeFocusMinutes) * 60L)
             _uiState.update { current ->
                 val mode = current.timerMode
+                val nextRemaining = when {
+                    mode == FocusTimerModeV2.FLOW_STOPWATCH -> 0L
+                    mode == FocusTimerModeV2.ULTRADIAN_90 || mode.durationSeconds >= waveCeilingMin * 60L ->
+                        minOf(mode.durationSeconds, remainingWaveSeconds)
+                    else -> mode.durationSeconds
+                }
                 current.copy(
                     task = nextTask,
                     woopData = woop,
@@ -1810,7 +1831,7 @@ class FocusViewModelV2 @Inject constructor(
                     accumulatedPauseMillis = 0L,
                     pausedAtMillis = null,
                     elapsedSeconds = 0L,
-                    remainingSeconds = if (mode == FocusTimerModeV2.FLOW_STOPWATCH) 0L else mode.durationSeconds,
+                    remainingSeconds = nextRemaining,
                     isSprintCompleted = false,
                     showSprintCompletionSheet = false,
                     showCompletionCelebration = false,

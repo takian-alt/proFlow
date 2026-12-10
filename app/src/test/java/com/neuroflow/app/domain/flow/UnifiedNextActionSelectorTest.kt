@@ -172,4 +172,190 @@ class UnifiedNextActionSelectorTest {
 
         assertEquals(listOf("parent-1"), result.rankedActions.map { it.task.id })
     }
+
+    @Test
+    fun `overtime mode keeps window-hidden tasks and imminent tomorrow-8am deadline beats stale overdue`() {
+        val lateNightMillis = LocalDate.of(2026, 12, 8)
+            .atTime(LocalTime.of(22, 48))
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+        val tomorrow8amMillis = LocalDate.of(2026, 12, 9)
+            .atTime(LocalTime.of(8, 0))
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+        val twoDaysAgoMillis = lateNightMillis - 48L * 3_600_000L
+
+        val staleOverdue = TaskEntity(
+            id = "stale-overdue",
+            title = "Old Overdue Task",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.DO_FIRST,
+            priority = Priority.HIGH,
+            deadlineDate = twoDaysAgoMillis,
+            timeWindow = com.neuroflow.app.domain.model.TaskTimeWindow.MORNING
+        )
+        val tomorrowMorning = TaskEntity(
+            id = "tomorrow-8am",
+            title = "Due Tomorrow 8 AM",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.DO_FIRST,
+            priority = Priority.HIGH,
+            deadlineDate = tomorrow8amMillis,
+            timeWindow = com.neuroflow.app.domain.model.TaskTimeWindow.MORNING
+        )
+        val todayEpoch = LocalDate.of(2026, 12, 8).toEpochDay()
+        val prefs = UserPreferences(overtimeEnabledEpochDay = todayEpoch)
+
+        val result = selector.selectNextActions(
+            allActiveTasks = listOf(staleOverdue, tomorrowMorning),
+            prefs = prefs,
+            snapshot = peakSnapshot().copy(usableEnergy = 35, phase = EnergyPhase.WIND_DOWN),
+            nowMillis = lateNightMillis,
+            zoneId = zone
+        )
+
+        assertEquals("tomorrow-8am", result.recommendedTask?.id)
+        assertEquals(2, result.rankedActions.size)
+    }
+
+    @Test
+    fun `goal task with remaining repetitions outscores unlinked peer`() {
+        val unlinked = TaskEntity(
+            id = "peer-1",
+            title = "Regular Task",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.SCHEDULE,
+            priority = Priority.MEDIUM
+        )
+        val goalRep = TaskEntity(
+            id = "goal-rep-1",
+            title = "Practice DSA",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.SCHEDULE,
+            priority = Priority.MEDIUM,
+            goalId = "goal-1",
+            targetRepetitions = 5,
+            completedRepetitions = 1
+        )
+
+        val result = selector.selectNextActions(
+            allActiveTasks = listOf(unlinked, goalRep),
+            prefs = UserPreferences(),
+            snapshot = peakSnapshot(),
+            nowMillis = nowMillis,
+            zoneId = zone
+        )
+
+        assertEquals("goal-rep-1", result.recommendedTask?.id)
+    }
+
+    @Test
+    fun `skipped move-to-tomorrow task manually brought back to today resurfaces in Next Task`() {
+        val lateNightMillis = java.time.Instant.parse("2026-04-06T22:50:00Z").toEpochMilli()
+        val skippedAt = lateNightMillis - 10 * 60_000L
+        val tomorrowStart = java.time.Instant.parse("2026-04-07T00:00:00Z").toEpochMilli()
+        val todayStart = java.time.Instant.parse("2026-04-06T00:00:00Z").toEpochMilli()
+
+        val broughtBackTask = TaskEntity(
+            id = "brought-back-1",
+            title = "Brought back from tomorrow",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.DO_FIRST,
+            priority = Priority.HIGH,
+            scheduledDate = todayStart,
+            isAutoScheduled = false,
+            updatedAt = lateNightMillis - 60_000L
+        )
+        val mlState = com.neuroflow.app.domain.ml.NextUpMlEngine.parseState("", lateNightMillis).copy(
+            taskCooldowns = mapOf(
+                broughtBackTask.id to com.neuroflow.app.domain.ml.TaskCooldownEntry(
+                    taskId = broughtBackTask.id,
+                    resurfaceAtMillis = tomorrowStart + 8 * 3_600_000L,
+                    reason = com.neuroflow.app.domain.ml.SkipReason.MOVE_TO_TOMORROW,
+                    skippedAtMillis = skippedAt,
+                    resurfaceLabel = "Tomorrow 8am"
+                )
+            )
+        )
+        val clearedState = com.neuroflow.app.domain.ml.NextUpMlEngine.clearTaskCooldown(mlState, broughtBackTask.id)
+        val prefs = UserPreferences(
+            nextUpMlStateJson = com.neuroflow.app.domain.ml.NextUpMlEngine.serializeState(clearedState)
+        )
+
+        val result = selector.selectNextActions(
+            allActiveTasks = listOf(broughtBackTask),
+            prefs = prefs,
+            snapshot = peakSnapshot(),
+            nowMillis = lateNightMillis,
+            zoneId = zone
+        )
+
+        assertEquals("brought-back-1", result.recommendedTask?.id)
+        assertEquals(0, result.filteredOutByWindowOrCooldownCount)
+    }
+
+    @Test
+    fun `when all tasks are skipped for low energy during overtime mode selector rotates to oldest-skipped task`() {
+        val lateNightMillis = java.time.Instant.parse("2026-04-06T22:50:00Z").toEpochMilli()
+        val task1 = TaskEntity(
+            id = "t1",
+            title = "Task 1",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.SCHEDULE,
+            priority = Priority.LOW
+        )
+        val task2 = TaskEntity(
+            id = "t2",
+            title = "Task 2",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.SCHEDULE,
+            priority = Priority.MEDIUM
+        )
+        val task3 = TaskEntity(
+            id = "t3",
+            title = "Task 3 (highest score, skipped last)",
+            estimatedDurationMinutes = 30,
+            quadrant = Quadrant.DO_FIRST,
+            priority = Priority.HIGH,
+            isFrog = true
+        )
+        val mlState = com.neuroflow.app.domain.ml.NextUpMlEngine.parseState("", lateNightMillis).copy(
+            taskCooldowns = mapOf(
+                task1.id to com.neuroflow.app.domain.ml.TaskCooldownEntry(
+                    taskId = task1.id,
+                    resurfaceAtMillis = lateNightMillis + 60 * 60_000L,
+                    reason = com.neuroflow.app.domain.ml.SkipReason.TOO_DRAINING,
+                    skippedAtMillis = lateNightMillis - 180_000L
+                ),
+                task2.id to com.neuroflow.app.domain.ml.TaskCooldownEntry(
+                    taskId = task2.id,
+                    resurfaceAtMillis = lateNightMillis + 45 * 60_000L,
+                    reason = com.neuroflow.app.domain.ml.SkipReason.TOO_DRAINING,
+                    skippedAtMillis = lateNightMillis - 120_000L
+                ),
+                task3.id to com.neuroflow.app.domain.ml.TaskCooldownEntry(
+                    taskId = task3.id,
+                    resurfaceAtMillis = lateNightMillis + 30 * 60_000L,
+                    reason = com.neuroflow.app.domain.ml.SkipReason.TOO_DRAINING,
+                    skippedAtMillis = lateNightMillis - 10_000L
+                )
+            )
+        )
+        val prefs = UserPreferences(
+            nextUpMlStateJson = com.neuroflow.app.domain.ml.NextUpMlEngine.serializeState(mlState),
+            overtimeEnabledEpochDay = LocalDate.of(2026, 4, 6).toEpochDay()
+        )
+
+        val result = selector.selectNextActions(
+            allActiveTasks = listOf(task1, task2, task3),
+            prefs = prefs,
+            snapshot = peakSnapshot(),
+            nowMillis = lateNightMillis,
+            zoneId = zone
+        )
+
+        assertEquals("t1", result.recommendedTask?.id)
+    }
 }

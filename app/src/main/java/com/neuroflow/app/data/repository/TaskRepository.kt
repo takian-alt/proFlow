@@ -79,21 +79,22 @@ class TaskRepository @Inject constructor(
     private val taskMicroStepDao: TaskMicroStepDao? = null,
     private val calendarSyncRepository: CalendarSyncRepository? = null,
     private val timeSessionDao: TimeSessionDao? = null,
-    private val focusSessionDao: FocusSessionDao? = null
+    private val focusSessionDao: FocusSessionDao? = null,
+    private val preferencesDataStore: com.neuroflow.app.data.local.UserPreferencesDataStore? = null
 ) {
     // Secondary constructors for tests or callers providing subsets of dependencies
     constructor(
         taskDao: TaskDao,
         hyperFocusManager: Lazy<HyperFocusManager>,
         workManager: WorkManager
-    ) : this(taskDao, hyperFocusManager, workManager, null, null, null, null)
+    ) : this(taskDao, hyperFocusManager, workManager, null, null, null, null, null)
 
     constructor(
         taskDao: TaskDao,
         hyperFocusManager: Lazy<HyperFocusManager>,
         workManager: WorkManager,
         taskMicroStepDao: TaskMicroStepDao?
-    ) : this(taskDao, hyperFocusManager, workManager, taskMicroStepDao, null, null, null)
+    ) : this(taskDao, hyperFocusManager, workManager, taskMicroStepDao, null, null, null, null)
 
     constructor(
         taskDao: TaskDao,
@@ -101,7 +102,7 @@ class TaskRepository @Inject constructor(
         workManager: WorkManager,
         taskMicroStepDao: TaskMicroStepDao?,
         calendarSyncRepository: CalendarSyncRepository?
-    ) : this(taskDao, hyperFocusManager, workManager, taskMicroStepDao, calendarSyncRepository, null, null)
+    ) : this(taskDao, hyperFocusManager, workManager, taskMicroStepDao, calendarSyncRepository, null, null, null)
 
     constructor(
         taskDao: TaskDao,
@@ -110,7 +111,7 @@ class TaskRepository @Inject constructor(
         taskMicroStepDao: TaskMicroStepDao?,
         calendarSyncRepository: CalendarSyncRepository?,
         timeSessionDao: TimeSessionDao?
-    ) : this(taskDao, hyperFocusManager, workManager, taskMicroStepDao, calendarSyncRepository, timeSessionDao, null)
+    ) : this(taskDao, hyperFocusManager, workManager, taskMicroStepDao, calendarSyncRepository, timeSessionDao, null, null)
 
     fun observeMicroSteps(taskId: String): Flow<List<TaskMicroStepEntity>> =
         taskMicroStepDao?.observeByTaskId(taskId) ?: flowOf(emptyList())
@@ -227,10 +228,11 @@ class TaskRepository @Inject constructor(
             )
         if ((!AutoSchedulingContracts.hasManualScheduleData(task) || isExpiredUnlocked) && task.status != TaskStatus.COMPLETED && !task.isAutoScheduled) {
             val todayEnd = startOfNextLocalDay(startOfLocalDay(nowMillis)) - 1
+            val imminentDeadlineThreshold = nowMillis + 18 * 3_600_000L
             val sDate = task.effectiveScheduledDateMillis()
             val dDate = task.resolveDeadlineEpochMillis()
             val isFutureOnly = (sDate != null && sDate > todayEnd) ||
-                (sDate == null && dDate != null && dDate > todayEnd)
+                (sDate == null && dDate != null && dDate > maxOf(todayEnd, imminentDeadlineThreshold))
             if (!isFutureOnly) {
                 enqueueAutoSchedulingRecheck()
             }
@@ -261,6 +263,19 @@ class TaskRepository @Inject constructor(
         val isSchedulerWrite = toWrite.isAutoScheduled &&
             toWrite.lastAutoScheduledAt != null &&
             toWrite.lastAutoScheduledAt != old?.lastAutoScheduledAt
+        val scheduleManuallyChanged = old != null && !isSchedulerWrite && (
+            old.scheduledDate != toWrite.scheduledDate ||
+                old.scheduledTime != toWrite.scheduledTime ||
+                old.habitDate != toWrite.habitDate
+            )
+        if (scheduleManuallyChanged && toWrite.status == TaskStatus.ACTIVE) {
+            val nowMillis = System.currentTimeMillis()
+            val todayEnd = startOfNextLocalDay(startOfLocalDay(nowMillis)) - 1L
+            val newEffectiveDate = toWrite.effectiveScheduledDateMillis()
+            if (newEffectiveDate == null || newEffectiveDate <= todayEnd) {
+                preferencesDataStore?.clearNextUpTaskCooldown(toWrite.id, nowMillis)
+            }
+        }
         val justUnlocked = old != null && old.isScheduleLocked && !toWrite.isScheduleLocked && toWrite.status == TaskStatus.ACTIVE
         if (old != null && !isSchedulerWrite && shouldTriggerReschedule(old, toWrite)) {
             enqueueAutoSchedulingRecheck(forceReplan = justUnlocked)
@@ -625,9 +640,40 @@ class TaskRepository @Inject constructor(
         }
         val shouldDeferRecurrenceToContinuation = hasActivePart2Continuation && task.recurrence != Recurrence.NONE
 
+        val targetReps = task.targetRepetitions.coerceAtLeast(1)
+        val nextReps = (task.completedRepetitions + 1).coerceAtMost(targetReps)
+        if (targetReps > 1 && nextReps < targetReps) {
+            val nextDate = if (task.recurrence != Recurrence.NONE) {
+                nextRecurringAnchorAfter(
+                    recurrence = task.recurrence,
+                    customDays = task.recurrenceIntervalDays,
+                    currentAnchor = task.habitDate ?: task.scheduledDate ?: now,
+                    now = now
+                ).let { startOfLocalDay(it) }
+            } else {
+                startOfNextLocalDay(startOfLocalDay(now))
+            }
+            val incrementedTask = task.copy(
+                completedRepetitions = nextReps,
+                status = TaskStatus.ACTIVE,
+                isHabitual = task.isHabitual || task.recurrence != Recurrence.NONE,
+                habitStreak = task.habitStreak + 1,
+                scheduledDate = nextDate,
+                scheduledTime = null,
+                habitDate = if (task.recurrence != Recurrence.NONE) nextDate else task.habitDate,
+                isAutoScheduled = false,
+                plannedBlockMinutes = 0,
+                updatedAt = now
+            )
+            update(incrementedTask)
+            enqueueAutoSchedulingRecheck()
+            return null
+        }
+
         val completedTask = task.copy(
             status = TaskStatus.COMPLETED,
             completedAt = task.completedAt ?: now,
+            completedRepetitions = if (targetReps > 1) targetReps else task.completedRepetitions,
             isHabitual = task.recurrence != Recurrence.NONE,
             habitStreak = if (task.recurrence != Recurrence.NONE && !shouldDeferRecurrenceToContinuation) task.habitStreak + 1 else task.habitStreak,
             updatedAt = now

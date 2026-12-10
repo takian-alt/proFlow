@@ -115,6 +115,8 @@ class UnifiedNextActionSelector @Inject constructor() {
         )
 
         val activeContext = WorkContextPreset.fromName(prefs.activeWorkContextPreset)
+        val todayEpochDay = java.time.Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate().toEpochDay()
+        val isOvertimeActive = prefs.overtimeEnabledEpochDay == todayEpochDay
         val availableEnergy = (snapshot?.usableEnergy ?: 70).coerceIn(0, 100)
         val phase = snapshot?.phase ?: EnergyPhase.REBOUND
         val contextSnapshot = MlContextSnapshot(
@@ -125,6 +127,7 @@ class UnifiedNextActionSelector @Inject constructor() {
         var filteredByContext = 0
         var filteredByWindowOrCooldown = 0
         val evaluated = mutableListOf<RankedNextAction>()
+        val windowFallbackEvaluated = mutableListOf<RankedNextAction>()
 
         for (task in schedulableCandidates) {
             val scheduledStart = task.resolveScheduledEpochMillis(nowMillis)
@@ -154,13 +157,11 @@ class UnifiedNextActionSelector @Inject constructor() {
                 filteredByContext++
                 continue
             }
-            if (eval.isHiddenByWindowOrCooldown && !isPinned) {
-                filteredByWindowOrCooldown++
-                continue
-            }
 
+            val isMoveToTomorrow = eval.cooldownReason == com.neuroflow.app.domain.ml.SkipReason.MOVE_TO_TOMORROW
+            val isHiddenNonOverride = eval.isHiddenByWindowOrCooldown && !isPinned
             val isScheduledToday = scheduledStart != null || task.effectiveScheduledDateMillis() != null
-            val score = computeUnifiedScore(
+            val baseScore = computeUnifiedScore(
                 task = task,
                 eval = eval,
                 prefs = prefs,
@@ -172,9 +173,9 @@ class UnifiedNextActionSelector @Inject constructor() {
                 nowMillis = nowMillis
             )
             val doorway = eval.recommend2mStarter || (isRescuePreset && plannedMins >= 15)
-            evaluated += RankedNextAction(
+            val candidateAction = RankedNextAction(
                 task = task,
-                score = score,
+                score = if (isHiddenNonOverride) baseScore - 8.0 else baseScore,
                 mlEvaluation = eval,
                 recommendTwoMinuteDoorway = doorway,
                 reasonSummary = eval.reasonSummary.orEmpty().ifBlank {
@@ -186,14 +187,37 @@ class UnifiedNextActionSelector @Inject constructor() {
                     }
                 }
             )
+
+            if (isHiddenNonOverride) {
+                filteredByWindowOrCooldown++
+                if (isOvertimeActive && !eval.isHiddenByCooldown && !isMoveToTomorrow) {
+                    evaluated += candidateAction
+                } else {
+                    windowFallbackEvaluated += candidateAction
+                }
+                continue
+            }
+
+            evaluated += candidateAction
         }
 
-        val sorted = evaluated.sortedWith(
-            compareByDescending<RankedNextAction> { it.score }
-                .thenByDescending { it.task.isFrog }
-                .thenBy { it.task.priority.ordinal }
-                .thenBy { it.task.id }
-        )
+        val sorted = if (evaluated.isNotEmpty()) {
+            evaluated.sortedWith(
+                compareByDescending<RankedNextAction> { it.score }
+                    .thenByDescending { it.task.isFrog }
+                    .thenBy { it.task.priority.ordinal }
+                    .thenBy { it.task.id }
+            )
+        } else {
+            windowFallbackEvaluated.sortedWith(
+                compareBy<RankedNextAction> { it.mlEvaluation.isHiddenByCooldown }
+                    .thenBy { it.mlEvaluation.cooldownSkippedAtMillis ?: 0L }
+                    .thenByDescending { it.score }
+                    .thenByDescending { it.task.isFrog }
+                    .thenBy { it.task.priority.ordinal }
+                    .thenBy { it.task.id }
+            )
+        }
 
         return UnifiedNextActionResult(
             rankedActions = sorted,
@@ -281,6 +305,12 @@ class UnifiedNextActionSelector @Inject constructor() {
             score += 6.0 * prefs.weightPlanBoost
         }
         if (task.isFrog) score += 16.0 * prefs.weightFrogBonus
+        if (!task.goalId.isNullOrBlank()) {
+            score += 10.0
+            if (task.hasRemainingRepetitions()) {
+                score += 5.0
+            }
+        }
 
         score += when (task.quadrant) {
             Quadrant.DO_FIRST -> 14.0
@@ -299,10 +329,13 @@ class UnifiedNextActionSelector @Inject constructor() {
         if (deadline != null) {
             val hoursUntilDue = (deadline - nowMillis) / 3_600_000.0
             val urgencyPoints = when {
-                hoursUntilDue <= 0.0 -> 24.0
-                hoursUntilDue <= 6.0 -> 18.0
-                hoursUntilDue <= 24.0 -> 12.0
-                hoursUntilDue <= 72.0 -> 5.0
+                hoursUntilDue > 0.0 && hoursUntilDue <= 6.0 -> 28.0
+                hoursUntilDue > 6.0 && hoursUntilDue <= 14.0 -> 24.0
+                hoursUntilDue in -12.0..0.0 -> 21.0
+                hoursUntilDue in -36.0..-12.0 -> 16.0
+                hoursUntilDue < -36.0 -> 13.0
+                hoursUntilDue <= 24.0 -> 14.0
+                hoursUntilDue <= 72.0 -> 6.0
                 else -> 0.0
             }
             score += urgencyPoints * prefs.weightDeadlineUrgency

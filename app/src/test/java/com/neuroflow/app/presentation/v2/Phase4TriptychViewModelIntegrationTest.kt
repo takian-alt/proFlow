@@ -650,6 +650,7 @@ class Phase4TriptychViewModelIntegrationTest : StringSpec({
             val sessionRepo = mockk<SessionRepository>(relaxed = true)
             val woopRepo = mockk<WoopRepository>(relaxed = true)
             val prefsDataStore = mockk<UserPreferencesDataStore>(relaxed = true)
+            val prefsLock = Any()
             var currentPrefs = UserPreferences(totalFocusMinutes = 0, totalTasksCompleted = 0)
 
             coEvery { taskRepo.getById("focus-sprint-1") } returns task
@@ -657,8 +658,10 @@ class Phase4TriptychViewModelIntegrationTest : StringSpec({
             every { prefsDataStore.preferencesFlow } returns MutableStateFlow(currentPrefs)
             coEvery { prefsDataStore.updatePreferences(any()) } coAnswers {
                 val block = firstArg<(UserPreferences) -> UserPreferences>()
-                currentPrefs = block(currentPrefs)
-                currentPrefs
+                synchronized(prefsLock) {
+                    currentPrefs = block(currentPrefs)
+                    currentPrefs
+                }
             }
 
             val viewModel = FocusViewModelV2(

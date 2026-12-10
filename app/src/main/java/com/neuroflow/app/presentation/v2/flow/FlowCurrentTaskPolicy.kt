@@ -195,10 +195,10 @@ object FlowCurrentTaskPolicy {
                 }
             }
             val fallbackComparator = compareBy<TaskEntity> {
-                mlEvaluationsByTaskId[it.id]?.isHiddenByCooldown != true
+                mlEvaluationsByTaskId[it.id]?.isHiddenByCooldown == true
             }
-                .thenBy { mlEvaluationsByTaskId[it.id]?.resurfaceAtMillis ?: Long.MAX_VALUE }
                 .thenBy { mlEvaluationsByTaskId[it.id]?.cooldownSkippedAtMillis ?: 0L }
+                .thenBy { mlEvaluationsByTaskId[it.id]?.resurfaceAtMillis ?: Long.MAX_VALUE }
                 .thenByDescending { unifiedScoresByTaskId[it.id] ?: 0.0 }
 
             val fallbackPool = tagFilteredQueue.filter(isEligibleFallback).ifEmpty {

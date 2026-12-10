@@ -238,7 +238,8 @@ class FlowViewModelV2 @Inject constructor(
     private val clockTicker: com.neuroflow.app.domain.time.ClockTicker? = null,
     private val eventReminderRepository: EventReminderRepository? = null,
     private val goalRepository: GoalRepository? = null,
-    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null
+    private val flowPresetRepository: com.neuroflow.app.domain.flow.FlowPresetRepository? = null,
+    private val decisionLogStore: com.neuroflow.app.domain.ml.NextUpDecisionLogStore? = null
 ) : ViewModel() {
 
     private val _dismissedZeroGuilt = MutableStateFlow(false)
@@ -1352,7 +1353,11 @@ class FlowViewModelV2 @Inject constructor(
             val now = nowProvider()
             val tomorrowStart = com.neuroflow.app.data.local.entity.startOfNextLocalDay(startOfLocalDay(now))
             val heavyToday = uiState.value.activeTasks.filter { task ->
-                task.energyLevel == EnergyLevel.HIGH && !task.isFrog && task.status == TaskStatus.ACTIVE
+                task.status == TaskStatus.ACTIVE &&
+                    task.isSchedulableUserTask() &&
+                    !task.isFrog &&
+                    (task.energyLevel == EnergyLevel.HIGH ||
+                        com.neuroflow.app.domain.scheduler.TaskBlockPlan.plannedMinutes(task) >= 45)
             }.take(3)
             heavyToday.forEach { task ->
                 taskRepository.update(
@@ -2392,6 +2397,15 @@ class FlowViewModelV2 @Inject constructor(
                 contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs)
             )
             preferencesDataStore.saveNextUpMlStateJson(NextUpMlEngine.serializeState(updatedMlState))
+            logDecisionSnapshot(
+                task = task,
+                mlState = currentMlState,
+                outcome = "SKIP_${reason.name}",
+                currentUi = currentUi,
+                prefs = prefs,
+                nowMillis = now,
+                zone = zone
+            )
 
             // Bidirectional ML bridge (Next Up -> Plan Schedule Feedback):
             // Share overlapping time, energy, and place skip signals with SchedulingFeedbackStore.
@@ -2478,6 +2492,23 @@ class FlowViewModelV2 @Inject constructor(
     fun bringBackSkippedTask(task: TaskEntity) {
         viewModelScope.launch {
             val now = nowProvider()
+            val todayStart = startOfLocalDay(now)
+            val endOfTodayMillis = com.neuroflow.app.data.local.entity.startOfNextLocalDay(todayStart) - 1L
+            val effectiveDate = task.effectiveScheduledDateMillis()
+            if (effectiveDate != null && effectiveDate > endOfTodayMillis) {
+                val broughtToToday = task.copy(
+                    scheduledDate = todayStart,
+                    scheduledTime = null,
+                    isAutoScheduled = false,
+                    habitDate = if (task.recurrence != com.neuroflow.app.domain.model.Recurrence.NONE) todayStart else task.habitDate,
+                    updatedAt = now
+                )
+                taskRepository.update(broughtToToday)
+                calendarSyncRepository?.handleTaskStateChanged(broughtToToday)
+                if (broughtToToday.quadrant != Quadrant.ELIMINATE && broughtToToday.status == TaskStatus.ACTIVE) {
+                    context?.let { AutonomyNudgeEngine.scheduleNudge(it, broughtToToday) }
+                }
+            }
             val prefs = preferencesDataStore.preferencesFlow.first()
             val currentMlState = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, now)
             val updatedMlState = NextUpMlEngine.clearTaskCooldown(currentMlState, task.id)
@@ -2598,7 +2629,53 @@ class FlowViewModelV2 @Inject constructor(
                     schedulingRejectionsJson = updatedSchedulingJson
                 )
             }
+            logDecisionSnapshot(
+                task = task,
+                mlState = NextUpMlEngine.parseState(prefs.nextUpMlStateJson, now),
+                outcome = "COMPLETED",
+                currentUi = currentUi,
+                prefs = prefs,
+                nowMillis = now,
+                zone = zone
+            )
         }
+    }
+
+    private suspend fun logDecisionSnapshot(
+        task: TaskEntity,
+        mlState: com.neuroflow.app.domain.ml.NextUpMlState,
+        outcome: String,
+        currentUi: FlowUiStateV2,
+        prefs: UserPreferences,
+        nowMillis: Long,
+        zone: ZoneId
+    ) {
+        val store = decisionLogStore ?: return
+        val phase = currentUi.circadianSummary?.currentSnapshot?.phase
+            ?: com.neuroflow.app.domain.service.EnergyPhase.PEAK
+        val availableEnergy = currentUi.energyUi?.availableEnergy ?: 60
+        val fatigueScore = (currentUi.fatigueScoresByTaskId[task.id]?.fatigueIndex ?: 0.30) * 100.0
+        val targetDeep = prefs.dailyDeepWorkTargetMinutes.coerceAtLeast(60).toDouble()
+        val remainingBudget = currentUi.circadianEnergySummary?.cognitiveBudgetMinutesRemaining
+        val dayProgressRatio = if (remainingBudget != null) {
+            ((targetDeep - remainingBudget.toDouble()) / targetDeep).coerceIn(0.0, 1.0)
+        } else 0.0
+        val line = NextUpMlEngine.buildDecisionSnapshotJson(
+            task = task,
+            mlState = mlState,
+            outcome = outcome,
+            availableEnergy = availableEnergy,
+            phase = phase,
+            fatigueScore = fatigueScore,
+            dayProgressRatio = dayProgressRatio,
+            moodJson = prefs.dailyWillpowerMoodJson,
+            nowMillis = nowMillis,
+            zoneId = zone,
+            contextSnapshot = buildLiveMlContextSnapshot(currentUi, prefs),
+            isOvertimeActive = currentUi.isOvertimeActive,
+            evaluation = currentUi.mlEvaluationsByTaskId[task.id]
+        )
+        store.appendLine(line)
     }
 
     fun undoCompleteTask() {
@@ -2865,6 +2942,12 @@ class FlowViewModelV2 @Inject constructor(
                 enabled = !currentlyActive,
                 epochDay = todayEpochDay
             )
+            if (!currentlyActive) {
+                _eveningShutdownDismissed.value = false
+                if (prefs.eveningShutdownCycleKey != 0L) {
+                    preferencesDataStore.setEveningShutdownCycleKey(0L)
+                }
+            }
             _lastActionMessage.value = if (currentlyActive) {
                 "Overtime Mode turned off. Evening wind-down pacing restored."
             } else {

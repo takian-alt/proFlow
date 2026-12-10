@@ -185,6 +185,7 @@ fun SmartTaskComposerSheetV2(
     var userWorkContextOverride by remember(existingTask) { mutableStateOf<TaskWorkContext?>(null) }
     var description by remember(existingTask) { mutableStateOf(existingTask?.description ?: "") }
     var selectedGoalId by remember(existingTask) { mutableStateOf(existingTask?.goalId) }
+    var targetRepetitions by remember(existingTask) { mutableIntStateOf((existingTask?.targetRepetitions ?: 1).coerceAtLeast(1)) }
     var selectedDependencyIds by remember(existingTask) {
         mutableStateOf(DependencyGraphResolver.parseIdCsv(existingTask?.dependsOnTaskIds.orEmpty()).toSet())
     }
@@ -521,6 +522,8 @@ fun SmartTaskComposerSheetV2(
                 timeWindow = effectiveTimeWindow,
                 workContext = effectiveWorkContext,
                 schedulingCategory = if (effectiveTags != existingTask.tags) null else existingTask.schedulingCategory,
+                targetRepetitions = targetRepetitions,
+                completedRepetitions = existingTask.completedRepetitions.coerceAtMost(targetRepetitions),
                 updatedAt = System.currentTimeMillis()
             )
         } else {
@@ -553,7 +556,9 @@ fun SmartTaskComposerSheetV2(
                 isAnxietyTask = isAnxietyTask,
                 isPublicCommitment = isPublicCommitment,
                 timeWindow = effectiveTimeWindow,
-                workContext = effectiveWorkContext
+                workContext = effectiveWorkContext,
+                targetRepetitions = targetRepetitions,
+                completedRepetitions = 0
             )
         }
         onSave(taskToSave)
@@ -1095,7 +1100,10 @@ fun SmartTaskComposerSheetV2(
                             onSelectTimeWindow = { userTimeWindowOverride = it },
                             effectiveWorkContext = effectiveWorkContext,
                             inferredAutoContext = inferredAutoContext,
-                            onSelectWorkContext = { userWorkContextOverride = it }
+                            onSelectWorkContext = { userWorkContextOverride = it },
+                            targetRepetitions = targetRepetitions,
+                            completedRepetitions = existingTask?.completedRepetitions ?: 0,
+                            onTargetRepetitionsChange = { targetRepetitions = it.coerceIn(1, 100) }
                         )
                     }
                 }

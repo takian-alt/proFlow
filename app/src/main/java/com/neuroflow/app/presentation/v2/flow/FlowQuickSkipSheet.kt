@@ -71,6 +71,7 @@ fun FlowQuickSkipSheet(
     task: TaskEntity,
     mlSignalCount: Int,
     mlConfidencePercent: Int,
+    taskFitPercent: Int? = null,
     onSelectReason: (SkipReason, Boolean) -> Unit,
     onDoorway2mStart: ((TaskEntity) -> Unit)? = null,
     onResetMl: (() -> Unit)? = null,
@@ -142,7 +143,11 @@ fun FlowQuickSkipSheet(
                     border = BorderStroke(0.75.dp, NeuroFlowPaletteV2.ReboundCyan.copy(alpha = 0.35f))
                 ) {
                     Text(
-                        text = "$mlSignalCount signals · $mlConfidencePercent% fit",
+                        text = if (taskFitPercent != null) {
+                            "$mlSignalCount signals · $taskFitPercent% task fit · $mlConfidencePercent% trained"
+                        } else {
+                            "$mlSignalCount signals · $mlConfidencePercent% trained"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"

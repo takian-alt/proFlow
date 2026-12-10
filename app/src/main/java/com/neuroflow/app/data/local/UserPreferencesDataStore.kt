@@ -2098,6 +2098,16 @@ class UserPreferencesDataStore @Inject constructor(
         }
     }
 
+    suspend fun clearNextUpTaskCooldown(taskId: String, nowMillis: Long = System.currentTimeMillis()) {
+        updatePreferences { prefs ->
+            if (prefs.nextUpMlStateJson.isBlank()) return@updatePreferences prefs
+            val state = com.neuroflow.app.domain.ml.NextUpMlEngine.parseState(prefs.nextUpMlStateJson, nowMillis)
+            if (!state.taskCooldowns.containsKey(taskId)) return@updatePreferences prefs
+            val updated = com.neuroflow.app.domain.ml.NextUpMlEngine.clearTaskCooldown(state, taskId)
+            prefs.copy(nextUpMlStateJson = com.neuroflow.app.domain.ml.NextUpMlEngine.serializeState(updated))
+        }
+    }
+
     suspend fun saveDailyWillpowerMoodJson(json: String) {
         updatePreferences { prefs ->
             prefs.copy(dailyWillpowerMoodJson = json)
