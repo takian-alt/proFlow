@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +39,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -234,6 +238,17 @@ fun NeuroFlowAppV2(
         val smartAssistantViewModel: SmartAssistantViewModel = hiltViewModel()
         val flowState by flowViewModel.uiState.collectAsState()
         val assistantState by smartAssistantViewModel.uiState.collectAsState()
+
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    smartAssistantViewModel.refreshOvernightSleepDetection()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
 
         LaunchedEffect(assistantState.toastMessage) {
             val msg = assistantState.toastMessage
@@ -769,6 +784,72 @@ fun NeuroFlowAppV2(
                         },
                         onDismissGapCatchUp = { guess, isEvening ->
                             smartAssistantViewModel.dismissGapPromptTemporarily(guess.gapStartMillis, isEvening)
+                        },
+                        onStartUrgentTaskFocus = { proposal ->
+                            smartAssistantViewModel.actOnUrgentTask(proposal)
+                            val targetId = proposal.task?.id
+                            if (!targetId.isNullOrBlank()) {
+                                navController.navigate("focus_v2/${android.net.Uri.encode(targetId)}") {
+                                    launchSingleTop = true
+                                }
+                            } else if (currentRoute != NavHubsV2.Flow.route) {
+                                navController.navigate(NavHubsV2.Flow.route) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        },
+                        onCompleteUrgentTask = { taskId ->
+                            smartAssistantViewModel.completeTaskFromPopup(taskId)
+                        },
+                        onRescheduleUrgentTask = { taskId ->
+                            smartAssistantViewModel.rescheduleTaskFromPopup(taskId, deltaMinutes = 60)
+                        },
+                        onSnoozeUrgentTask = { proposal ->
+                            smartAssistantViewModel.snoozeUrgentTaskPopup(proposal)
+                        },
+                        onActDeferredAlert = { alert ->
+                            smartAssistantViewModel.actOnDeferredAlert(alert)
+                            when (alert.category) {
+                                com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                                com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE,
+                                com.neuroflow.app.domain.assistant.PopupCategory.STREAK_RISK -> {
+                                    val taskId = alert.actionPayload.ifBlank { alert.itemId }
+                                    if (taskId.isNotBlank() && !taskId.startsWith("streak_")) {
+                                        navController.navigate("focus_v2/${android.net.Uri.encode(taskId)}") {
+                                            launchSingleTop = true
+                                        }
+                                    } else if (currentRoute != NavHubsV2.Flow.route) {
+                                        navController.navigate(NavHubsV2.Flow.route) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
+                                com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                                com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY -> {
+                                    val breakMins = alert.actionPayload.toIntOrNull()?.coerceIn(5, 30) ?: 10
+                                    smartAssistantViewModel.startBreakTimer(breakMins)
+                                }
+                                com.neuroflow.app.domain.assistant.PopupCategory.EVENT_REMINDER -> {
+                                    if (currentRoute != NavHubsV2.Plan.route) {
+                                        navController.navigate(NavHubsV2.Plan.route) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        },
+                        onDismissDeferredAlert = { alert ->
+                            smartAssistantViewModel.dismissDeferredAlert(alert)
+                        },
+                        onClearDeferredAlerts = {
+                            smartAssistantViewModel.clearAllDeferredAlerts()
+                        },
+                        onAcceptSleepScheduleShift = { proposal ->
+                            smartAssistantViewModel.acceptSleepScheduleShift(proposal)
+                        },
+                        onDismissSleepScheduleShift = {
+                            smartAssistantViewModel.dismissSleepScheduleShift()
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)

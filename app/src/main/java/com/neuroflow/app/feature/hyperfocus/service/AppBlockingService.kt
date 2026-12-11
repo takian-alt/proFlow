@@ -36,12 +36,18 @@ class AppBlockingService : AccessibilityService() {
     @Inject lateinit var hyperFocusManager: HyperFocusManager
     // An AccessibilityService cannot take constructor injection, so the exemption source is a field.
     @Inject lateinit var systemExempt: SystemExempt
+    @Inject lateinit var userPreferencesDataStore: com.neuroflow.app.data.local.UserPreferencesDataStore
 
     private val heartbeatScope = CoroutineScope(Dispatchers.IO)
     private var lastBlockedPackage: String? = null
     private var lastBlockTime: Long = 0
     @Volatile private var lastSeenForegroundPackage: String? = null
     @Volatile private var cachedPrefs: HyperFocusPreferences = HyperFocusPreferences()
+    @Volatile private var cachedDistractionGuardEnabled: Boolean = true
+    @Volatile private var cachedDistractingPackages: Set<String> =
+        com.neuroflow.app.domain.service.BehavioralSupportService.DEFAULT_DISTRACTING_PACKAGES
+    private var lastDistractionCheckPkg: String? = null
+    private var lastDistractionCheckAtMillis: Long = 0L
 
     companion object {
         private const val TAG = "AppBlockingService"
@@ -160,6 +166,24 @@ class AppBlockingService : AccessibilityService() {
         val className = event.className?.toString()
         val eventSnapshot = buildEventSnapshot(event, className)
         checkAndBlockApp(pkg, className, eventSnapshot)
+        maybeNotifyDistractionGuard(pkg)
+    }
+
+    private fun maybeNotifyDistractionGuard(pkg: String) {
+        if (pkg == BuildConfig.APPLICATION_ID) return
+        if (cachedPrefs.isActive) return
+        if (!cachedDistractionGuardEnabled) return
+        if (pkg !in cachedDistractingPackages) return
+        val now = System.currentTimeMillis()
+        if (pkg == lastDistractionCheckPkg && (now - lastDistractionCheckAtMillis) < 30_000L) return
+        lastDistractionCheckPkg = pkg
+        lastDistractionCheckAtMillis = now
+        runCatching {
+            com.neuroflow.app.worker.DistractionGuardWorker.runImmediateCheck(
+                context = applicationContext,
+                foregroundPkgHint = pkg
+            )
+        }
     }
 
     override fun onInterrupt() {
@@ -200,6 +224,14 @@ class AppBlockingService : AccessibilityService() {
         heartbeatScope.launch {
             hyperFocusDataStore.flow.collect { prefs ->
                 cachedPrefs = prefs
+            }
+        }
+        heartbeatScope.launch {
+            userPreferencesDataStore.preferencesFlow.collect { userPrefs ->
+                cachedDistractionGuardEnabled = userPrefs.distractionGuardEnabled
+                cachedDistractingPackages = userPrefs.distractingPackages.ifEmpty {
+                    com.neuroflow.app.domain.service.BehavioralSupportService.DEFAULT_DISTRACTING_PACKAGES
+                }
             }
         }
 
@@ -396,14 +428,7 @@ class AppBlockingService : AccessibilityService() {
     }
 
     private fun getForegroundAppFromUsageStats(): String? {
-        return try {
-            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
-            val now = System.currentTimeMillis()
-            usm?.queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_BEST, now - 2000L, now)
-                ?.maxByOrNull { it.lastTimeUsed }?.packageName
-        } catch (e: Exception) {
-            null
-        }
+        return com.neuroflow.app.data.usage.UsageTimelineAnalyzer.resolveCurrentForegroundPackage(this)
     }
 
     override fun onDestroy() {

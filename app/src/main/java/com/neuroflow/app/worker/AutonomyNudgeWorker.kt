@@ -34,14 +34,13 @@ class AutonomyNudgeWorker @AssistedInject constructor(
         val prefs = preferencesDataStore.preferencesFlow.first()
         if (!prefs.autonomyNudgeNotificationsEnabled) return Result.success()
 
-        // Never interrupt an active Focus session or Flow Chain transition
+        val taskId = inputData.getString("taskId") ?: return Result.success()
+        val inputRetryCount = inputData.getInt("retryCount", 0).coerceAtLeast(0)
+
+        // Never interrupt an active Focus session or Flow Chain transition — enqueue for immediate post-Focus flush!
         val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
         val inFlowChain = com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
-        if ((activeFocus != null && !activeFocus.isPaused) || inFlowChain) {
-            return Result.success()
-        }
-
-        val taskId = inputData.getString("taskId") ?: return Result.success()
+        val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) || inFlowChain
 
         return try {
             val task = taskRepository.getById(taskId)
@@ -100,20 +99,70 @@ class AutonomyNudgeWorker @AssistedInject constructor(
                 return Result.success()
             }
 
-            val notificationId = taskId.hashCode()
+            val minsUntilDue = dueAt?.let { (it - now) / 60_000L }
+            val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE,
+                itemId = task.id,
+                nowMillis = now,
+                minutesUntilDeadline = minsUntilDue,
+                isFrog = task.isFrog,
+                priority = task.priority,
+                explicitRetryCount = inputRetryCount,
+                taskPostponeCount = task.postponeCount
+            )
 
-            // "I'm not ready yet" — re-enqueue via BroadcastReceiver (no app open needed)
+            val escalatedTitle = when {
+                assessment.retryCount >= 2 -> "Break the stall (${assessment.retryCount + 1}×): ${task.title}"
+                assessment.retryCount == 1 -> "Still waiting on you: ${task.title}"
+                else -> appContext.getString(R.string.autonomy_nudge_title)
+            }
+            val escalatedBody = if (assessment.retryCount >= 1) {
+                "\"${task.title}\" has been put off ${assessment.retryCount}× today (${assessment.primaryReasonTag}). Tap 2m Micro-Start to break resistance right now."
+            } else {
+                appContext.getString(R.string.autonomy_nudge_bigtext_task_pending, task.title) + "\n" +
+                    appContext.getString(R.string.autonomy_nudge_bigtext_not_ready) + "\n" +
+                    appContext.getString(R.string.autonomy_nudge_bigtext_woop)
+            }
+
+            if (isFocusRunning) {
+                preferencesDataStore.enqueueDeferredPopupAlert(
+                    com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                        category = com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE,
+                        itemId = task.id,
+                        title = escalatedTitle,
+                        message = escalatedBody,
+                        urgencyScore = assessment.score,
+                        retryCount = assessment.retryCount,
+                        primaryActionLabel = "2m Micro-Start",
+                        actionPayload = task.id
+                    ),
+                    nowMillis = now
+                )
+                return Result.success()
+            }
+
+            val notificationId = taskId.hashCode()
+            val snoozeMins = assessment.suggestedSnoozeMinutes
+
+            // Escalated compressed snooze — tracks retryCount and tightens interval
             val notReadyPendingIntent = PendingIntent.getBroadcast(
                 appContext,
                 notificationId + 1,
-                Intent(appContext, NudgeSnoozeReceiver::class.java).apply {
-                    putExtra("taskId", taskId)
-                    putExtra("notificationId", notificationId)
+                Intent(appContext, com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java).apply {
+                    action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_ESCALATED_SNOOZE_TASK
+                    putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_TASK_ID, taskId)
+                    putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                    putExtra(
+                        com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_POPUP_CATEGORY,
+                        com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE.key
+                    )
+                    putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_SNOOZE_MINUTES, snoozeMins)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // "I'm avoiding it" — open MainActivity with WOOP_REFLECT action
+            // "WOOP Unblock" — open MainActivity with WOOP_REFLECT action
             val woopReflectPendingIntent = PendingIntent.getActivity(
                 appContext,
                 notificationId + 2,
@@ -129,6 +178,7 @@ class AutonomyNudgeWorker @AssistedInject constructor(
             val contentIntent = Intent(appContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_FOCUS"
                 putExtra("taskId", taskId)
+                putExtra("notificationId", notificationId)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
             val contentPendingIntent = PendingIntent.getActivity(
@@ -138,31 +188,30 @@ class AutonomyNudgeWorker @AssistedInject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val channelId = NotificationSoundManager.ensureChannelForCategory(
+            val channelId = NotificationSoundManager.resolveChannelForAssessment(
                 appContext,
                 prefs,
-                NotificationCategory.FOCUS
+                NotificationCategory.FOCUS,
+                assessment
             )
             val builder = NotificationCompat.Builder(appContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(appContext.getString(R.string.autonomy_nudge_title))
-                .setContentText(appContext.getString(R.string.autonomy_nudge_summary))
-                .setStyle(
-                    NotificationCompat.BigTextStyle().bigText(
-                        appContext.getString(R.string.autonomy_nudge_bigtext_task_pending, task.title) + "\n" +
-                            appContext.getString(R.string.autonomy_nudge_bigtext_not_ready) + "\n" +
-                            appContext.getString(R.string.autonomy_nudge_bigtext_woop)
-                    )
+                .setContentTitle(escalatedTitle)
+                .setContentText(
+                    if (assessment.retryCount >= 1) escalatedBody else appContext.getString(R.string.autonomy_nudge_summary)
                 )
+                .setStyle(NotificationCompat.BigTextStyle().bigText(escalatedBody))
                 .setAutoCancel(true)
                 .setContentIntent(contentPendingIntent)
-                .addAction(0, appContext.getString(R.string.autonomy_nudge_action_not_ready), notReadyPendingIntent)
+                .addAction(android.R.drawable.ic_media_play, "2m Micro-Start", contentPendingIntent)
+                .addAction(0, "Snooze ${snoozeMins}m", notReadyPendingIntent)
                 .addAction(0, appContext.getString(R.string.autonomy_nudge_action_woop), woopReflectPendingIntent)
-            val notification = NotificationSoundManager.applyAlertStyle(
+            val notification = NotificationSoundManager.applyEscalatedAlertStyle(
                 builder,
                 appContext,
                 prefs,
-                NotificationCategory.FOCUS
+                NotificationCategory.FOCUS,
+                assessment
             ).build()
 
             NotificationManagerCompat.from(appContext).apply {

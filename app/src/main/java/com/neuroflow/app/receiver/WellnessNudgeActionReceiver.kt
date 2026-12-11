@@ -37,9 +37,16 @@ class WellnessNudgeActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val now = System.currentTimeMillis()
                 when (action) {
                     ACTION_LOG_HYDRATION -> {
                         preferencesDataStore.recordHydrationDrink()
+                        preferencesDataStore.recordPopupInteraction(
+                            category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+                            itemId = "hydration",
+                            outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                            nowMillis = now
+                        )
                     }
                     ACTION_LOG_REST_BREAK -> {
                         val durationMinutes = intent.getIntExtra(EXTRA_DURATION_MINUTES, 10)
@@ -48,14 +55,31 @@ class WellnessNudgeActionReceiver : BroadcastReceiver() {
                             durationMinutes = durationMinutes,
                             source = RestBreakSource.MANUAL_CONFIRM
                         )
+                        preferencesDataStore.recordPopupInteraction(
+                            category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                            itemId = "rest_break",
+                            outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                            nowMillis = now
+                        )
                     }
                     ACTION_SNOOZE_45M -> {
+                        val snoozeMinutes = intent.getIntExtra(
+                            EXTRA_SNOOZE_MINUTES,
+                            ProactiveWellnessNotificationService.DEFAULT_SNOOZE_FOLLOWUP_MINUTES.toInt()
+                        ).coerceIn(10, 60)
                         preferencesDataStore.snoozeEnergyBoosterNudge(
-                            snoozeMinutes = ProactiveWellnessNotificationService.DEFAULT_SNOOZE_FOLLOWUP_MINUTES.toInt()
+                            snoozeMinutes = snoozeMinutes
+                        )
+                        preferencesDataStore.recordPopupInteraction(
+                            category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+                            itemId = "wellness_nudge",
+                            outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+                            nowMillis = now,
+                            snoozeUntilMillis = now + snoozeMinutes * 60_000L
                         )
                         ProactiveWellnessNotificationService.scheduleFollowUpWork(
                             context = context,
-                            delayMinutes = ProactiveWellnessNotificationService.DEFAULT_SNOOZE_FOLLOWUP_MINUTES
+                            delayMinutes = snoozeMinutes.toLong()
                         )
                     }
                 }
@@ -71,5 +95,6 @@ class WellnessNudgeActionReceiver : BroadcastReceiver() {
         const val ACTION_SNOOZE_45M = "com.neuroflow.app.action.WELLNESS_SNOOZE_45M"
         const val EXTRA_NOTIFICATION_ID = "notificationId"
         const val EXTRA_DURATION_MINUTES = "durationMinutes"
+        const val EXTRA_SNOOZE_MINUTES = "snoozeMinutes"
     }
 }

@@ -87,22 +87,53 @@ interface BehavioralSupportService {
         )
 
         fun hasUsagePermission(context: Context): Boolean {
-            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
-                ?: return false
-            @Suppress("DEPRECATION")
-            val mode = appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                context.packageName
-            )
-            return mode == AppOpsManager.MODE_ALLOWED
+            return runCatching {
+                val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+                    ?: return false
+                val mode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    appOps.unsafeCheckOpNoThrow(
+                        AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        Process.myUid(),
+                        context.packageName
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    appOps.checkOpNoThrow(
+                        AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        Process.myUid(),
+                        context.packageName
+                    )
+                }
+                when (mode) {
+                    AppOpsManager.MODE_ALLOWED -> true
+                    AppOpsManager.MODE_DEFAULT -> {
+                        context.checkCallingOrSelfPermission(android.Manifest.permission.PACKAGE_USAGE_STATS) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                    }
+                    else -> false
+                }
+            }.getOrDefault(false)
         }
 
         fun openUsagePermissionSettings(context: Context) {
-            context.startActivity(
-                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+            val packageUri = android.net.Uri.fromParts("package", context.packageName, null)
+            // On Android 10+ (Pixel, Samsung, OnePlus), deep-linking with package URI opens NeuroFlow directly
+            val directIntent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, packageUri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val fallbackListIntent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val appDetailsFallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                runCatching { context.startActivity(directIntent) }.isSuccess
+            ) {
+                return
+            }
+            if (runCatching { context.startActivity(fallbackListIntent) }.isSuccess) {
+                return
+            }
+            runCatching { context.startActivity(appDetailsFallback) }
         }
     }
 }

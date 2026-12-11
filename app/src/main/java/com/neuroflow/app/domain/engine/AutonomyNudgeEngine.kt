@@ -52,4 +52,12 @@ object AutonomyNudgeEngine {
     fun cancelNudge(context: Context, taskId: String) {
         cancelNudge(androidx.work.WorkManager.getInstance(context), taskId)
     }
+
+    fun cancelAll(workManager: androidx.work.WorkManager) {
+        workManager.cancelAllWorkByTag(globalTag())
+    }
+
+    fun cancelAll(context: Context) {
+        cancelAll(androidx.work.WorkManager.getInstance(context))
+    }
 }

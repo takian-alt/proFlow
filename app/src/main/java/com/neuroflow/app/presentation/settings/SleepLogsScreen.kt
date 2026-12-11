@@ -370,6 +370,7 @@ private fun SleepLogRow(
     }
     val wakeTimeLabel = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(log.endAt))
     val sourceTag = when (log.source) {
+        "AUTO_USAGE_ESTIMATE" -> " · Phone Estimated"
         "AUTO_DEFAULT" -> " · Estimated"
         "HEALTH_CONNECT" -> " · Health Connect"
         else -> ""

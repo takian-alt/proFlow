@@ -66,7 +66,9 @@ object ProactiveCheckInCoordinator {
      */
     fun resolveEffectiveWindow(
         cfg: CheckInConfigEntry,
-        prefs: UserPreferences
+        prefs: UserPreferences,
+        detectedOvernightSleep: com.neuroflow.app.data.sleep.DetectedOvernightSleep? = null,
+        zoneId: ZoneId = ZoneId.systemDefault()
     ): Pair<Int, Int> {
         val wakeMin = prefs.wakeUpHour.coerceIn(0, 23) * 60
         val rawBedMin = prefs.sleepHour.coerceIn(0, 23) * 60
@@ -82,6 +84,13 @@ object ProactiveCheckInCoordinator {
 
         val startMin = if (cfg.isUserCustomized) {
             cfg.defaultMinuteOfDay.coerceIn(0, 1439)
+        } else if (cfg.type == CheckInLogType.SLEEP_RECAP &&
+            prefs.usageSmartSleepEnabled &&
+            detectedOvernightSleep != null
+        ) {
+            // Ready immediately as soon as the user opens NeuroFlow after their detected wake time
+            val detectedWakeMin = detectedOvernightSleep.wakeHour(zoneId) * 60 + detectedOvernightSleep.wakeMinute(zoneId)
+            detectedWakeMin.coerceIn(210, 840) // 3:30 AM .. 2:00 PM
         } else {
             val baseStart = when (cfg.type) {
                 CheckInLogType.SLEEP_RECAP -> wakeMin + 30
@@ -103,6 +112,13 @@ object ProactiveCheckInCoordinator {
 
         val rawEndMin = (startMin + cfg.type.windowDurationMinutes).coerceAtMost(1439)
         val cappedEndMin = when (cfg.type) {
+            CheckInLogType.SLEEP_RECAP -> {
+                if (prefs.usageSmartSleepEnabled && detectedOvernightSleep != null) {
+                    maxOf(rawEndMin, 840).coerceAtMost(1439) // Keep morning recap available until 2:00 PM
+                } else {
+                    rawEndMin
+                }
+            }
             CheckInLogType.CAFFEINE -> {
                 val safeCutoff = FlowPresetEngine.computeEffectiveCaffeineCutoffMinute(
                     sleepHour = prefs.sleepHour,
@@ -160,7 +176,8 @@ object ProactiveCheckInCoordinator {
         sleepLogs: List<SleepLogEntity> = emptyList(),
         zoneId: ZoneId = ZoneId.systemDefault(),
         usableEnergy: Int? = null,
-        sleepPressureS: Double? = null
+        sleepPressureS: Double? = null,
+        detectedOvernightSleep: com.neuroflow.app.data.sleep.DetectedOvernightSleep? = null
     ): DueCheckInProposal? {
         if (!prefs.checkInsMasterEnabled || isFocusSessionActive) return null
         if (isInDay1PreFirstWinGrace(prefs, nowMillis)) return null
@@ -177,7 +194,8 @@ object ProactiveCheckInCoordinator {
         val stimLogsToday = parseStimulantLogs(prefs.stimulantLogsJson)
             .filter { it.timestampMillis >= dayStartMillis }
         val hasSleepLogToday = sleepLogs.any {
-            it.source != "AUTO_DEFAULT" && it.endAt >= dayStartMillis - 4 * 3600_000L
+            com.neuroflow.app.data.sleep.OvernightSleepDetector.isConfirmedSleepSource(it.source) &&
+                it.endAt >= dayStartMillis - 4 * 3600_000L
         }
 
         // 1. Matured snoozes / timely follow-ups first (bypass global cooldown when the user asked
@@ -191,7 +209,7 @@ object ProactiveCheckInCoordinator {
                 }
                 if (nowMillis < rec.snoozedUntilMillis) return@mapNotNull null
 
-                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs)
+                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs, detectedOvernightSleep, zoneId)
                 if (effectiveEnd < effectiveStart) return@mapNotNull null
                 if (nowMinuteOfDay > effectiveEnd + SNOOZE_EXPIRY_GRACE_MINUTES) return@mapNotNull null
 
@@ -242,7 +260,7 @@ object ProactiveCheckInCoordinator {
                     return@mapNotNull null
                 }
 
-                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs)
+                val (effectiveStart, effectiveEnd) = resolveEffectiveWindow(cfg, prefs, detectedOvernightSleep, zoneId)
                 if (effectiveEnd < effectiveStart) return@mapNotNull null
                 if (nowMinuteOfDay !in effectiveStart..effectiveEnd) return@mapNotNull null
 
@@ -268,7 +286,7 @@ object ProactiveCheckInCoordinator {
                     )
                 ) return@mapNotNull null
 
-                buildProposal(
+                val baseProposal = buildProposal(
                     cfg = cfg,
                     effectiveStart = effectiveStart,
                     effectiveEnd = effectiveEnd,
@@ -276,6 +294,13 @@ object ProactiveCheckInCoordinator {
                     isFollowUp = false,
                     retryCount = rec?.retryCount ?: 0
                 )
+                if (cfg.type == CheckInLogType.SLEEP_RECAP && detectedOvernightSleep != null) {
+                    baseProposal.copy(
+                        reasonSubtitle = detectedOvernightSleep.evidenceSummary
+                    )
+                } else {
+                    baseProposal
+                }
             }
 
         // Prioritize the most recently opened active window so current meals/events take precedence.
@@ -317,7 +342,8 @@ object ProactiveCheckInCoordinator {
         val stimLogsToday = parseStimulantLogs(prefs.stimulantLogsJson)
             .filter { it.timestampMillis >= dayStartMillis }
         val hasSleepLogToday = sleepLogs.any {
-            it.source != "AUTO_DEFAULT" && it.endAt >= dayStartMillis - 4 * 3600_000L
+            com.neuroflow.app.data.sleep.OvernightSleepDetector.isConfirmedSleepSource(it.source) &&
+                it.endAt >= dayStartMillis - 4 * 3600_000L
         }
 
         var hasMaturedSnooze = false
@@ -405,7 +431,10 @@ object ProactiveCheckInCoordinator {
         val stimLogsToday = parseStimulantLogs(prefs.stimulantLogsJson)
             .filter { it.timestampMillis >= dayStartMillis }
         val latestSleep = sleepLogs
-            .filter { it.source != "AUTO_DEFAULT" && it.endAt >= dayStartMillis - 4 * 3600_000L }
+            .filter {
+                com.neuroflow.app.data.sleep.OvernightSleepDetector.isConfirmedSleepSource(it.source) &&
+                    it.endAt >= dayStartMillis - 4 * 3600_000L
+            }
             .maxByOrNull { it.endAt }
 
         val effectiveStartByType = configs.associate { cfg ->

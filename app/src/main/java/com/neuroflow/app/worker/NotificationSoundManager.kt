@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import com.neuroflow.app.MainActivity
 import com.neuroflow.app.R
 import com.neuroflow.app.data.local.UserPreferences
+import com.neuroflow.app.domain.assistant.PopupEscalationTier
+import com.neuroflow.app.domain.assistant.PopupUrgencyAssessment
 
 /**
  * Distinct user-facing alert categories that can each use their own custom loud chime.
@@ -156,7 +158,9 @@ enum class NotificationVibrationMode(
 object NotificationSoundManager {
 
     const val CHANNEL_PREFIX = "nf_v2_"
+    const val CRITICAL_CHANNEL_ID = "nf_v2_critical_escalated_v1"
     const val TEST_NOTIFICATION_ID = 9801
+    const val TEST_ESCALATED_NOTIFICATION_ID = 9809
 
     val DEFAULT_DEADLINES_PROFILE = NotificationSoundProfile.URGENT_BEACON
     val DEFAULT_FOCUS_PROFILE = NotificationSoundProfile.FOCUS_GONG
@@ -249,18 +253,66 @@ object NotificationSoundManager {
         NotificationCategory.entries.forEach { category ->
             ensureChannelForCategory(context, prefs, category)
         }
+        ensureCriticalChannel(context)
 
         // Remove superseded nf_v2_* channels and legacy alert channels so Android Settings stays clean.
         runCatching {
             val existing = manager.notificationChannels.orEmpty()
             existing.forEach { channel ->
                 val id = channel.id
-                val isStaleVersioned = id.startsWith(CHANNEL_PREFIX) && id !in desiredIds
+                val isStaleVersioned = id.startsWith(CHANNEL_PREFIX) && id !in desiredIds && id != CRITICAL_CHANNEL_ID
                 val isLegacy = id in LEGACY_SOUND_CHANNELS
                 if (isStaleVersioned || isLegacy) {
                     manager.deleteNotificationChannel(id)
                 }
             }
+        }
+    }
+
+    /**
+     * Dedicated high-importance channel for Tier 3 escalated critical alerts
+     * (loud Urgent Beacon chime + unmistakable Triple vibration + lock-screen public visibility).
+     */
+    fun ensureCriticalChannel(context: Context): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (manager != null && manager.getNotificationChannel(CRITICAL_CHANNEL_ID) == null) {
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(
+                    CRITICAL_CHANNEL_ID,
+                    "Critical Escalated Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Persistent sticky alerts for overdue tasks, repeated avoidance, streak emergencies, and high burnout risk"
+                    setSound(soundUriFor(context, NotificationSoundProfile.URGENT_BEACON), audioAttributes)
+                    enableVibration(true)
+                    vibrationPattern = NotificationVibrationMode.TRIPLE.pattern
+                    enableLights(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+        return CRITICAL_CHANNEL_ID
+    }
+
+    /**
+     * Resolves the channel ID for a notification taking its [PopupUrgencyAssessment] into account.
+     * Critical Tier 3 alerts with escalated audio automatically route to [CRITICAL_CHANNEL_ID].
+     */
+    fun resolveChannelForAssessment(
+        context: Context,
+        prefs: UserPreferences,
+        category: NotificationCategory,
+        assessment: PopupUrgencyAssessment
+    ): String {
+        return if (assessment.stickyNotification || assessment.tier == PopupEscalationTier.MODAL_TAKEOVER) {
+            ensureCriticalChannel(context)
+        } else {
+            ensureChannelForCategory(context, prefs, category)
         }
     }
 
@@ -356,6 +408,39 @@ object NotificationSoundManager {
             .setSound(soundUriFor(context, profile))
             .setVibrate(vibration.pattern)
             .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+    }
+
+    /**
+     * Applies escalating urgency styling on top of [applyAlertStyle]:
+     * - Tier 2 / retries: re-alerts loudly (`onlyAlertOnce = false`), stronger vibration, high priority.
+     * - Tier 3 / sticky critical: `ongoing = true` (sticky until acted upon), `PRIORITY_MAX`,
+     *   `TRIPLE` vibration, `URGENT_BEACON` chime, and alarm category for maximum prominence.
+     */
+    fun applyEscalatedAlertStyle(
+        builder: NotificationCompat.Builder,
+        context: Context,
+        prefs: UserPreferences,
+        category: NotificationCategory,
+        assessment: PopupUrgencyAssessment
+    ): NotificationCompat.Builder {
+        applyAlertStyle(builder, context, prefs, category)
+        if (assessment.escalatedSoundAndHaptics) {
+            builder
+                .setOnlyAlertOnce(false)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVibrate(NotificationVibrationMode.TRIPLE.pattern)
+        }
+        if (assessment.stickyNotification) {
+            builder
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(false)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setSound(soundUriFor(context, NotificationSoundProfile.URGENT_BEACON))
+                .setVibrate(NotificationVibrationMode.TRIPLE.pattern)
+        }
+        return builder
     }
 
     /**
@@ -511,6 +596,78 @@ object NotificationSoundManager {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return false
         manager.notify(TEST_NOTIFICATION_ID + category.ordinal, builder.build())
+        return true
+    }
+
+    /**
+     * Sends a live escalated sticky critical notification preview with 1-tap acknowledge action
+     * so users can experience Tier 3 persistence right from Notification Settings.
+     */
+    fun sendEscalatedTestNotification(
+        context: Context,
+        prefs: UserPreferences
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        val channelId = ensureCriticalChannel(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = "com.procus.ACTION_OPEN_FOCUS"
+            putExtra("notificationId", TEST_ESCALATED_NOTIFICATION_ID)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            TEST_ESCALATED_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val ackIntent = Intent(context, com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java).apply {
+            action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_ACKNOWLEDGE_STICKY
+            putExtra(
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID,
+                TEST_ESCALATED_NOTIFICATION_ID
+            )
+            putExtra(
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_POPUP_CATEGORY,
+                com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE.key
+            )
+            putExtra(
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_ITEM_ID,
+                "test_escalated"
+            )
+        }
+        val ackPendingIntent = PendingIntent.getBroadcast(
+            context,
+            TEST_ESCALATED_NOTIFICATION_ID + 1,
+            ackIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val assessment = PopupUrgencyAssessment(
+            score = 92,
+            tier = PopupEscalationTier.MODAL_TAKEOVER,
+            retryCount = 2,
+            suggestedSnoozeMinutes = 10,
+            stickyNotification = prefs.popupStickyCriticalNotificationsEnabled,
+            escalatedSoundAndHaptics = true,
+            primaryReasonTag = "Escalation Preview"
+        )
+        val body = if (prefs.popupStickyCriticalNotificationsEnabled) {
+            "Sticky critical alert • Urgent Beacon + Triple buzz • Stays pinned until you tap an action."
+        } else {
+            "Escalated high-priority alert • Urgent Beacon + Triple buzz."
+        }
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setContentTitle("Critical Alert Escalation (Score 92)")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(contentPendingIntent)
+            .addAction(android.R.drawable.ic_media_play, "Start Focus", contentPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Acknowledge", ackPendingIntent)
+        applyEscalatedAlertStyle(builder, context, prefs, NotificationCategory.DEADLINES, assessment)
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        manager.notify(TEST_ESCALATED_NOTIFICATION_ID, builder.build())
         return true
     }
 

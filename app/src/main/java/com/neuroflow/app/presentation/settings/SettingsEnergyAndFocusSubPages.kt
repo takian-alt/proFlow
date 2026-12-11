@@ -138,6 +138,14 @@ internal fun SettingsEnergySubPage(
             SettingsNumberRow("Default Sleep Hour", prefs.sleepHour, 0, 23, formatHour = true) {
                 onUpdatePreferences { p -> p.copy(sleepHour = it) }
             }
+            SettingsToggleRow(
+                label = "Usage-aware smart sleep",
+                description = "Detect real overnight phone rest (ignoring quick <5m checks) to pre-fill morning sleep popups and upgrade auto sleep",
+                checked = prefs.usageSmartSleepEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdatePreferences { p -> p.copy(usageSmartSleepEnabled = enabled) }
+                }
+            )
             SettingsNumberRow("Peak Energy Start", prefs.peakEnergyStart, 0, 23, formatHour = true) {
                 onUpdatePreferences { p ->
                     val newStart = it

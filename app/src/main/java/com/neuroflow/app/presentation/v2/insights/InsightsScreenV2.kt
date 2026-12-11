@@ -516,6 +516,18 @@ fun InsightsScreenV2(
                     defaultBedHour = assistantState.preferences.sleepHour,
                     defaultWakeHour = assistantState.preferences.wakeUpHour,
                     existingLoggedMillis = existingLoggedMillis,
+                    detectedSleep = if (logType == CheckInLogType.SLEEP_RECAP && existingLoggedMillis == null) {
+                        assistantState.detectedOvernightSleep
+                    } else null,
+                    sleepScheduleShiftProposal = if (logType == CheckInLogType.SLEEP_RECAP) {
+                        assistantState.sleepScheduleShiftProposal
+                    } else null,
+                    onAcceptSleepScheduleShift = { proposal ->
+                        smartAssistantViewModel.acceptSleepScheduleShift(proposal)
+                    },
+                    onDismissSleepScheduleShift = {
+                        smartAssistantViewModel.dismissSleepScheduleShift()
+                    },
                     onLogAtTime = { ts, detail, dur ->
                         smartAssistantViewModel.logCheckInAtTime(logType, ts, detail, dur)
                         editingLogType = null

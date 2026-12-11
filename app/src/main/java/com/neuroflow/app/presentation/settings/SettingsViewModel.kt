@@ -457,6 +457,50 @@ class SettingsViewModel @Inject constructor(
         return posted
     }
 
+    fun sendEscalatedTestNotification(): Boolean {
+        val prefs = preferences.value
+        val posted = NotificationSoundManager.sendEscalatedTestNotification(context, prefs)
+        _notificationTestStatus.value = if (posted) {
+            "Sent escalated sticky test alert (Critical channel)"
+        } else {
+            "Enable notification permission to receive escalated alerts"
+        }
+        return posted
+    }
+
+    fun sendDuolingoPreviewNotification(
+        stage: com.neuroflow.app.domain.assistant.DuolingoEscalationStage
+    ): Boolean {
+        val prefs = preferences.value
+        val posted = com.neuroflow.app.worker.DistractionGuardNotifier.postDuolingoPreview(
+            context = context,
+            prefs = prefs,
+            stage = stage
+        )
+        _notificationTestStatus.value = if (posted) {
+            "Sent Duolingo ${stage.badgeLabel} preview"
+        } else {
+            "Enable notification permission to preview Duolingo Max alerts"
+        }
+        return posted
+    }
+
+    fun pauseDistractionGuardOffDuty2h() {
+        viewModelScope.launch {
+            preferencesDataStore.setDistractionOffDutyHours(2)
+            com.neuroflow.app.worker.DistractionGuardNotifier.cancel(context)
+            com.neuroflow.app.worker.DistractionGuardWorker.cancelEpisodeFollowUp(context)
+            _notificationTestStatus.value = "Distraction Guard paused (Off-Duty 2h)"
+        }
+    }
+
+    fun resetDistractionGuardBackoff() {
+        viewModelScope.launch {
+            preferencesDataStore.clearDistractionBackoffAndOffDuty()
+            _notificationTestStatus.value = "Distraction Guard armed — backoff & off-duty cleared"
+        }
+    }
+
     fun clearNotificationTestStatus() {
         _notificationTestStatus.value = null
     }

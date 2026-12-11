@@ -81,9 +81,35 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                 zoneId = zoneId
             )
             if (suggestion.shouldNotify) {
-                val dispatched = dispatchRecoveryNotification(applicationContext, suggestion, prefs)
-                if (dispatched) {
-                    preferencesDataStore.recordRecoveryAlertSent(nowMillis)
+                val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
+                val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) ||
+                    com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
+                val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                    itemId = "energy_recovery",
+                    nowMillis = nowMillis,
+                    usableEnergy = suggestion.currentEnergyPercent
+                )
+                if (isFocusRunning) {
+                    preferencesDataStore.enqueueDeferredPopupAlert(
+                        com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                            category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                            itemId = "energy_recovery",
+                            title = suggestion.notificationTitle,
+                            message = suggestion.notificationMessage,
+                            urgencyScore = assessment.score,
+                            retryCount = assessment.retryCount,
+                            primaryActionLabel = "Take ${suggestion.recommendedBreakMinutes}m Break",
+                            actionPayload = suggestion.recommendedBreakMinutes.toString()
+                        ),
+                        nowMillis = nowMillis
+                    )
+                } else {
+                    val dispatched = dispatchRecoveryNotification(applicationContext, suggestion, prefs, assessment)
+                    if (dispatched) {
+                        preferencesDataStore.recordRecoveryAlertSent(nowMillis)
+                    }
                 }
             }
             Result.success()
@@ -274,7 +300,8 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
         internal fun dispatchRecoveryNotification(
             context: Context,
             suggestion: EnergyRecoveryThresholdAdvisor.BreakSuggestion,
-            prefs: UserPreferences? = null
+            prefs: UserPreferences? = null,
+            assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment? = null
         ): Boolean {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return false
@@ -285,11 +312,20 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                 ) == PackageManager.PERMISSION_GRANTED
             if (!canNotify) return false
 
-            val channelId = NotificationSoundManager.resolveLiveChannelId(
-                context = context,
-                category = NotificationCategory.CHECK_INS,
-                prefs = prefs
-            )
+            val channelId = if (prefs != null && assessment != null) {
+                NotificationSoundManager.resolveChannelForAssessment(
+                    context = context,
+                    prefs = prefs,
+                    category = NotificationCategory.CHECK_INS,
+                    assessment = assessment
+                )
+            } else {
+                NotificationSoundManager.resolveLiveChannelId(
+                    context = context,
+                    category = NotificationCategory.CHECK_INS,
+                    prefs = prefs
+                )
+            }
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_SCHEDULE"
@@ -303,8 +339,11 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val snoozeMins = assessment?.suggestedSnoozeMinutes?.coerceIn(10, 60) ?: 60
+            val snoozeLabel = if (snoozeMins >= 60) "Snooze 1h" else "Snooze ${snoozeMins}m"
             val snoozeIntent = Intent(context, EnergyRecoverySnoozeReceiver::class.java).apply {
                 putExtra("notificationId", NOTIFICATION_ID_RECOVERY)
+                putExtra(EnergyRecoverySnoozeReceiver.EXTRA_SNOOZE_MINUTES, snoozeMins)
             }
             val snoozePendingIntent = PendingIntent.getBroadcast(
                 context,
@@ -322,11 +361,19 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
                 .setContentIntent(openPendingIntent)
                 .addAction(
                     android.R.drawable.ic_menu_recent_history,
-                    "Snooze 1h",
+                    snoozeLabel,
                     snoozePendingIntent
                 )
                 .setAutoCancel(true)
-            if (prefs != null) {
+            if (prefs != null && assessment != null) {
+                NotificationSoundManager.applyEscalatedAlertStyle(
+                    builder,
+                    context,
+                    prefs,
+                    NotificationCategory.CHECK_INS,
+                    assessment
+                )
+            } else if (prefs != null) {
                 NotificationSoundManager.applyAlertStyle(
                     builder,
                     context,
@@ -339,9 +386,10 @@ class EnergyRecoveryNotificationWorker @AssistedInject constructor(
             return true
         }
 
-        fun enqueueSnoozedCheck(context: Context, delayHours: Long = 1L) {
+        fun enqueueSnoozedCheck(context: Context, delayHours: Long = 1L, delayMinutes: Long? = null) {
+            val resolvedDelayMinutes = delayMinutes?.coerceAtLeast(10L) ?: (delayHours.coerceAtLeast(1L) * 60L)
             val request = OneTimeWorkRequestBuilder<EnergyRecoveryNotificationWorker>()
-                .setInitialDelay(delayHours.coerceAtLeast(1L), TimeUnit.HOURS)
+                .setInitialDelay(resolvedDelayMinutes, TimeUnit.MINUTES)
                 .addTag(WORK_ENERGY_RECOVERY)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(

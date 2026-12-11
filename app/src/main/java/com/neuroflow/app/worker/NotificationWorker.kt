@@ -98,40 +98,20 @@ fun scheduleNotificationWorkers(context: Context, prefs: UserPreferences) {
         context.getSharedPreferences(WORKER_SCHEDULE_PREFS, Context.MODE_PRIVATE)
     }.getOrNull()
 
-    val dailySig = "${plan.dailyPlanEnabled}:${prefs.dailyPlanNotificationHour}"
-    val prevDailySig = sigStore?.getString(KEY_DAILY_SIG, null)
-    if (plan.dailyPlanEnabled) {
-        val dailyPlanRequest = PeriodicWorkRequestBuilder<DailyPlanWorker>(1, TimeUnit.DAYS)
-            .setInitialDelay(plan.dailyPlanDelayMs, TimeUnit.MILLISECONDS)
-            .build()
-        val policy = if (prevDailySig == dailySig) {
-            ExistingPeriodicWorkPolicy.KEEP
-        } else {
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
-        }
-        workManager.enqueueUniquePeriodicWork(WORK_DAILY_PLAN, policy, dailyPlanRequest)
-    } else {
-        workManager.cancelUniqueWork(WORK_DAILY_PLAN)
-    }
-    sigStore?.edit()?.putString(KEY_DAILY_SIG, dailySig)?.apply()
+    // Zero-Nag Purge: actively cancel legacy fixed-time & periodic routine nag workers so the brain
+    // never habituates to 7 AM / 9 PM or unprompted periodic wellness/recovery/autonomy pings.
+    workManager.cancelUniqueWork(WORK_DAILY_PLAN)
+    workManager.cancelUniqueWork(WORK_STREAK_CHECK)
+    workManager.cancelUniqueWork(WORK_ENERGY_RECOVERY)
+    EnergyRecoveryNotificationWorker.cancelRecoveryNotification(context)
+    ProactiveWellnessNotificationService.cancelAllWork(context)
+    com.neuroflow.app.domain.engine.AutonomyNudgeEngine.cancelAll(workManager)
+    sigStore?.edit()
+        ?.putString(KEY_DAILY_SIG, "false:${prefs.dailyPlanNotificationHour}")
+        ?.putString(KEY_STREAK_SIG, "false:${prefs.streakCheckNotificationHour}")
+        ?.apply()
 
-    val streakSig = "${plan.streakEnabled}:${prefs.streakCheckNotificationHour}"
-    val prevStreakSig = sigStore?.getString(KEY_STREAK_SIG, null)
-    if (plan.streakEnabled) {
-        val streakCheckRequest = PeriodicWorkRequestBuilder<StreakCheckWorker>(1, TimeUnit.DAYS)
-            .setInitialDelay(plan.streakDelayMs, TimeUnit.MILLISECONDS)
-            .build()
-        val policy = if (prevStreakSig == streakSig) {
-            ExistingPeriodicWorkPolicy.KEEP
-        } else {
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
-        }
-        workManager.enqueueUniquePeriodicWork(WORK_STREAK_CHECK, policy, streakCheckRequest)
-    } else {
-        workManager.cancelUniqueWork(WORK_STREAK_CHECK)
-    }
-    sigStore?.edit()?.putString(KEY_STREAK_SIG, streakSig)?.apply()
-
+    // Keep explicit hard deadline escalation active when enabled
     val escalationSig = "${plan.escalationEnabled}"
     val prevEscalationSig = sigStore?.getString(KEY_ESCALATION_SIG, null)
     if (plan.escalationEnabled) {
@@ -147,24 +127,11 @@ fun scheduleNotificationWorkers(context: Context, prefs: UserPreferences) {
     }
     sigStore?.edit()?.putString(KEY_ESCALATION_SIG, escalationSig)?.apply()
 
-    if (plan.energyRecoveryEnabled) {
-        val recoveryRequest = PeriodicWorkRequestBuilder<EnergyRecoveryNotificationWorker>(30, TimeUnit.MINUTES)
-            .addTag(WORK_ENERGY_RECOVERY)
-            .build()
-        workManager.enqueueUniquePeriodicWork(
-            WORK_ENERGY_RECOVERY,
-            ExistingPeriodicWorkPolicy.KEEP,
-            recoveryRequest
-        )
+    // Arm or cancel the UsageStatsManager-driven Zero-Nag Distraction Guard watchdog
+    if (prefs.distractionGuardEnabled) {
+        DistractionGuardWorker.schedulePeriodic(context)
     } else {
-        workManager.cancelUniqueWork(WORK_ENERGY_RECOVERY)
-        EnergyRecoveryNotificationWorker.cancelRecoveryNotification(context)
-    }
-
-    if (plan.proactiveWellnessNudgesEnabled) {
-        ProactiveWellnessNotificationService.schedulePeriodicWork(context)
-    } else {
-        ProactiveWellnessNotificationService.cancelAllWork(context)
+        DistractionGuardWorker.cancelAll(context)
     }
 }
 
@@ -290,7 +257,8 @@ class DailyPlanWorker @AssistedInject constructor(
                 showNotification(
                     "Your top tasks today",
                     "Your $countText: $taskNames. Tap to confirm.",
-                    prefs
+                    prefs,
+                    topTaskId = topTasks.first().id
                 )
             } else {
                 val presetName = com.neuroflow.app.domain.flow.FlowPresetEngine
@@ -315,7 +283,8 @@ class DailyPlanWorker @AssistedInject constructor(
         title: String,
         message: String,
         prefs: UserPreferences,
-        launchAction: String = "com.procus.ACTION_OPEN_SCHEDULE"
+        launchAction: String = "com.procus.ACTION_OPEN_SCHEDULE",
+        topTaskId: String? = null
     ) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -342,6 +311,21 @@ class DailyPlanWorker @AssistedInject constructor(
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
+            if (!topTaskId.isNullOrBlank()) {
+                val startTopIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    action = "com.procus.ACTION_OPEN_FOCUS"
+                    putExtra("taskId", topTaskId)
+                    putExtra("notificationId", NOTIFICATION_ID_DAILY_PLAN)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val startTopPi = PendingIntent.getActivity(
+                    applicationContext,
+                    NOTIFICATION_ID_DAILY_PLAN + 1,
+                    startTopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(android.R.drawable.ic_media_play, "Start Top Task", startTopPi)
+            }
             val notification = NotificationSoundManager.applyAlertStyle(
                 builder,
                 applicationContext,
@@ -406,16 +390,50 @@ class StreakCheckWorker @AssistedInject constructor(
         }
 
         val activeTasks = taskRepository.getActiveTasks()
+        val nowMs = System.currentTimeMillis()
+        val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
+        val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) ||
+            com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
+
         if (prefs.streakNotificationsEnabled && !completedToday) {
             if (prefs.dailyStreak > 0 && activeTasks.isNotEmpty()) {
-                showNotification(
-                    "Streak at risk! 🔥",
-                    "Your ${prefs.dailyStreak}-day streak ends tonight. Complete 1 task!",
-                    prefs,
-                    launchAction = "com.procus.ACTION_OPEN_FOCUS"
+                val quickTask = activeTasks.minByOrNull { it.estimatedDurationMinutes } ?: activeTasks.first()
+                val streakItemId = "streak_${com.neuroflow.app.domain.assistant.SmartAssistantCodecs.currentEpochDay(nowMs)}"
+                val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.STREAK_RISK,
+                    itemId = streakItemId,
+                    nowMillis = nowMs,
+                    streakDaysAtRisk = prefs.dailyStreak
                 )
-            } else if (prefs.dailyStreak == 0) {
-                val nowMs = System.currentTimeMillis()
+                val title = "Streak at risk! 🔥 (${prefs.dailyStreak}d)"
+                val message = "Your ${prefs.dailyStreak}-day streak ends tonight. Knock out \"${quickTask.title}\" now to save it."
+                if (isFocusRunning) {
+                    preferencesDataStore.enqueueDeferredPopupAlert(
+                        com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                            category = com.neuroflow.app.domain.assistant.PopupCategory.STREAK_RISK,
+                            itemId = streakItemId,
+                            title = title,
+                            message = message,
+                            urgencyScore = assessment.score,
+                            retryCount = assessment.retryCount,
+                            primaryActionLabel = "Save Streak Now",
+                            actionPayload = quickTask.id
+                        ),
+                        nowMillis = nowMs
+                    )
+                } else {
+                    showNotification(
+                        title = title,
+                        message = message,
+                        prefs = prefs,
+                        launchAction = "com.procus.ACTION_OPEN_FOCUS",
+                        targetTaskId = quickTask.id,
+                        assessment = assessment,
+                        streakItemId = streakItemId
+                    )
+                }
+            } else if (prefs.dailyStreak == 0 && !isFocusRunning) {
                 val cooldownStore = runCatching {
                     applicationContext.getSharedPreferences(WORKER_SCHEDULE_PREFS, Context.MODE_PRIVATE)
                 }.getOrNull()
@@ -449,17 +467,30 @@ class StreakCheckWorker @AssistedInject constructor(
         title: String,
         message: String,
         prefs: UserPreferences,
-        launchAction: String = "com.procus.ACTION_OPEN_FOCUS"
+        launchAction: String = "com.procus.ACTION_OPEN_FOCUS",
+        targetTaskId: String? = null,
+        assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment? = null,
+        streakItemId: String = "streak_risk"
     ) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channelId = NotificationSoundManager.ensureChannelForCategory(
-                applicationContext,
-                prefs,
-                NotificationCategory.FOCUS
-            )
+            val channelId = if (assessment != null) {
+                NotificationSoundManager.resolveChannelForAssessment(
+                    applicationContext,
+                    prefs,
+                    NotificationCategory.FOCUS,
+                    assessment
+                )
+            } else {
+                NotificationSoundManager.ensureChannelForCategory(
+                    applicationContext,
+                    prefs,
+                    NotificationCategory.FOCUS
+                )
+            }
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = launchAction
+                if (!targetTaskId.isNullOrBlank()) putExtra("taskId", targetTaskId)
                 putExtra("notificationId", NOTIFICATION_ID_STREAK)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -476,12 +507,62 @@ class StreakCheckWorker @AssistedInject constructor(
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-            val notification = NotificationSoundManager.applyAlertStyle(
-                builder,
-                applicationContext,
-                prefs,
-                NotificationCategory.FOCUS
-            ).build()
+            if (assessment != null) {
+                val snoozeMins = assessment.suggestedSnoozeMinutes
+                val snoozeIntent = Intent(
+                    applicationContext,
+                    com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+                ).apply {
+                    action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_SNOOZE_STREAK_15M
+                    putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, NOTIFICATION_ID_STREAK)
+                    putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_ITEM_ID, streakItemId)
+                    putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_SNOOZE_MINUTES, snoozeMins)
+                }
+                val snoozePi = PendingIntent.getBroadcast(
+                    applicationContext,
+                    NOTIFICATION_ID_STREAK + 2,
+                    snoozeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(android.R.drawable.ic_media_play, "Save Streak", pendingIntent)
+                builder.addAction(android.R.drawable.ic_menu_recent_history, "Snooze ${snoozeMins}m", snoozePi)
+                if (assessment.stickyNotification) {
+                    val ackIntent = Intent(
+                        applicationContext,
+                        com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+                    ).apply {
+                        action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_ACKNOWLEDGE_STICKY
+                        putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, NOTIFICATION_ID_STREAK)
+                        putExtra(
+                            com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_POPUP_CATEGORY,
+                            com.neuroflow.app.domain.assistant.PopupCategory.STREAK_RISK.key
+                        )
+                        putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_ITEM_ID, streakItemId)
+                    }
+                    val ackPi = PendingIntent.getBroadcast(
+                        applicationContext,
+                        NOTIFICATION_ID_STREAK + 3,
+                        ackIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", ackPi)
+                }
+                NotificationSoundManager.applyEscalatedAlertStyle(
+                    builder,
+                    applicationContext,
+                    prefs,
+                    NotificationCategory.FOCUS,
+                    assessment
+                )
+            } else {
+                NotificationSoundManager.applyAlertStyle(
+                    builder,
+                    applicationContext,
+                    prefs,
+                    NotificationCategory.FOCUS
+                )
+            }
+            val notification = builder.build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS
@@ -537,13 +618,58 @@ class DeadlineEscalationWorker @AssistedInject constructor(
                     )
                 }
 
-                val names = urgentTasks.take(3).joinToString(", ") { it.title }
-                val more = if (urgentTasks.size > 3) " +${urgentTasks.size - 3} more" else ""
-                showNotification(
-                    "⚠️ ${urgentTasks.size} task${if (urgentTasks.size > 1) "s" else ""} due soon",
-                    "$names$more — escalated to Do First.",
-                    prefs
+                val topUrgent = urgentTasks.minByOrNull { it.resolveDeadlineEpochMillis() ?: Long.MAX_VALUE }
+                    ?: urgentTasks.first()
+                val topDeadlineMins = topUrgent.resolveDeadlineEpochMillis()?.let { (it - now) / 60_000L }
+                val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                    itemId = topUrgent.id,
+                    nowMillis = now,
+                    minutesUntilDeadline = topDeadlineMins,
+                    isFrog = topUrgent.isFrog,
+                    priority = topUrgent.priority,
+                    taskPostponeCount = topUrgent.postponeCount,
+                    alertAgeMinutes = topDeadlineMins?.takeIf { it < 0L }?.let { -it }
                 )
+                if (!assessment.isStaleExpired) {
+                    val names = urgentTasks.take(3).joinToString(", ") { it.title }
+                    val more = if (urgentTasks.size > 3) " +${urgentTasks.size - 3} more" else ""
+                    val isDuolingoUrgent = prefs.duolingoMaxUrgentEnabled &&
+                        com.neuroflow.app.domain.assistant.DistractionGuardEngine.isUrgentAndImportant(topUrgent, now)
+                    val title = if (isDuolingoUrgent) {
+                        "🚨 Do-First Alert: '${topUrgent.title}' needs you now"
+                    } else {
+                        "⚠️ ${urgentTasks.size} task${if (urgentTasks.size > 1) "s" else ""} due soon"
+                    }
+                    val message = if (isDuolingoUrgent) {
+                        "Urgent & Important deadline approaching ($names$more). Tap 2m Micro-Start before future-you pays for this."
+                    } else {
+                        "$names$more — escalated to Do First."
+                    }
+
+                    val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
+                    val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) ||
+                        com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
+
+                    if (isFocusRunning) {
+                        preferencesDataStore.enqueueDeferredPopupAlert(
+                            com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                                category = com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                                itemId = topUrgent.id,
+                                title = title,
+                                message = message,
+                                urgencyScore = assessment.score,
+                                retryCount = assessment.retryCount,
+                                primaryActionLabel = "Focus Top Task",
+                                actionPayload = topUrgent.id
+                            ),
+                            nowMillis = now
+                        )
+                    } else {
+                        showNotification(title, message, prefs, topUrgent.id, assessment)
+                    }
+                }
             }
 
             Result.success()
@@ -554,13 +680,20 @@ class DeadlineEscalationWorker @AssistedInject constructor(
         Result.failure()
     }
 
-    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
+    private fun showNotification(
+        title: String,
+        message: String,
+        prefs: UserPreferences,
+        topTaskId: String,
+        assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment
+    ) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channelId = NotificationSoundManager.ensureChannelForCategory(
+            val channelId = NotificationSoundManager.resolveChannelForAssessment(
                 applicationContext,
                 prefs,
-                NotificationCategory.DEADLINES
+                NotificationCategory.DEADLINES,
+                assessment
             )
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_SCHEDULE"
@@ -573,17 +706,47 @@ class DeadlineEscalationWorker @AssistedInject constructor(
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val focusTopIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                action = "com.procus.ACTION_OPEN_FOCUS"
+                putExtra("taskId", topTaskId)
+                putExtra("notificationId", NOTIFICATION_ID_ESCALATION)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val focusTopPi = PendingIntent.getActivity(
+                applicationContext,
+                NOTIFICATION_ID_ESCALATION + 1,
+                focusTopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val rescheduleIntent = Intent(
+                applicationContext,
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+            ).apply {
+                action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_RESCHEDULE_TASK_1H
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_TASK_ID, topTaskId)
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, NOTIFICATION_ID_ESCALATION)
+            }
+            val reschedulePi = PendingIntent.getBroadcast(
+                applicationContext,
+                NOTIFICATION_ID_ESCALATION + 2,
+                rescheduleIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
             val builder = NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-            val notification = NotificationSoundManager.applyAlertStyle(
+                .addAction(android.R.drawable.ic_media_play, "Start Focus", focusTopPi)
+                .addAction(android.R.drawable.ic_menu_recent_history, "Shift +1h", reschedulePi)
+            val notification = NotificationSoundManager.applyEscalatedAlertStyle(
                 builder,
                 applicationContext,
                 prefs,
-                NotificationCategory.DEADLINES
+                NotificationCategory.DEADLINES,
+                assessment
             ).build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
@@ -628,8 +791,9 @@ class TaskReminderWorker @AssistedInject constructor(
                 return Result.success()
             }
 
+            val retryCount = inputData.getInt("retryCount", 0).coerceAtLeast(0)
             val now = System.currentTimeMillis()
-            if (actualTargetMs < now - 10 * 60_000L) return Result.success()
+            if (retryCount == 0 && actualTargetMs < now - 10 * 60_000L) return Result.success()
 
             val timeLabel = when (minutesBefore) {
                 15L   -> "15 minutes"
@@ -640,13 +804,55 @@ class TaskReminderWorker @AssistedInject constructor(
             }
 
             val isScheduledStart = task.deadlineTime == null && task.scheduledTime != null
-            val notificationTitle = resolveNotificationTitle(actualTargetMs, now, timeLabel, isScheduledStart)
-
-            showNotification(
-                notificationTitle,
-                taskTitle,
-                prefs
+            val baseTitle = resolveNotificationTitle(actualTargetMs, now, timeLabel, isScheduledStart)
+            val minsUntilTarget = (actualTargetMs - now) / 60_000L
+            val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                itemId = task.id,
+                nowMillis = now,
+                minutesUntilDeadline = minsUntilTarget,
+                isFrog = task.isFrog,
+                priority = task.priority,
+                explicitRetryCount = retryCount,
+                taskPostponeCount = task.postponeCount,
+                alertAgeMinutes = minsUntilTarget.takeIf { it < 0L }?.let { -it }
             )
+            if (assessment.isStaleExpired) {
+                return Result.success()
+            }
+            val notificationTitle = if (assessment.retryCount > 0 && !assessment.isStaleDecayed) {
+                "$baseTitle · Escalated (${assessment.retryCount + 1}×)"
+            } else {
+                baseTitle
+            }
+
+            val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
+            val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) ||
+                com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
+
+            if (isFocusRunning) {
+                preferencesDataStore.enqueueDeferredPopupAlert(
+                    com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                        category = com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                        itemId = task.id,
+                        title = notificationTitle,
+                        message = taskTitle,
+                        urgencyScore = assessment.score,
+                        retryCount = assessment.retryCount,
+                        primaryActionLabel = "Start Focus",
+                        actionPayload = task.id
+                    ),
+                    nowMillis = now
+                )
+            } else {
+                showNotification(
+                    title = notificationTitle,
+                    message = taskTitle,
+                    prefs = prefs,
+                    assessment = assessment
+                )
+            }
 
             Result.success()
         } catch (e: Exception) {
@@ -656,45 +862,91 @@ class TaskReminderWorker @AssistedInject constructor(
         }
     }
 
-    private fun showNotification(title: String, message: String, prefs: UserPreferences) {
+    private fun showNotification(
+        title: String,
+        message: String,
+        prefs: UserPreferences,
+        assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment
+    ) {
         try {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channelId = NotificationSoundManager.ensureChannelForCategory(
+            val channelId = NotificationSoundManager.resolveChannelForAssessment(
                 applicationContext,
                 prefs,
-                NotificationCategory.DEADLINES
+                NotificationCategory.DEADLINES,
+                assessment
             )
             val taskId = inputData.getString("taskId") ?: ""
+            val notifId = taskId.hashCode()
             val intent = Intent(applicationContext, MainActivity::class.java).apply {
                 action = "com.procus.ACTION_OPEN_FOCUS"
                 putExtra("taskId", taskId)
-                putExtra("notificationId", taskId.hashCode())
+                putExtra("notificationId", notifId)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val pendingIntent = PendingIntent.getActivity(
                 applicationContext,
-                taskId.hashCode(),
+                notifId,
                 intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val snoozeMins = assessment.suggestedSnoozeMinutes
+            val snoozeIntent = Intent(
+                applicationContext,
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+            ).apply {
+                action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_ESCALATED_SNOOZE_TASK
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_TASK_ID, taskId)
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                putExtra(
+                    com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_POPUP_CATEGORY,
+                    com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE.key
+                )
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_SNOOZE_MINUTES, snoozeMins)
+            }
+            val snoozePi = PendingIntent.getBroadcast(
+                applicationContext,
+                notifId + 1,
+                snoozeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val rescheduleIntent = Intent(
+                applicationContext,
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+            ).apply {
+                action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_RESCHEDULE_TASK_1H
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_TASK_ID, taskId)
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+            }
+            val reschedulePi = PendingIntent.getBroadcast(
+                applicationContext,
+                notifId + 2,
+                rescheduleIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val builder = NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
                 .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
-            val notification = NotificationSoundManager.applyAlertStyle(
+                .addAction(android.R.drawable.ic_media_play, "Start Focus", pendingIntent)
+                .addAction(android.R.drawable.ic_menu_recent_history, "Snooze ${snoozeMins}m", snoozePi)
+                .addAction(android.R.drawable.ic_menu_my_calendar, "Shift +1h", reschedulePi)
+            val notification = NotificationSoundManager.applyEscalatedAlertStyle(
                 builder,
                 applicationContext,
                 prefs,
-                NotificationCategory.DEADLINES
+                NotificationCategory.DEADLINES,
+                assessment
             ).build()
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     applicationContext, android.Manifest.permission.POST_NOTIFICATIONS
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
-                manager.notify(taskId.hashCode(), notification)
+                manager.notify(notifId, notification)
             }
         } catch (e: Exception) {
             android.util.Log.e("NotificationWorker", "Failed to dispatch task reminder notification", e)

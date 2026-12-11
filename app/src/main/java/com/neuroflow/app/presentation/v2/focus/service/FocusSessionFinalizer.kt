@@ -20,6 +20,7 @@ import com.neuroflow.app.worker.FocusWidgetUpdateWorker
 import com.neuroflow.app.worker.TaskReminderWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -214,6 +215,7 @@ class FocusSessionFinalizer private constructor(
                 if (context != null) {
                     runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
                 }
+                flushDeferredPopupsAfterFocus(now = now, context = context)
                 return@withContext FinalizationResult(
                     task = resultTask,
                     durationMinutes = creditedDurationMins,
@@ -265,6 +267,7 @@ class FocusSessionFinalizer private constructor(
                 if (context != null) {
                     runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
                 }
+                flushDeferredPopupsAfterFocus(now = now, context = context)
                 return@withContext FinalizationResult(
                     task = updatedUntracked,
                     durationMinutes = creditedDurationMins,
@@ -329,6 +332,7 @@ class FocusSessionFinalizer private constructor(
                 if (context != null) {
                     runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
                 }
+                flushDeferredPopupsAfterFocus(now = now, context = context)
                 return@withContext FinalizationResult(
                     task = finalSnapshot,
                     durationMinutes = creditedDurationMins,
@@ -369,6 +373,7 @@ class FocusSessionFinalizer private constructor(
                 if (context != null) {
                     runCatching { FocusWidgetUpdateWorker.enqueueImmediateUpdate(context) }
                 }
+                flushDeferredPopupsAfterFocus(now = now, context = context)
                 return@withContext FinalizationResult(
                     task = task,
                     durationMinutes = creditedDurationMins,
@@ -376,6 +381,92 @@ class FocusSessionFinalizer private constructor(
                     didCreditSession = didCreditSession,
                     didCompleteTask = didComplete
                 )
+            }
+        }
+    }
+
+    private suspend fun flushDeferredPopupsAfterFocus(now: Long, context: Context?) {
+        // Completing a Focus session resets Distraction Guard anti-anger & Duolingo backoff counters cleanly
+        runCatching {
+            preferencesDataStore.recordDistractionFocusReset(taskId = null, nowMillis = now)
+        }
+        if (context != null) {
+            runCatching { com.neuroflow.app.worker.DistractionGuardNotifier.cancel(context) }
+        }
+        runCatching {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val queued = com.neuroflow.app.domain.assistant.DeferredPopupQueueCodec.parseWithDecay(
+                json = prefs.deferredPopupQueueJson,
+                prefs = prefs,
+                nowMillis = now
+            )
+            if (queued.isEmpty()) return@runCatching
+            preferencesDataStore.markFocusEndedFlushPending(now)
+
+            val top = queued.first()
+            val topAgeMins = ((now - top.enqueuedAtMillis) / 60_000L).coerceAtLeast(0L)
+            if (context != null && top.urgencyScore >= 75) {
+                val canNotify = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!canNotify) return@runCatching
+
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return@runCatching
+                val extraCount = (queued.size - 1).coerceAtLeast(0)
+                val title = if (extraCount > 0) {
+                    "Held During Focus (+$extraCount more): ${top.title}"
+                } else {
+                    "Held During Focus: ${top.title}"
+                }
+                val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = top.category,
+                    itemId = top.itemId,
+                    nowMillis = now,
+                    explicitRetryCount = top.retryCount,
+                    alertAgeMinutes = topAgeMins
+                )
+                if (assessment.isStaleExpired) return@runCatching
+                val channelId = com.neuroflow.app.worker.NotificationSoundManager.resolveChannelForAssessment(
+                    context = context,
+                    prefs = prefs,
+                    category = com.neuroflow.app.worker.NotificationCategory.DEADLINES,
+                    assessment = assessment
+                )
+                val openIntent = android.content.Intent(context, com.neuroflow.app.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra("notificationId", 9810)
+                    if (top.category == com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE ||
+                        top.category == com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE
+                    ) {
+                        putExtra("focusTaskId", top.itemId)
+                    }
+                }
+                val pi = android.app.PendingIntent.getActivity(
+                    context,
+                    9810,
+                    openIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                val builder = androidx.core.app.NotificationCompat.Builder(context, channelId)
+                    .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                    .setContentTitle(title)
+                    .setContentText(top.message)
+                    .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(top.message))
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .addAction(android.R.drawable.ic_media_play, top.primaryActionLabel, pi)
+                val notification = com.neuroflow.app.worker.NotificationSoundManager.applyEscalatedAlertStyle(
+                    builder = builder,
+                    context = context,
+                    prefs = prefs,
+                    category = com.neuroflow.app.worker.NotificationCategory.DEADLINES,
+                    assessment = assessment
+                ).build()
+                manager.notify(9810, notification)
             }
         }
     }

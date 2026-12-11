@@ -22,13 +22,15 @@ import com.neuroflow.app.data.local.entity.resolveTriggerMillis
 import com.neuroflow.app.data.local.entity.storageKey
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 @HiltWorker
 class EventReminderWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
-    private val eventReminderDao: EventReminderDao
+    private val eventReminderDao: EventReminderDao,
+    private val preferencesDataStore: com.neuroflow.app.data.local.UserPreferencesDataStore
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -46,8 +48,14 @@ class EventReminderWorker @AssistedInject constructor(
                 return Result.success()
             }
 
+            val now = System.currentTimeMillis()
+            val minsUntil = (actualTargetMs - now) / 60_000L
+            val prefs = runCatching {
+                preferencesDataStore.preferencesFlow.first()
+            }.getOrDefault(com.neuroflow.app.data.local.UserPreferences())
+
             val title = if (isExactTime) {
-                val remainingMinutes = ((actualTargetMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
+                val remainingMinutes = minsUntil.coerceAtLeast(0L)
                 if (remainingMinutes >= 15L) {
                     "${reminder.category.displayName} in ${formatLeadTimeLabel(remainingMinutes)}"
                 } else {
@@ -67,12 +75,42 @@ class EventReminderWorker @AssistedInject constructor(
                 reminder.title
             }
 
-            showNotification(
-                reminderId = reminder.id,
-                alertKey = alertKey ?: "before_$offsetMinutes",
-                title = title,
-                body = body
+            val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.EVENT_REMINDER,
+                itemId = reminder.id,
+                nowMillis = now,
+                minutesUntilDeadline = minsUntil
             )
+
+            val activeFocus = com.neuroflow.app.presentation.v2.focus.service.FocusService.activeSession.value
+            val isFocusRunning = (activeFocus != null && !activeFocus.isPaused) ||
+                com.neuroflow.app.presentation.v2.focus.service.FocusService.isFlowChainTransitionActive.value
+
+            if (isFocusRunning) {
+                preferencesDataStore.enqueueDeferredPopupAlert(
+                    com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                        category = com.neuroflow.app.domain.assistant.PopupCategory.EVENT_REMINDER,
+                        itemId = reminder.id,
+                        title = title,
+                        message = body,
+                        urgencyScore = assessment.score,
+                        retryCount = assessment.retryCount,
+                        primaryActionLabel = "Open Event",
+                        actionPayload = reminder.id
+                    ),
+                    nowMillis = now
+                )
+            } else {
+                showNotification(
+                    reminderId = reminder.id,
+                    alertKey = alertKey ?: "before_$offsetMinutes",
+                    title = title,
+                    body = body,
+                    prefs = prefs,
+                    assessment = assessment
+                )
+            }
             Result.success()
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -85,13 +123,16 @@ class EventReminderWorker @AssistedInject constructor(
         reminderId: String,
         alertKey: String,
         title: String,
-        body: String
+        body: String,
+        prefs: com.neuroflow.app.data.local.UserPreferences,
+        assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment
     ) {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notificationId = "${reminderId}_$alertKey".hashCode()
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("eventReminderId", reminderId)
+            putExtra("notificationId", notificationId)
         }
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
@@ -99,21 +140,66 @@ class EventReminderWorker @AssistedInject constructor(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val channelId = NotificationSoundManager.resolveLiveChannelId(
+        val snoozeMins = assessment.suggestedSnoozeMinutes.coerceAtMost(15)
+        val snoozeIntent = Intent(
             applicationContext,
-            NotificationCategory.DEADLINES
+            com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+        ).apply {
+            action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_SNOOZE_EVENT_10M
+            putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_REMINDER_ID, reminderId)
+            putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_SNOOZE_MINUTES, snoozeMins)
+        }
+        val snoozePi = PendingIntent.getBroadcast(
+            applicationContext,
+            notificationId + 1,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = NotificationCompat.Builder(applicationContext, channelId)
+        val channelId = NotificationSoundManager.resolveChannelForAssessment(
+            applicationContext,
+            prefs,
+            NotificationCategory.DEADLINES,
+            assessment
+        )
+        val builder = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .build()
+            .addAction(android.R.drawable.ic_menu_recent_history, "Snooze ${snoozeMins}m", snoozePi)
+
+        if (assessment.stickyNotification) {
+            val ackIntent = Intent(
+                applicationContext,
+                com.neuroflow.app.receiver.PopupNotificationActionReceiver::class.java
+            ).apply {
+                action = com.neuroflow.app.receiver.PopupNotificationActionReceiver.ACTION_ACKNOWLEDGE_STICKY
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                putExtra(
+                    com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_POPUP_CATEGORY,
+                    com.neuroflow.app.domain.assistant.PopupCategory.EVENT_REMINDER.key
+                )
+                putExtra(com.neuroflow.app.receiver.PopupNotificationActionReceiver.EXTRA_ITEM_ID, reminderId)
+            }
+            val ackPi = PendingIntent.getBroadcast(
+                applicationContext,
+                notificationId + 2,
+                ackIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Acknowledge", ackPi)
+        }
+
+        val notification = NotificationSoundManager.applyEscalatedAlertStyle(
+            builder,
+            applicationContext,
+            prefs,
+            NotificationCategory.DEADLINES,
+            assessment
+        ).build()
 
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
             androidx.core.content.ContextCompat.checkSelfPermission(

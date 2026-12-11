@@ -117,6 +117,11 @@
             android:name=".receiver.WellnessNudgeActionReceiver"
             android:exported="false" />
 
+        <!-- Handles 1-tap reschedule, complete, escalated snooze, and sticky-ack actions from escalated notifications -->
+        <receiver
+            android:name=".receiver.PopupNotificationActionReceiver"
+            android:exported="false" />
+
            <!-- Device admin receiver used for fully managed device-owner provisioning -->
         <receiver
             android:name=".receiver.DeviceAdminReceiver"

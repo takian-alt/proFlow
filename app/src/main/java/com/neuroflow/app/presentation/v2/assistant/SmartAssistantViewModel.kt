@@ -13,6 +13,8 @@ import com.neuroflow.app.data.repository.SessionRepository
 import com.neuroflow.app.data.repository.SleepLogRepository
 import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.data.repository.TimeActivityLogRepository
+import com.neuroflow.app.data.sleep.OvernightSleepDetector
+import com.neuroflow.app.data.sleep.SleepScheduleShiftProposal
 import com.neuroflow.app.data.sleep.SleepTelemetryRepository
 import com.neuroflow.app.domain.timeusage.DefaultTimeUsageLedgerService
 import com.neuroflow.app.domain.timeusage.LedgerBlockRef
@@ -78,6 +80,10 @@ data class SmartAssistantUiState(
     val breakTimer: ActiveBreakTimerState = ActiveBreakTimerState(),
     val activeEnergyBoosterNudge: com.neuroflow.app.domain.assistant.EnergyBoosterNudgeProposal? = null,
     val activeWellnessNudge: WellnessNudgeProposal? = null,
+    val deferredFocusAlerts: List<com.neuroflow.app.domain.assistant.DeferredPopupAlert> = emptyList(),
+    val urgentTaskProposal: com.neuroflow.app.domain.assistant.UrgentTaskPopupProposal? = null,
+    val activePopupAssessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment? = null,
+    val queuedPopupCount: Int = 0,
     val todayLogbook: List<DailyLogbookEntry> = emptyList(),
     val todayHydrationCount: Int = 0,
     val preferences: UserPreferences = UserPreferences(),
@@ -85,7 +91,9 @@ data class SmartAssistantUiState(
     val allTasks: List<TaskEntity> = emptyList(),
     val appUsageSnapshots: List<DailyAppUsageSnapshotEntity> = emptyList(),
     val appCategoryRules: List<AppCategoryRuleEntity> = emptyList(),
-    val recentActivityLogs: List<TimeActivityLogEntity> = emptyList()
+    val recentActivityLogs: List<TimeActivityLogEntity> = emptyList(),
+    val detectedOvernightSleep: com.neuroflow.app.data.sleep.DetectedOvernightSleep? = null,
+    val sleepScheduleShiftProposal: com.neuroflow.app.data.sleep.SleepScheduleShiftProposal? = null
 )
 
 @HiltViewModel
@@ -100,7 +108,8 @@ class SmartAssistantViewModel @Inject constructor(
     private val clockTicker: ClockTicker? = null,
     private val timeActivityLogRepository: TimeActivityLogRepository? = null,
     private val timeUsageLedgerService: TimeUsageLedgerService = DefaultTimeUsageLedgerService(),
-    private val timeBlockPersistenceCoordinator: TimeBlockPersistenceCoordinator? = null
+    private val timeBlockPersistenceCoordinator: TimeBlockPersistenceCoordinator? = null,
+    private val usageSleepDetectorService: com.neuroflow.app.data.sleep.UsageSleepDetectorService? = null
 ) : ViewModel() {
 
     private val _sessionDismissedTypes = MutableStateFlow<Set<CheckInLogType>>(emptySet())
@@ -109,7 +118,33 @@ class SmartAssistantViewModel @Inject constructor(
     private val _dismissedGapStarts = MutableStateFlow<Set<Long>>(emptySet())
     private val _toastMessage = MutableStateFlow<String?>(null)
     private val _breakTimer = MutableStateFlow(ActiveBreakTimerState())
+    private val _detectedOvernightSleep = MutableStateFlow<com.neuroflow.app.data.sleep.DetectedOvernightSleep?>(null)
     private var breakTimerJob: Job? = null
+
+    init {
+        refreshOvernightSleepDetection()
+    }
+
+    fun refreshOvernightSleepDetection(force: Boolean = false) {
+        val detector = usageSleepDetectorService ?: return
+        viewModelScope.launch {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            if (!prefs.usageSmartSleepEnabled || !detector.hasUsageAccess()) {
+                _detectedOvernightSleep.value = null
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val zoneId = ZoneId.systemDefault()
+            val detected = runCatching {
+                detector.detectLastNight(nowMillis = now, zoneId = zoneId, forceRefresh = force)
+            }.getOrNull()
+            _detectedOvernightSleep.value = detected
+            if (detected != null) {
+                // Upgrade Auto Sleep log & Borbely pressure immediately if user hasn't confirmed yet
+                runCatching { sleepPressureRepository?.refreshCurrentPressure(now) }
+            }
+        }
+    }
 
     private data class TimeUsageBundle(
         val logs: List<TimeActivityLogEntity> = emptyList(),
@@ -153,8 +188,11 @@ class SmartAssistantViewModel @Inject constructor(
             (clockTicker?.currentMinuteTick ?: flowOf(0L)).onEmpty { emit(0L) },
             _sessionDismissedTypes,
             _catchUpFlowActive,
-            _toastMessage
-        ) { tick, dismissed, catchUpActive, msg -> listOf(tick, dismissed, catchUpActive, msg) }
+            _toastMessage,
+            _detectedOvernightSleep
+        ) { tick, dismissed, catchUpActive, msg, detectedSleep ->
+            listOf(tick, dismissed, catchUpActive, msg, detectedSleep)
+        }
     ) { prefs, sleepLogs, (sessions, activeTasks, completedTasks), focusBundle, meta ->
         val activeFocus = focusBundle[0] as FocusService.Companion.ActiveFocusSession?
         val inFlowChainTransition = focusBundle[1] as Boolean
@@ -164,6 +202,8 @@ class SmartAssistantViewModel @Inject constructor(
         val dismissedTypes = meta[1] as Set<CheckInLogType>
         val catchUpFlowActive = meta[2] as Boolean
         val toast = meta[3] as String?
+        val rawDetectedSleep = meta[4] as com.neuroflow.app.data.sleep.DetectedOvernightSleep?
+        val detectedOvernightSleep = if (prefs.usageSmartSleepEnabled) rawDetectedSleep else null
         val nowMillis = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         val epochDay = SmartAssistantCodecs.currentEpochDay(nowMillis, zoneId)
@@ -183,19 +223,145 @@ class SmartAssistantViewModel @Inject constructor(
             nowMillis = nowMillis
         )
 
-        val rawDueProposal = ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
-            prefs = prefs,
-            nowMillis = nowMillis,
-            isFocusSessionActive = isFocusRunning,
-            sleepLogs = sleepLogs,
-            zoneId = zoneId,
-            usableEnergy = snapshot.usableEnergy,
-            sleepPressureS = snapshot.homeostaticPressureS
-        )
+        // 1. Focus-deferred queue flush (highest priority once Focus finishes, with stale decay applied)
+        val activeTaskIds = activeTasks.map { it.id }.toSet()
+        val deferredFocusAlerts = if (!isFocusRunning && !breakTimer.isActive) {
+            com.neuroflow.app.domain.assistant.DeferredPopupQueueCodec.parseWithDecay(
+                json = prefs.deferredPopupQueueJson,
+                prefs = prefs,
+                nowMillis = nowMillis
+            ).filter { alert ->
+                when (alert.category) {
+                    com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                    com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE ->
+                        alert.itemId in activeTaskIds
+                    else -> true
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        // 2. Active Duolingo Max Track 2 distraction takeover (when user opens NeuroFlow mid-episode)
+        val duolingoDistractionProposal = if (!isFocusRunning && !breakTimer.isActive && deferredFocusAlerts.isEmpty() && prefs.duolingoMaxUrgentEnabled) {
+            val guardState = com.neuroflow.app.domain.assistant.DistractionGuardEngine.parseState(
+                prefs.distractionGuardStateJson,
+                nowMillis,
+                zoneId
+            )
+            val isFreshEpisode = guardState.lastAlertSentAtMillis > 0L &&
+                (nowMillis - guardState.lastAlertSentAtMillis) <= 45 * 60_000L
+            if (guardState.activeIsDuolingoTrack && guardState.episodeStage >= 2 && isFreshEpisode) {
+                val targetTask = activeTasks.firstOrNull {
+                    it.id == guardState.activeTaskId && it.id !in guardState.mutedUrgentTaskIdsToday
+                } ?: com.neuroflow.app.domain.assistant.DistractionGuardEngine.selectTargetTask(
+                    activeTasks = activeTasks,
+                    prefs = prefs,
+                    state = guardState,
+                    nowMillis = nowMillis
+                )?.takeIf { (_, track) ->
+                    track == com.neuroflow.app.domain.assistant.DistractionTrack.DUOLINGO_MAX_URGENT
+                }?.first
+                val taskSnoozeUntil = targetTask?.let { guardState.urgentSnoozeUntilByTask[it.id] ?: 0L } ?: 0L
+                if (targetTask != null && taskSnoozeUntil <= nowMillis) {
+                    val stage = com.neuroflow.app.domain.assistant.DuolingoEscalationStage.fromStage(
+                        guardState.episodeStage
+                    )
+                    val appLabel = guardState.activeAppLabel.ifBlank {
+                        com.neuroflow.app.domain.assistant.DistractionGuardEngine.friendlyLabelFromPackage(
+                            guardState.activePackage
+                        )
+                    }
+                    val elapsedMins = ((nowMillis - guardState.episodeStartedAtMillis).coerceAtLeast(60_000L) / 60_000L).toInt()
+                    val copy = com.neuroflow.app.domain.assistant.DistractionGuardEngine.buildDuolingoCopy(
+                        stage = stage,
+                        taskTitle = targetTask.title,
+                        appLabel = appLabel,
+                        elapsedMinutes = elapsedMins
+                    )
+                    val tier = if (stage.stage >= 3) {
+                        com.neuroflow.app.domain.assistant.PopupEscalationTier.MODAL_TAKEOVER
+                    } else {
+                        com.neuroflow.app.domain.assistant.PopupEscalationTier.ELEVATED_BANNER
+                    }
+                    val nextSnoozeCount = (guardState.urgentSnoozeCountByTask[targetTask.id] ?: 0) + 1
+                    val snoozeMins = com.neuroflow.app.domain.assistant.DistractionGuardEngine
+                        .computeDuolingoCompressedSnoozeMinutes(
+                            snoozeCount = nextSnoozeCount,
+                            maxCapMinutes = prefs.duolingoMaxSnoozeCapMinutes
+                        )
+                    com.neuroflow.app.domain.assistant.UrgentTaskPopupProposal(
+                        task = targetTask,
+                        reason = if (targetTask.isFrog) {
+                            com.neuroflow.app.domain.assistant.UrgentTaskPopupReason.AVOIDED_FROG
+                        } else {
+                            com.neuroflow.app.domain.assistant.UrgentTaskPopupReason.DEADLINE_IMMINENT
+                        },
+                        title = copy.title,
+                        subtitle = copy.message,
+                        contextPill = copy.badge,
+                        primaryActionLabel = "2m Micro-Start",
+                        assessment = com.neuroflow.app.domain.assistant.PopupUrgencyAssessment(
+                            score = (72 + stage.stage * 5).coerceAtMost(100),
+                            tier = tier,
+                            retryCount = stage.stage,
+                            suggestedSnoozeMinutes = snoozeMins,
+                            stickyNotification = copy.sticky,
+                            escalatedSoundAndHaptics = stage.stage >= 3,
+                            primaryReasonTag = "DUOLINGO_MAX_STAGE_${stage.stage}"
+                        )
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
+        // 2B. Urgent task / avoided Frog / streak-at-risk evaluation
+        val rawUrgentTaskProposal = duolingoDistractionProposal ?: if (!isFocusRunning && !breakTimer.isActive && deferredFocusAlerts.isEmpty()) {
+            com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.evaluateUrgentTaskPopup(
+                prefs = prefs,
+                activeTasks = activeTasks,
+                completedTasks = completedTasks,
+                nowMillis = nowMillis,
+                isFocusSessionActive = isFocusRunning,
+                usableEnergy = snapshot.usableEnergy,
+                zoneId = zoneId
+            )
+        } else {
+            null
+        }
+        val isTier3UrgentTask = rawUrgentTaskProposal?.assessment?.tier ==
+            com.neuroflow.app.domain.assistant.PopupEscalationTier.MODAL_TAKEOVER
+
+        val rawDueProposal = if (deferredFocusAlerts.isEmpty() && !isTier3UrgentTask) {
+            ProactiveCheckInCoordinator.evaluateNextDueCheckInProposal(
+                prefs = prefs,
+                nowMillis = nowMillis,
+                isFocusSessionActive = isFocusRunning,
+                sleepLogs = sleepLogs,
+                zoneId = zoneId,
+                usableEnergy = snapshot.usableEnergy,
+                sleepPressureS = snapshot.homeostaticPressureS,
+                detectedOvernightSleep = detectedOvernightSleep
+            )
+        } else {
+            null
+        }
         val dueCheckInProposal = rawDueProposal?.takeUnless { it.type in dismissedTypes }
         val dueCheckIn = dueCheckInProposal?.config
+        val urgentTaskProposal = if (isTier3UrgentTask || dueCheckIn == null) rawUrgentTaskProposal else null
 
-        val missedCheckInsProposal = if (dueCheckIn == null && !breakTimer.isActive) {
+        val missedCheckInsProposal = if (
+            deferredFocusAlerts.isEmpty() &&
+            urgentTaskProposal == null &&
+            dueCheckIn == null &&
+            !breakTimer.isActive
+        ) {
             ProactiveCheckInCoordinator.evaluateMissedCheckInCatchUp(
                 prefs = prefs,
                 nowMillis = nowMillis,
@@ -215,7 +381,17 @@ class SmartAssistantViewModel @Inject constructor(
             zoneId = zoneId
         )
 
-        val inGlobalPopupCooldown = ProactiveCheckInCoordinator.isInGlobalPopupCooldown(prefs, nowMillis)
+        // Adaptive cooldowns by aggressiveness tier instead of rigid 20-minute ceiling
+        val inTier1Cooldown = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.isGlobalCooldownBlocking(
+            prefs = prefs,
+            nowMillis = nowMillis,
+            tier = com.neuroflow.app.domain.assistant.PopupEscalationTier.INLINE_CARD
+        )
+        val inTier2Cooldown = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.isGlobalCooldownBlocking(
+            prefs = prefs,
+            nowMillis = nowMillis,
+            tier = com.neuroflow.app.domain.assistant.PopupEscalationTier.ELEVATED_BANNER
+        )
 
         val burnoutRiskState = BurnoutGuardEngine.evaluateBurnoutRisk(
             prefs = prefs,
@@ -227,13 +403,27 @@ class SmartAssistantViewModel @Inject constructor(
             zoneId = zoneId
         )
 
+        val burnoutAssessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+            prefs = prefs,
+            category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+            itemId = "burnout_rest_${epochDay}",
+            nowMillis = nowMillis,
+            zoneId = zoneId,
+            usableEnergy = snapshot.usableEnergy,
+            energyPhase = snapshot.phase,
+            burnoutRiskLevel = burnoutRiskState.riskLevel,
+            unbrokenLoadMinutes = burnoutRiskState.unbrokenLoadMinutes
+        )
+
         val dueProtectedSlot = if (
             timeActivityLogRepository != null &&
             !isFocusRunning &&
+            deferredFocusAlerts.isEmpty() &&
+            urgentTaskProposal == null &&
             dueCheckIn == null &&
             missedCheckInsProposal == null &&
             !breakTimer.isActive &&
-            !inGlobalPopupCooldown
+            !inTier2Cooldown
         ) {
             timeUsageLedgerService.evaluateDueProtectedSlotPopup(
                 protectedSlots = prefs.protectedTimeSlots,
@@ -247,11 +437,18 @@ class SmartAssistantViewModel @Inject constructor(
         }
 
         val hasMaturedRestSnooze = prefs.nextRestCheckInAllowedAtMillis in 1L..nowMillis
+        val restCooldownBlocked = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.isGlobalCooldownBlocking(
+            prefs = prefs,
+            nowMillis = nowMillis,
+            tier = burnoutAssessment.tier
+        )
         val activeRestCheckIn = if (
+            deferredFocusAlerts.isEmpty() &&
+            urgentTaskProposal == null &&
             dueCheckIn == null &&
             missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
-            (!inGlobalPopupCooldown || hasMaturedRestSnooze)
+            (!restCooldownBlocked || hasMaturedRestSnooze)
         ) {
             BurnoutGuardEngine.evaluatePersistentRestCheckIn(
                 prefs = prefs,
@@ -264,15 +461,26 @@ class SmartAssistantViewModel @Inject constructor(
             null
         }
 
+        val gapBaseAssessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+            prefs = prefs,
+            category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+            itemId = "gap_${epochDay}",
+            nowMillis = nowMillis,
+            zoneId = zoneId
+        )
+
         val (activeGapCatchUp, isEveningGapWrapUp) = if (
             timeActivityLogRepository != null &&
             !isFocusRunning &&
+            deferredFocusAlerts.isEmpty() &&
+            urgentTaskProposal == null &&
             dueCheckIn == null &&
             missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
             activeRestCheckIn == null &&
             !breakTimer.isActive &&
-            !inGlobalPopupCooldown
+            !inTier1Cooldown &&
+            !gapBaseAssessment.suppressedForQuietNoiseHour
         ) {
             val zdtNow = java.time.Instant.ofEpochMilli(nowMillis).atZone(zoneId)
             val nowMinute = zdtNow.hour * 60 + zdtNow.minute
@@ -357,14 +565,29 @@ class SmartAssistantViewModel @Inject constructor(
                 )
             }
 
+        val wellnessBaseAssessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+            prefs = prefs,
+            category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+            itemId = "wellness_${epochDay}",
+            nowMillis = nowMillis,
+            zoneId = zoneId,
+            usableEnergy = snapshot.usableEnergy,
+            energyPhase = snapshot.phase,
+            burnoutRiskLevel = burnoutRiskState.riskLevel,
+            unbrokenLoadMinutes = burnoutRiskState.unbrokenLoadMinutes
+        )
+
         val activeEnergyBoosterNudge = if (
+            deferredFocusAlerts.isEmpty() &&
+            urgentTaskProposal == null &&
             dueCheckIn == null &&
             missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
             activeGapCatchUp == null &&
             activeRestCheckIn == null &&
             !breakTimer.isActive &&
-            !inGlobalPopupCooldown
+            !inTier1Cooldown &&
+            !wellnessBaseAssessment.suppressedForQuietNoiseHour
         ) {
             val dayEndMillis = dayStartMillis + 24L * 3_600_000L - 1L
             val boosterCtx = com.neuroflow.app.domain.assistant.EnergyBoosterEngine
@@ -405,6 +628,8 @@ class SmartAssistantViewModel @Inject constructor(
         }
 
         val wellnessNudge = if (
+            deferredFocusAlerts.isEmpty() &&
+            urgentTaskProposal == null &&
             dueCheckIn == null &&
             missedCheckInsProposal == null &&
             dueProtectedSlot == null &&
@@ -412,7 +637,8 @@ class SmartAssistantViewModel @Inject constructor(
             activeRestCheckIn == null &&
             activeEnergyBoosterNudge == null &&
             !breakTimer.isActive &&
-            !inGlobalPopupCooldown
+            !inTier1Cooldown &&
+            !wellnessBaseAssessment.suppressedForQuietNoiseHour
         ) {
             WellnessNudgeEvaluator.evaluateWellnessNudge(
                 prefs = prefs,
@@ -427,7 +653,99 @@ class SmartAssistantViewModel @Inject constructor(
             null
         }
 
+        val activePopupAssessment = when {
+            deferredFocusAlerts.isNotEmpty() -> {
+                val top = deferredFocusAlerts.first()
+                val ageMins = ((nowMillis - top.enqueuedAtMillis) / 60_000L).coerceAtLeast(0L)
+                com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = top.category,
+                    itemId = top.itemId,
+                    nowMillis = nowMillis,
+                    zoneId = zoneId,
+                    explicitRetryCount = top.retryCount,
+                    alertAgeMinutes = ageMins
+                ).let { assessed ->
+                    val effectiveScore = if (assessed.isStaleDecayed) {
+                        minOf(assessed.score, top.urgencyScore)
+                    } else {
+                        maxOf(assessed.score, top.urgencyScore)
+                    }
+                    val mode = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.resolveMode(prefs)
+                    val tier = when {
+                        assessed.isStaleDecayed -> assessed.tier
+                        effectiveScore >= mode.tier3Threshold && prefs.popupModalTakeoverEnabled ->
+                            com.neuroflow.app.domain.assistant.PopupEscalationTier.MODAL_TAKEOVER
+                        effectiveScore >= mode.tier2Threshold ->
+                            com.neuroflow.app.domain.assistant.PopupEscalationTier.ELEVATED_BANNER
+                        else -> assessed.tier
+                    }
+                    assessed.copy(
+                        score = effectiveScore,
+                        tier = tier,
+                        primaryReasonTag = if (assessed.isStaleDecayed) {
+                            "Held · Decayed -${assessed.staleDecayPoints}pt"
+                        } else {
+                            "Held during Focus"
+                        }
+                    )
+                }
+            }
+            urgentTaskProposal != null -> urgentTaskProposal.assessment
+            dueCheckInProposal != null -> {
+                val dailyState = SmartAssistantCodecs.parseDailyCheckInState(prefs.dailyCheckInStateJson, epochDay)
+                val checkInRetries = dailyState[dueCheckInProposal.type]?.retryCount ?: 0
+                val nowMinuteOfDay = java.time.Instant.ofEpochMilli(nowMillis).atZone(zoneId).let {
+                    it.hour * 60 + it.minute
+                }
+                val (windowStartMin, _) = ProactiveCheckInCoordinator.resolveEffectiveWindow(
+                    dueCheckInProposal.config,
+                    prefs
+                )
+                val checkInAgeMins = (nowMinuteOfDay - windowStartMin).coerceAtLeast(0).toLong()
+                com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                    itemId = dueCheckInProposal.type.name,
+                    nowMillis = nowMillis,
+                    zoneId = zoneId,
+                    explicitRetryCount = checkInRetries,
+                    usableEnergy = snapshot.usableEnergy,
+                    energyPhase = snapshot.phase,
+                    alertAgeMinutes = checkInAgeMins
+                )
+            }
+            missedCheckInsProposal != null -> com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = "missed_catchup_${epochDay}",
+                nowMillis = nowMillis,
+                zoneId = zoneId,
+                explicitRetryCount = if (missedCheckInsProposal.items.size >= 3) 1 else 0
+            )
+            dueProtectedSlot != null -> com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+                itemId = dueProtectedSlot.sourceRefId,
+                nowMillis = nowMillis,
+                zoneId = zoneId
+            )
+            activeRestCheckIn != null -> burnoutAssessment
+            activeGapCatchUp != null -> gapBaseAssessment
+            activeEnergyBoosterNudge != null || wellnessNudge != null -> wellnessBaseAssessment
+            else -> null
+        }
+
+        val queuedPopupCount = (deferredFocusAlerts.size - 1).coerceAtLeast(0) +
+            (if (deferredFocusAlerts.isNotEmpty() && rawUrgentTaskProposal != null) 1 else 0)
+
         val hydrationCount = if (prefs.todayHydrationEpochDay == epochDay) prefs.todayHydrationCount else 0
+        val sleepScheduleShiftProposal = com.neuroflow.app.data.sleep.OvernightSleepDetector.evaluateScheduleShiftProposal(
+            sleepLogs = sleepLogs,
+            prefs = prefs,
+            nowMillis = nowMillis,
+            zoneId = zoneId
+        )
 
         SmartAssistantUiState(
             dueCheckInProposal = dueCheckInProposal,
@@ -441,6 +759,10 @@ class SmartAssistantViewModel @Inject constructor(
             breakTimer = breakTimer,
             activeEnergyBoosterNudge = activeEnergyBoosterNudge,
             activeWellnessNudge = wellnessNudge,
+            deferredFocusAlerts = deferredFocusAlerts,
+            urgentTaskProposal = urgentTaskProposal,
+            activePopupAssessment = activePopupAssessment,
+            queuedPopupCount = queuedPopupCount,
             todayLogbook = todayLogbook,
             todayHydrationCount = hydrationCount,
             preferences = prefs,
@@ -448,7 +770,9 @@ class SmartAssistantViewModel @Inject constructor(
             allTasks = activeTasks + completedTasks,
             appUsageSnapshots = timeUsage.snapshots,
             appCategoryRules = timeUsage.rules,
-            recentActivityLogs = timeUsage.logs
+            recentActivityLogs = timeUsage.logs,
+            detectedOvernightSleep = detectedOvernightSleep,
+            sleepScheduleShiftProposal = sleepScheduleShiftProposal
         )
     }.stateIn(
         viewModelScope,
@@ -480,10 +804,12 @@ class SmartAssistantViewModel @Inject constructor(
                 return@launch
             }
 
-            // Clear any overlapping manual or auto-default logs for the same sleep window to prevent duplicates/mismatches
+            // Clear any overlapping manual or auto-estimated logs for the same sleep window to prevent duplicates/mismatches
             val overlapping = sleepLogRepository?.getOverlapping(safeBed - 30 * 60_000L, safeWake + 30 * 60_000L).orEmpty()
             overlapping.forEach { existing ->
-                if (existing.source == "AUTO_DEFAULT" || existing.source == "MANUAL") {
+                if (com.neuroflow.app.data.sleep.OvernightSleepDetector.isAutoEstimatedSource(existing.source) ||
+                    existing.source == "MANUAL"
+                ) {
                     if (sleepPressureRepository != null) {
                         sleepPressureRepository.deleteSleepLog(existing.id)
                     } else {
@@ -520,6 +846,12 @@ class SmartAssistantViewModel @Inject constructor(
                     detailLabel = "$bedLabel → $wakeLabel ($durLabel)"
                 ),
                 promptHandledAtMillis = now
+            )
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = CheckInLogType.SLEEP_RECAP.name,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                nowMillis = now
             )
             _sessionDismissedTypes.value = _sessionDismissedTypes.value - CheckInLogType.SLEEP_RECAP
             _toastMessage.value = "🌙 Sleep logged: $bedLabel → $wakeLabel ($durLabel)"
@@ -635,6 +967,12 @@ class SmartAssistantViewModel @Inject constructor(
                 ),
                 promptHandledAtMillis = now
             )
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = type.name,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                nowMillis = now
+            )
             _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
             val formattedTime = SmartAssistantCodecs.formatTimestampShort(clampedTs, zoneId)
             _toastMessage.value = "${type.emoji} ${type.displayName} logged for $formattedTime"
@@ -686,6 +1024,12 @@ class SmartAssistantViewModel @Inject constructor(
                 ),
                 promptHandledAtMillis = now
             )
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = type.name,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+                nowMillis = now
+            )
             _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
             val formattedTime = SmartAssistantCodecs.formatTimestampShort(safeTarget, zoneId)
             _toastMessage.value = "Got it — I'll ask about ${type.displayName.lowercase()} after $formattedTime"
@@ -710,6 +1054,12 @@ class SmartAssistantViewModel @Inject constructor(
                 ),
                 promptHandledAtMillis = now
             )
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = type.name,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SKIPPED,
+                nowMillis = now
+            )
             _sessionDismissedTypes.value = _sessionDismissedTypes.value + type
             _toastMessage.value = "Skipped ${type.displayName.lowercase()} for today"
         }
@@ -732,12 +1082,21 @@ class SmartAssistantViewModel @Inject constructor(
                 epochDay
             )[type]?.retryCount ?: 0
 
+            val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = type.name,
+                nowMillis = now,
+                zoneId = zoneId,
+                explicitRetryCount = existingRetry + 1
+            )
             val remainingMinutes = effectiveEnd - nowMinute
-            val followUpMinutes = if (remainingMinutes >= ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES) {
+            val baseFollowUp = if (remainingMinutes >= ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES) {
                 ProactiveCheckInCoordinator.DISMISS_FOLLOW_UP_MINUTES
             } else {
                 ProactiveCheckInCoordinator.CATCH_UP_SNOOZE_MINUTES
             }
+            val followUpMinutes = minOf(baseFollowUp, assessment.suggestedSnoozeMinutes).coerceAtLeast(10)
             val followUpTarget = now + followUpMinutes * 60_000L
             preferencesDataStore.updateDailyCheckInRecord(
                 epochDay = epochDay,
@@ -749,6 +1108,13 @@ class SmartAssistantViewModel @Inject constructor(
                 ),
                 promptHandledAtMillis = now
             )
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.CHECK_IN,
+                itemId = type.name,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.DISMISSED,
+                nowMillis = now,
+                snoozeUntilMillis = followUpTarget
+            )
             _sessionDismissedTypes.value = _sessionDismissedTypes.value - type
             _toastMessage.value = "Okay — I'll check back about ${type.displayName.lowercase()} in ${followUpMinutes}m"
         }
@@ -758,15 +1124,20 @@ class SmartAssistantViewModel @Inject constructor(
         val now = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         if (item.type == CheckInLogType.SLEEP_RECAP) {
-            val prefs = uiState.value.preferences
-            val (bedMillis, wakeMillis) = SmartAssistantCodecs.resolveLastNightSleepInterval(
-                bedHour = prefs.sleepHour,
-                bedMinute = 0,
-                wakeHour = prefs.wakeUpHour,
-                wakeMinute = 0,
-                nowMillis = now,
-                zoneId = zoneId
-            )
+            val detected = _detectedOvernightSleep.value
+            val (bedMillis, wakeMillis) = if (detected != null) {
+                detected.detectedBedtimeMillis to detected.detectedWakeMillis
+            } else {
+                val prefs = uiState.value.preferences
+                SmartAssistantCodecs.resolveLastNightSleepInterval(
+                    bedHour = prefs.sleepHour,
+                    bedMinute = 0,
+                    wakeHour = prefs.wakeUpHour,
+                    wakeMinute = 0,
+                    nowMillis = now,
+                    zoneId = zoneId
+                )
+            }
             logSleepInterval(bedtimeMillis = bedMillis, wakeMillis = wakeMillis, fromCatchUp = true)
             return
         }
@@ -851,6 +1222,11 @@ class SmartAssistantViewModel @Inject constructor(
     fun logHydrationDrink() {
         viewModelScope.launch {
             preferencesDataStore.recordHydrationDrink()
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+                itemId = "hydration",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED
+            )
             _toastMessage.value = "💧 Hydration logged — stay sharp!"
         }
     }
@@ -858,6 +1234,11 @@ class SmartAssistantViewModel @Inject constructor(
     fun dismissWellnessNudge() {
         viewModelScope.launch {
             preferencesDataStore.dismissWellnessNudge()
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+                itemId = "wellness_nudge",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.DISMISSED
+            )
         }
     }
 
@@ -874,15 +1255,38 @@ class SmartAssistantViewModel @Inject constructor(
                 durationMinutes = safeMins,
                 source = source
             )
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                itemId = "burnout_rest",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED
+            )
             _toastMessage.value = "🌿 ${safeMins}m rest logged — burnout pressure eased!"
         }
     }
 
     fun snoozeRestCheckInNotYet(followUpMinutes: Int = BurnoutGuardEngine.REST_CHECK_IN_FOLLOW_UP_MINUTES) {
-        val mins = followUpMinutes.coerceIn(20, 30)
+        val mins = followUpMinutes.coerceIn(10, 30)
         viewModelScope.launch {
-            preferencesDataStore.snoozeRestCheckIn(followUpMinutes = mins)
-            _toastMessage.value = "Got it — I'll check in again in ${mins}m"
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val now = System.currentTimeMillis()
+            val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                prefs = prefs,
+                category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                itemId = "burnout_rest",
+                nowMillis = now,
+                burnoutRiskLevel = uiState.value.burnoutRiskState.riskLevel,
+                unbrokenLoadMinutes = uiState.value.burnoutRiskState.unbrokenLoadMinutes
+            )
+            val compressedMins = minOf(mins, assessment.suggestedSnoozeMinutes).coerceAtLeast(10)
+            preferencesDataStore.snoozeRestCheckIn(followUpMinutes = compressedMins)
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                itemId = "burnout_rest",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+                nowMillis = now,
+                snoozeUntilMillis = now + compressedMins * 60_000L
+            )
+            _toastMessage.value = "Got it — I'll check in again in ${compressedMins}m"
         }
     }
 
@@ -1037,19 +1441,38 @@ class SmartAssistantViewModel @Inject constructor(
             }
             // Enforce unified global popup cooldown after completing any booster from the popup
             preferencesDataStore.snoozeEnergyBoosterNudge(snoozeMinutes = 20, nowMillis = now)
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+                itemId = rec.type.name,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                nowMillis = now
+            )
             _toastMessage.value = "${rec.emoji} ${rec.title} logged — energy curve updated!"
         }
     }
 
     fun snoozeEnergyBoosterNudge(snoozeMinutes: Int = 45) {
         viewModelScope.launch {
+            val now = System.currentTimeMillis()
             preferencesDataStore.snoozeEnergyBoosterNudge(snoozeMinutes = snoozeMinutes)
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY,
+                itemId = "energy_booster",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+                nowMillis = now,
+                snoozeUntilMillis = now + snoozeMinutes * 60_000L
+            )
         }
     }
 
     fun confirmProtectedSlot(item: PendingProtectedSlotItem) {
         viewModelScope.launch {
             timeActivityLogRepository?.confirmProtectedSlot(item)
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+                itemId = item.sourceRefId,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED
+            )
             _snoozedProtectedSlotRefs.value = _snoozedProtectedSlotRefs.value - item.sourceRefId
             _toastMessage.value = "Logged ${item.slot.label.ifBlank { item.mappedBucket.displayName }} (${formatDurationBrief(item.slot.durationMinutes)})"
         }
@@ -1058,6 +1481,11 @@ class SmartAssistantViewModel @Inject constructor(
     fun skipProtectedSlot(item: PendingProtectedSlotItem) {
         viewModelScope.launch {
             timeActivityLogRepository?.skipProtectedSlot(item)
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+                itemId = item.sourceRefId,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SKIPPED
+            )
             _snoozedProtectedSlotRefs.value = _snoozedProtectedSlotRefs.value - item.sourceRefId
             _toastMessage.value = "Skipped ${item.slot.label.ifBlank { "slot" }} for today"
         }
@@ -1065,6 +1493,12 @@ class SmartAssistantViewModel @Inject constructor(
 
     fun snoozeProtectedSlot(refId: String) {
         _snoozedProtectedSlotRefs.value = _snoozedProtectedSlotRefs.value + refId
+        recordPopupOutcome(
+            category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+            itemId = refId,
+            outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+            snoozeMinutes = 20
+        )
     }
 
     fun logGapCatchUpQuick(
@@ -1087,6 +1521,11 @@ class SmartAssistantViewModel @Inject constructor(
             if (isEveningWrapUp) {
                 preferencesDataStore.markEveningGapWrapUpShown(epochDay)
             }
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+                itemId = "gap_${epochDay}",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED
+            )
             _dismissedGapStarts.value = _dismissedGapStarts.value + guess.gapStartMillis
             _toastMessage.value = "Logged ${formatDurationBrief(guess.durationMinutes)} · $label"
         }
@@ -1103,16 +1542,26 @@ class SmartAssistantViewModel @Inject constructor(
             if (isEveningWrapUp) {
                 preferencesDataStore.markEveningGapWrapUpShown(epochDay)
             }
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+                itemId = "gap_${epochDay}",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SKIPPED
+            )
             _dismissedGapStarts.value = _dismissedGapStarts.value + guess.gapStartMillis
         }
     }
 
     fun dismissGapPromptTemporarily(gapStartMillis: Long, isEveningWrapUp: Boolean = false) {
         viewModelScope.launch {
+            val epochDay = SmartAssistantCodecs.currentEpochDay(System.currentTimeMillis())
             if (isEveningWrapUp) {
-                val epochDay = SmartAssistantCodecs.currentEpochDay(System.currentTimeMillis())
                 preferencesDataStore.markEveningGapWrapUpShown(epochDay)
             }
+            preferencesDataStore.recordPopupInteraction(
+                category = com.neuroflow.app.domain.assistant.PopupCategory.TIME_GAP,
+                itemId = "gap_${epochDay}",
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.DISMISSED
+            )
             _dismissedGapStarts.value = _dismissedGapStarts.value + gapStartMillis
         }
     }
@@ -1135,5 +1584,211 @@ class SmartAssistantViewModel @Inject constructor(
 
     fun clearToastMessage() {
         _toastMessage.value = null
+    }
+
+    // ── Smart Popup Habit Telemetry & 1-Tap Action Chaining ────────────────────────
+
+    fun recordPopupOutcome(
+        category: com.neuroflow.app.domain.assistant.PopupCategory,
+        itemId: String,
+        outcome: com.neuroflow.app.domain.assistant.PopupInteractionOutcome,
+        snoozeMinutes: Int? = null
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            preferencesDataStore.recordPopupInteraction(
+                category = category,
+                itemId = itemId,
+                outcome = outcome,
+                nowMillis = now,
+                snoozeUntilMillis = snoozeMinutes?.let { now + it * 60_000L }
+            )
+        }
+    }
+
+    fun actOnUrgentTask(proposal: com.neuroflow.app.domain.assistant.UrgentTaskPopupProposal) {
+        viewModelScope.launch {
+            val category = when (proposal.reason) {
+                com.neuroflow.app.domain.assistant.UrgentTaskPopupReason.AVOIDED_FROG ->
+                    com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE
+                com.neuroflow.app.domain.assistant.UrgentTaskPopupReason.STREAK_AT_RISK ->
+                    com.neuroflow.app.domain.assistant.PopupCategory.STREAK_RISK
+                else -> com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE
+            }
+            val itemId = proposal.task?.id ?: "streak_${SmartAssistantCodecs.currentEpochDay(System.currentTimeMillis())}"
+            preferencesDataStore.recordPopupInteraction(
+                category = category,
+                itemId = itemId,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED
+            )
+            preferencesDataStore.dequeueDeferredPopupAlert("${category.key}:$itemId")
+            preferencesDataStore.recordDistractionFocusReset()
+        }
+    }
+
+    fun completeTaskFromPopup(taskId: String) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val task = taskRepository?.getById(taskId)
+            if (task != null) {
+                taskRepository?.completeAndRecur(task, now)
+                preferencesDataStore.recordPopupInteraction(
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                    itemId = taskId,
+                    outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                    nowMillis = now
+                )
+                preferencesDataStore.dequeueDeferredPopupAlert(
+                    "${com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE.key}:$taskId",
+                    nowMillis = now
+                )
+                preferencesDataStore.dequeueDeferredPopupAlert(
+                    "${com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE.key}:$taskId",
+                    nowMillis = now
+                )
+                preferencesDataStore.recordDistractionFocusReset(nowMillis = now)
+                _toastMessage.value = "✅ Completed \"${task.title}\""
+            }
+        }
+    }
+
+    fun rescheduleTaskFromPopup(taskId: String, deltaMinutes: Int = 60) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val task = taskRepository?.getById(taskId)
+            if (task != null) {
+                val targetMs = maxOf(now + deltaMinutes * 60_000L, (task.scheduledTime ?: now) + deltaMinutes * 60_000L)
+                val newDate = com.neuroflow.app.data.local.entity.startOfLocalDay(targetMs)
+                taskRepository?.update(
+                    task.copy(
+                        scheduledDate = newDate,
+                        scheduledTime = targetMs,
+                        deadlineDate = if (task.deadlineDate != null) newDate else null,
+                        deadlineTime = if (task.deadlineTime != null) targetMs else null,
+                        postponeCount = task.postponeCount + 1,
+                        updatedAt = now
+                    )
+                )
+                preferencesDataStore.recordPopupInteraction(
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE,
+                    itemId = taskId,
+                    outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.RESCHEDULED,
+                    nowMillis = now,
+                    snoozeUntilMillis = targetMs
+                )
+                preferencesDataStore.dequeueDeferredPopupAlert(
+                    "${com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE.key}:$taskId",
+                    nowMillis = now
+                )
+                preferencesDataStore.dequeueDeferredPopupAlert(
+                    "${com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE.key}:$taskId",
+                    nowMillis = now
+                )
+                preferencesDataStore.recordDistractionFocusReset(nowMillis = now)
+                _toastMessage.value = "⏱️ Rescheduled \"${task.title}\" +${deltaMinutes}m"
+            }
+        }
+    }
+
+    fun snoozeUrgentTaskPopup(proposal: com.neuroflow.app.domain.assistant.UrgentTaskPopupProposal) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val category = when (proposal.reason) {
+                com.neuroflow.app.domain.assistant.UrgentTaskPopupReason.AVOIDED_FROG ->
+                    com.neuroflow.app.domain.assistant.PopupCategory.AUTONOMY_AVOIDANCE
+                com.neuroflow.app.domain.assistant.UrgentTaskPopupReason.STREAK_AT_RISK ->
+                    com.neuroflow.app.domain.assistant.PopupCategory.STREAK_RISK
+                else -> com.neuroflow.app.domain.assistant.PopupCategory.TASK_DEADLINE
+            }
+            val itemId = proposal.task?.id ?: "streak_${SmartAssistantCodecs.currentEpochDay(now)}"
+            val snoozeMins = proposal.assessment.suggestedSnoozeMinutes
+            preferencesDataStore.recordPopupInteraction(
+                category = category,
+                itemId = itemId,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+                nowMillis = now,
+                snoozeUntilMillis = now + snoozeMins * 60_000L
+            )
+            if (proposal.assessment.primaryReasonTag.startsWith("DUOLINGO_MAX")) {
+                preferencesDataStore.recordDistractionDismissOrSwipe(
+                    isDuolingoTrack = true,
+                    taskId = proposal.task?.id,
+                    nowMillis = now
+                )
+            }
+            _toastMessage.value = "⏰ Escalating follow-up in ${snoozeMins}m"
+        }
+    }
+
+    fun actOnDeferredAlert(alert: com.neuroflow.app.domain.assistant.DeferredPopupAlert) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            preferencesDataStore.dequeueDeferredPopupAlert(alert.dedupKey, nowMillis = now)
+            preferencesDataStore.recordPopupInteraction(
+                category = alert.category,
+                itemId = alert.itemId,
+                outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.ACTED,
+                nowMillis = now
+            )
+            if (uiState.value.deferredFocusAlerts.size <= 1) {
+                preferencesDataStore.clearFocusEndedFlushPending()
+            }
+        }
+    }
+
+    fun dismissDeferredAlert(
+        alert: com.neuroflow.app.domain.assistant.DeferredPopupAlert,
+        outcome: com.neuroflow.app.domain.assistant.PopupInteractionOutcome =
+            com.neuroflow.app.domain.assistant.PopupInteractionOutcome.DISMISSED
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            preferencesDataStore.dequeueDeferredPopupAlert(alert.dedupKey, nowMillis = now)
+            preferencesDataStore.recordPopupInteraction(
+                category = alert.category,
+                itemId = alert.itemId,
+                outcome = outcome,
+                nowMillis = now,
+                snoozeUntilMillis = if (outcome == com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED) {
+                    now + 15 * 60_000L
+                } else {
+                    null
+                }
+            )
+            if (uiState.value.deferredFocusAlerts.size <= 1) {
+                preferencesDataStore.clearFocusEndedFlushPending()
+            }
+        }
+    }
+
+    fun clearAllDeferredAlerts() {
+        viewModelScope.launch {
+            preferencesDataStore.clearDeferredPopupQueue()
+            _toastMessage.value = "Cleared queued post-Focus alerts"
+        }
+    }
+
+    fun acceptSleepScheduleShift(proposal: SleepScheduleShiftProposal) {
+        viewModelScope.launch {
+            preferencesDataStore.updatePreferences { prefs ->
+                prefs.copy(
+                    sleepHour = proposal.suggestedSleepHour.coerceIn(0, 23),
+                    wakeUpHour = proposal.suggestedWakeHour.coerceIn(0, 23),
+                    sleepScheduleShiftDismissedUntilMillis = 0L
+                )
+            }
+            sleepPressureRepository?.refreshCurrentPressure()
+            _toastMessage.value = "Updated target sleep schedule"
+        }
+    }
+
+    fun dismissSleepScheduleShift() {
+        viewModelScope.launch {
+            val dismissUntil = System.currentTimeMillis() + OvernightSleepDetector.SCHEDULE_SHIFT_DISMISS_COOLDOWN_MILLIS
+            preferencesDataStore.updatePreferences { prefs ->
+                prefs.copy(sleepScheduleShiftDismissedUntilMillis = dismissUntil)
+            }
+            _toastMessage.value = "Keeping current sleep schedule"
+        }
     }
 }

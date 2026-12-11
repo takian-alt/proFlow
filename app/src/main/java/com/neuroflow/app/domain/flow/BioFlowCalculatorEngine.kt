@@ -212,7 +212,8 @@ object BioFlowCalculatorEngine {
             .sortedByDescending { it.endAt }
 
         val latestLog = recentLogs.firstOrNull()
-        val isEstimated = latestLog == null || latestLog.source.equals("AUTO_DEFAULT", ignoreCase = true)
+        val isEstimated = latestLog == null ||
+            com.neuroflow.app.data.sleep.OvernightSleepDetector.isAutoEstimatedSource(latestLog.source)
         val lastNightMinutes = latestLog?.durationMinutes?.coerceIn(60, 840) ?: targetSleep
         val lastNightDeficit = (targetSleep - lastNightMinutes).coerceAtLeast(0)
 

@@ -109,6 +109,7 @@ class DefaultSleepTelemetryRepository @Inject constructor(
         val confidence = when {
             hasWearableSource -> 1.0
             validLogs.any { it.source.contains("MANUAL", ignoreCase = true) || it.source.contains("USER", ignoreCase = true) } -> 0.85
+            validLogs.any { it.source == OvernightSleepDetector.SOURCE_AUTO_USAGE_ESTIMATE } -> 0.72
             validLogs.any { it.source == "AUTO_DEFAULT" } -> 0.4
             else -> 0.85
         }

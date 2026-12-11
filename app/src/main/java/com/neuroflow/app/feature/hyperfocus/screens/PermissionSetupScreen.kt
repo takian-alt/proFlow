@@ -48,18 +48,7 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
     }
 
     fun isUsageStatsGranted(): Boolean {
-        return try {
-            val appOps = context.getSystemService(AppOpsManager::class.java)
-            @Suppress("DEPRECATION")
-            val mode = appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                context.packageName
-            )
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (e: Exception) {
-            false
-        }
+        return com.neuroflow.app.domain.service.BehavioralSupportService.hasUsagePermission(context)
     }
 
     var accessibilityGranted by remember { mutableStateOf(isAccessibilityEnabled()) }
@@ -154,10 +143,8 @@ fun PermissionSetupScreen(onBothGranted: () -> Unit) {
             if (!usageStatsGranted) {
                 Button(
                     onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        com.neuroflow.app.domain.service.BehavioralSupportService
+                            .openUsagePermissionSettings(context)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeuroFlowThemeV2Colors.ElectricIndigo,

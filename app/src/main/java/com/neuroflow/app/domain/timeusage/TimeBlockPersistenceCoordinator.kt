@@ -57,7 +57,9 @@ class TimeBlockPersistenceCoordinator @Inject constructor(
             }
             val overlapping = sleepLogRepository.getOverlapping(safeStart - 30 * 60_000L, safeEnd + 30 * 60_000L)
             overlapping.forEach { existing ->
-                if (existing.source == "AUTO_DEFAULT" || existing.source == "MANUAL") {
+                if (com.neuroflow.app.data.sleep.OvernightSleepDetector.isAutoEstimatedSource(existing.source) ||
+                    existing.source == "MANUAL"
+                ) {
                     sleepPressureRepository.deleteSleepLog(existing.id)
                 }
             }

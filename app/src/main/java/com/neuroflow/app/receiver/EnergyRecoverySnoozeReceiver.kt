@@ -29,19 +29,34 @@ class EnergyRecoverySnoozeReceiver : BroadcastReceiver() {
             "notificationId",
             EnergyRecoveryNotificationWorker.NOTIFICATION_ID_RECOVERY
         )
+        val snoozeMins = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, 60).coerceIn(10, 60)
         NotificationManagerCompat.from(context).cancel(notificationId)
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val now = System.currentTimeMillis()
-                val oneHourSnoozeAnchor = (now - (EnergyRecoveryThresholdAdvisor.ALERT_COOLDOWN_MILLIS - 3_600_000L))
+                val snoozeAnchor = (now - (EnergyRecoveryThresholdAdvisor.ALERT_COOLDOWN_MILLIS - snoozeMins * 60_000L))
                     .coerceAtLeast(1L)
-                preferencesDataStore.recordRecoveryAlertSent(oneHourSnoozeAnchor)
-                EnergyRecoveryNotificationWorker.enqueueSnoozedCheck(context, delayHours = 1L)
+                preferencesDataStore.recordRecoveryAlertSent(snoozeAnchor)
+                preferencesDataStore.recordPopupInteraction(
+                    category = com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST,
+                    itemId = "energy_recovery",
+                    outcome = com.neuroflow.app.domain.assistant.PopupInteractionOutcome.SNOOZED,
+                    nowMillis = now,
+                    snoozeUntilMillis = now + snoozeMins * 60_000L
+                )
+                EnergyRecoveryNotificationWorker.enqueueSnoozedCheck(
+                    context = context,
+                    delayMinutes = snoozeMins.toLong()
+                )
             } finally {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_SNOOZE_MINUTES = "snoozeMinutes"
     }
 }

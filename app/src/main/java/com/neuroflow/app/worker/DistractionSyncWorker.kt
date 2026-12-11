@@ -61,40 +61,50 @@ class DistractionSyncWorker @AssistedInject constructor(
                 var peakDistractionCount = 0
                 var dipDistractionCount = 0
 
+                val excluded = com.neuroflow.app.data.usage.UsageTimelineAnalyzer.resolveLauncherPackages(applicationContext) +
+                    com.neuroflow.app.data.usage.UsageTimelineAnalyzer.TRANSIENT_OVERLAY_PACKAGES +
+                    applicationContext.packageName
+
                 for (session in taskSessions) {
                     val sessionEnd = session.endedAt ?: continue
-                    val rawEvents = usm.queryEvents(session.startedAt, sessionEnd)
-                    val buf = UsageEvents.Event()
-                    val fgEvents = mutableListOf<Pair<String, Long>>()
+                    val seedStart = (session.startedAt - 30 * 60_000L).coerceAtLeast(0L)
+                    val rawEvents = com.neuroflow.app.data.usage.UsageTimelineAnalyzer.queryRawUsageEvents(
+                        usm = usm,
+                        startMillis = seedStart,
+                        endMillis = sessionEnd
+                    )
+                    val intervalsByPkg = com.neuroflow.app.data.usage.UsageTimelineAnalyzer.reconstructIntervals(
+                        events = rawEvents,
+                        windowStartMillis = session.startedAt,
+                        windowEndMillis = sessionEnd,
+                        excludedPackages = excluded,
+                        maxUnclosedTailMillis = 15 * 60_000L,
+                        isScreenCurrentlyActive = false,
+                        maxSeedAgeMillis = 30 * 60_000L
+                    )
 
-                    while (rawEvents.hasNextEvent()) {
-                        rawEvents.getNextEvent(buf)
-                        @Suppress("DEPRECATION")
-                        if (buf.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND) continue
-                        fgEvents.add(buf.packageName to buf.timeStamp)
-                    }
+                    intervalsByPkg.forEach { (pkg, spans) ->
+                        if (pkg !in distractingPackages) return@forEach
+                        spans.forEach { (spanStart, spanEnd) ->
+                            val duration = (spanEnd - spanStart).coerceAtLeast(0L)
+                            if (duration < com.neuroflow.app.data.usage.UsageTimelineAnalyzer.MIN_BLIP_MS) {
+                                return@forEach
+                            }
 
-                    fgEvents.forEachIndexed { i, (pkg, timeMs) ->
-                        if (pkg == applicationContext.packageName) return@forEachIndexed
-                        if (!distractingPackages.contains(pkg)) return@forEachIndexed
+                            totalDistractionCount++
+                            totalDistractedMs += duration
 
-                        val nextTime = fgEvents.getOrNull(i + 1)?.second ?: sessionEnd
-                        val duration = (nextTime - timeMs).coerceIn(0L, 5 * 60_000L)
-                        if (duration < 3_000L) return@forEachIndexed
-
-                        totalDistractionCount++
-                        totalDistractedMs += duration
-
-                        // Circadian correlation: evaluate snapshot at distraction timestamp
-                        val snapshot = circadianEnergyService.evaluateSnapshot(
-                            timestampMillis = timeMs,
-                            wakeTimeMillis = timeMs - 8 * 3600_000L,
-                            lastSleepDurationMinutes = 480
-                        )
-                        if (snapshot.phase == EnergyPhase.PEAK || snapshot.phase == EnergyPhase.SURGE) {
-                            peakDistractionCount++
-                        } else if (snapshot.phase == EnergyPhase.DIP) {
-                            dipDistractionCount++
+                            // Circadian correlation: evaluate snapshot at distraction timestamp
+                            val snapshot = circadianEnergyService.evaluateSnapshot(
+                                timestampMillis = spanStart,
+                                wakeTimeMillis = spanStart - 8 * 3600_000L,
+                                lastSleepDurationMinutes = 480
+                            )
+                            if (snapshot.phase == EnergyPhase.PEAK || snapshot.phase == EnergyPhase.SURGE) {
+                                peakDistractionCount++
+                            } else if (snapshot.phase == EnergyPhase.DIP) {
+                                dipDistractionCount++
+                            }
                         }
                     }
                 }

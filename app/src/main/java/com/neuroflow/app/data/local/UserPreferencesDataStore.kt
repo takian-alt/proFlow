@@ -106,13 +106,13 @@ data class UserPreferences(
     // Focus behaviour toggles
     val woopEnabled: Boolean = true,
     val autoTrackerEnabled: Boolean = false,
-    // Notification preferences
-    val dailyPlanNotificationsEnabled: Boolean = true,
-    val streakNotificationsEnabled: Boolean = true,
-    val autonomyNudgeNotificationsEnabled: Boolean = true,
+    // Notification preferences (fixed-time routine nags retired in favor of Distraction Guard)
+    val dailyPlanNotificationsEnabled: Boolean = false,
+    val streakNotificationsEnabled: Boolean = false,
+    val autonomyNudgeNotificationsEnabled: Boolean = false,
     val deadlineReminderNotificationsEnabled: Boolean = true,
     val deadlineEscalationNotificationsEnabled: Boolean = true,
-    val energyRecoveryAlertsEnabled: Boolean = true,
+    val energyRecoveryAlertsEnabled: Boolean = false,
     val recoveryThresholdAutoPersonalized: Boolean = true,
     val recoveryThresholdBasePercent: Int = 45,
     val lastRecoveryAlertSentAtMillis: Long = 0L,
@@ -137,6 +137,8 @@ data class UserPreferences(
     val sleepPressureTrackingStartedAtMillis: Long = 0L,
     val sleepPressureLastComputedAtMillis: Long = 0L,
     val autoFallbackSleepInsertionEnabled: Boolean = true,
+    val usageSmartSleepEnabled: Boolean = true,
+    val sleepScheduleShiftDismissedUntilMillis: Long = 0L,
     val dismissedSleepFallbacks: Set<String> = emptySet(),
     // Daily deep-work budget on the Today screen, and the apps that count as distraction
     val dailyDeepWorkTargetMinutes: Int = 240,
@@ -207,7 +209,7 @@ data class UserPreferences(
     val checkInConfigJson: String = "",
     val dailyCheckInStateJson: String = "",
     val lastCheckInPromptAtMillis: Long = 0L,
-    val wellnessNudgesEnabled: Boolean = true,
+    val wellnessNudgesEnabled: Boolean = false,
     val hydrationIntervalMinutes: Int = 90,
     val focusBreakThresholdMinutes: Int = 50,
     val todayHydrationCount: Int = 0,
@@ -240,7 +242,32 @@ data class UserPreferences(
     val caffeineCutoffHoursBeforeBed: Int = 9,
     val hydrationTargetCount: Int = 10,
     val byokBannerDismissed: Boolean = false,
-    val notificationPrePrimerShown: Boolean = false
+    val notificationPrePrimerShown: Boolean = false,
+    // Smart & Escalating Popup Engine preferences & telemetry
+    val popupAggressivenessMode: String = com.neuroflow.app.domain.assistant.PopupAggressivenessMode.ASSERTIVE.key,
+    val popupModalTakeoverEnabled: Boolean = true,
+    val popupStickyCriticalNotificationsEnabled: Boolean = true,
+    val popupHabitLearningEnabled: Boolean = true,
+    val popupStaleDecayEnabled: Boolean = true,
+    val popupStaleThresholdMinutes: Int = 90,
+    val popupStaleDecayRatePerHour: Int = 15,
+    val popupStaleFloorPolicy: String = com.neuroflow.app.domain.assistant.PopupStaleFloorPolicy.DROP_TO_INLINE.key,
+    val popupStaleDecayExemptCritical: Boolean = false,
+    val popupHabitTelemetryJson: String = "{}",
+    val deferredPopupQueueJson: String = "[]",
+    val focusEndedFlushPendingAtMillis: Long = 0L,
+    // Zero-Nag Distraction Guard (Track 1 Anti-Anger) & Duolingo Max Mode (Track 2 Urgent & Important)
+    val distractionGuardEnabled: Boolean = true,
+    val distractionTriggerMode: String = com.neuroflow.app.domain.assistant.DistractionTriggerMode.SMART_HYBRID.key,
+    val distractionDwellThresholdMinutes: Int = 4,
+    val distractionMaxStrikesPerEpisode: Int = 2,
+    val distractionFollowUpGapMinutes: Int = 3,
+    val distractionDailyBudgetCap: Int = 4,
+    val distractionDismissBackoffBaseMinutes: Int = 20,
+    val distractionOffDutyUntilMillis: Long = 0L,
+    val duolingoMaxUrgentEnabled: Boolean = true,
+    val duolingoMaxSnoozeCapMinutes: Int = 30,
+    val distractionGuardStateJson: String = "{}"
 )
 
 @Singleton
@@ -350,6 +377,8 @@ class UserPreferencesDataStore @Inject constructor(
         val SLEEP_PRESSURE_TRACKING_STARTED_AT = longPreferencesKey("sleep_pressure_tracking_started_at")
         val SLEEP_PRESSURE_LAST_COMPUTED_AT = longPreferencesKey("sleep_pressure_last_computed_at")
         val AUTO_FALLBACK_SLEEP_INSERTION_ENABLED = booleanPreferencesKey("auto_fallback_sleep_insertion_enabled")
+        val USAGE_SMART_SLEEP_ENABLED = booleanPreferencesKey("usage_smart_sleep_enabled")
+        val SLEEP_SCHEDULE_SHIFT_DISMISSED_UNTIL = longPreferencesKey("sleep_schedule_shift_dismissed_until")
         val DISMISSED_SLEEP_FALLBACKS = stringSetPreferencesKey("dismissed_sleep_fallbacks")
         val DAILY_DEEP_WORK_TARGET_MINUTES = intPreferencesKey("daily_deep_work_target_minutes")
         val DISTRACTING_PACKAGES = stringSetPreferencesKey("distracting_packages")
@@ -433,6 +462,29 @@ class UserPreferencesDataStore @Inject constructor(
         val HYDRATION_TARGET_COUNT = intPreferencesKey("hydration_target_count")
         val BYOK_BANNER_DISMISSED = booleanPreferencesKey("byok_banner_dismissed")
         val NOTIFICATION_PRE_PRIMER_SHOWN = booleanPreferencesKey("notification_pre_primer_shown")
+        val POPUP_AGGRESSIVENESS_MODE = stringPreferencesKey("popup_aggressiveness_mode")
+        val POPUP_MODAL_TAKEOVER_ENABLED = booleanPreferencesKey("popup_modal_takeover_enabled")
+        val POPUP_STICKY_CRITICAL_NOTIFICATIONS_ENABLED = booleanPreferencesKey("popup_sticky_critical_notifications_enabled")
+        val POPUP_HABIT_LEARNING_ENABLED = booleanPreferencesKey("popup_habit_learning_enabled")
+        val POPUP_STALE_DECAY_ENABLED = booleanPreferencesKey("popup_stale_decay_enabled")
+        val POPUP_STALE_THRESHOLD_MINUTES = intPreferencesKey("popup_stale_threshold_minutes")
+        val POPUP_STALE_DECAY_RATE_PER_HOUR = intPreferencesKey("popup_stale_decay_rate_per_hour")
+        val POPUP_STALE_FLOOR_POLICY = stringPreferencesKey("popup_stale_floor_policy")
+        val POPUP_STALE_DECAY_EXEMPT_CRITICAL = booleanPreferencesKey("popup_stale_decay_exempt_critical")
+        val POPUP_HABIT_TELEMETRY_JSON = stringPreferencesKey("popup_habit_telemetry_json")
+        val DEFERRED_POPUP_QUEUE_JSON = stringPreferencesKey("deferred_popup_queue_json")
+        val FOCUS_ENDED_FLUSH_PENDING_AT_MILLIS = longPreferencesKey("focus_ended_flush_pending_at_millis")
+        val DISTRACTION_GUARD_ENABLED = booleanPreferencesKey("distraction_guard_enabled")
+        val DISTRACTION_TRIGGER_MODE = stringPreferencesKey("distraction_trigger_mode")
+        val DISTRACTION_DWELL_THRESHOLD_MINUTES = intPreferencesKey("distraction_dwell_threshold_minutes")
+        val DISTRACTION_MAX_STRIKES_PER_EPISODE = intPreferencesKey("distraction_max_strikes_per_episode")
+        val DISTRACTION_FOLLOW_UP_GAP_MINUTES = intPreferencesKey("distraction_follow_up_gap_minutes")
+        val DISTRACTION_DAILY_BUDGET_CAP = intPreferencesKey("distraction_daily_budget_cap")
+        val DISTRACTION_DISMISS_BACKOFF_BASE_MINUTES = intPreferencesKey("distraction_dismiss_backoff_base_minutes")
+        val DISTRACTION_OFF_DUTY_UNTIL_MILLIS = longPreferencesKey("distraction_off_duty_until_millis")
+        val DUOLINGO_MAX_URGENT_ENABLED = booleanPreferencesKey("duolingo_max_urgent_enabled")
+        val DUOLINGO_MAX_SNOOZE_CAP_MINUTES = intPreferencesKey("duolingo_max_snooze_cap_minutes")
+        val DISTRACTION_GUARD_STATE_JSON = stringPreferencesKey("distraction_guard_state_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -508,12 +560,12 @@ class UserPreferencesDataStore @Inject constructor(
             lastWeeklyGoalHandledWeek = prefs[Keys.LAST_WEEKLY_GOAL_HANDLED_WEEK] ?: 0,
             woopEnabled = prefs[Keys.WOOP_ENABLED] ?: true,
             autoTrackerEnabled = prefs[Keys.AUTO_TRACKER_ENABLED] ?: false,
-            dailyPlanNotificationsEnabled = prefs[Keys.DAILY_PLAN_NOTIFICATIONS_ENABLED] ?: true,
-            streakNotificationsEnabled = prefs[Keys.STREAK_NOTIFICATIONS_ENABLED] ?: true,
-            autonomyNudgeNotificationsEnabled = prefs[Keys.AUTONOMY_NUDGE_NOTIFICATIONS_ENABLED] ?: true,
+            dailyPlanNotificationsEnabled = prefs[Keys.DAILY_PLAN_NOTIFICATIONS_ENABLED] ?: false,
+            streakNotificationsEnabled = prefs[Keys.STREAK_NOTIFICATIONS_ENABLED] ?: false,
+            autonomyNudgeNotificationsEnabled = prefs[Keys.AUTONOMY_NUDGE_NOTIFICATIONS_ENABLED] ?: false,
             deadlineReminderNotificationsEnabled = prefs[Keys.DEADLINE_REMINDER_NOTIFICATIONS_ENABLED] ?: true,
             deadlineEscalationNotificationsEnabled = prefs[Keys.DEADLINE_ESCALATION_NOTIFICATIONS_ENABLED] ?: true,
-            energyRecoveryAlertsEnabled = prefs[Keys.ENERGY_RECOVERY_ALERTS_ENABLED] ?: true,
+            energyRecoveryAlertsEnabled = prefs[Keys.ENERGY_RECOVERY_ALERTS_ENABLED] ?: false,
             recoveryThresholdAutoPersonalized = prefs[Keys.RECOVERY_THRESHOLD_AUTO_PERSONALIZED] ?: true,
             recoveryThresholdBasePercent = (prefs[Keys.RECOVERY_THRESHOLD_BASE_PERCENT] ?: 45).coerceIn(20, 75),
             lastRecoveryAlertSentAtMillis = prefs[Keys.LAST_RECOVERY_ALERT_SENT_AT_MILLIS] ?: 0L,
@@ -534,6 +586,8 @@ class UserPreferencesDataStore @Inject constructor(
             sleepPressureTrackingStartedAtMillis = prefs[Keys.SLEEP_PRESSURE_TRACKING_STARTED_AT] ?: 0L,
             sleepPressureLastComputedAtMillis = prefs[Keys.SLEEP_PRESSURE_LAST_COMPUTED_AT] ?: 0L,
             autoFallbackSleepInsertionEnabled = prefs[Keys.AUTO_FALLBACK_SLEEP_INSERTION_ENABLED] ?: true,
+            usageSmartSleepEnabled = prefs[Keys.USAGE_SMART_SLEEP_ENABLED] ?: true,
+            sleepScheduleShiftDismissedUntilMillis = prefs[Keys.SLEEP_SCHEDULE_SHIFT_DISMISSED_UNTIL] ?: 0L,
             dismissedSleepFallbacks = prefs[Keys.DISMISSED_SLEEP_FALLBACKS] ?: emptySet(),
             dailyDeepWorkTargetMinutes = (prefs[Keys.DAILY_DEEP_WORK_TARGET_MINUTES] ?: 240).coerceIn(30, 720),
             distractingPackages = prefs[Keys.DISTRACTING_PACKAGES] ?: BehavioralSupportService.DEFAULT_DISTRACTING_PACKAGES,
@@ -595,7 +649,7 @@ class UserPreferencesDataStore @Inject constructor(
             checkInConfigJson = prefs[Keys.CHECK_IN_CONFIG_JSON] ?: "",
             dailyCheckInStateJson = prefs[Keys.DAILY_CHECK_IN_STATE_JSON] ?: "",
             lastCheckInPromptAtMillis = prefs[Keys.LAST_CHECK_IN_PROMPT_AT_MILLIS] ?: 0L,
-            wellnessNudgesEnabled = prefs[Keys.WELLNESS_NUDGES_ENABLED] ?: true,
+            wellnessNudgesEnabled = prefs[Keys.WELLNESS_NUDGES_ENABLED] ?: false,
             hydrationIntervalMinutes = (prefs[Keys.HYDRATION_INTERVAL_MINUTES] ?: 90).coerceIn(30, 180),
             focusBreakThresholdMinutes = (prefs[Keys.FOCUS_BREAK_THRESHOLD_MINUTES] ?: 50).coerceIn(25, 120),
             todayHydrationCount = (prefs[Keys.TODAY_HYDRATION_COUNT] ?: 0).coerceAtLeast(0),
@@ -631,7 +685,33 @@ class UserPreferencesDataStore @Inject constructor(
             caffeineCutoffHoursBeforeBed = (prefs[Keys.CAFFEINE_CUTOFF_HOURS_BEFORE_BED] ?: 9).coerceIn(4, 14),
             hydrationTargetCount = (prefs[Keys.HYDRATION_TARGET_COUNT] ?: 10).coerceIn(4, 20),
             byokBannerDismissed = prefs[Keys.BYOK_BANNER_DISMISSED] ?: false,
-            notificationPrePrimerShown = prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] ?: false
+            notificationPrePrimerShown = prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] ?: false,
+            popupAggressivenessMode = prefs[Keys.POPUP_AGGRESSIVENESS_MODE]
+                ?: com.neuroflow.app.domain.assistant.PopupAggressivenessMode.ASSERTIVE.key,
+            popupModalTakeoverEnabled = prefs[Keys.POPUP_MODAL_TAKEOVER_ENABLED] ?: true,
+            popupStickyCriticalNotificationsEnabled = prefs[Keys.POPUP_STICKY_CRITICAL_NOTIFICATIONS_ENABLED] ?: true,
+            popupHabitLearningEnabled = prefs[Keys.POPUP_HABIT_LEARNING_ENABLED] ?: true,
+            popupStaleDecayEnabled = prefs[Keys.POPUP_STALE_DECAY_ENABLED] ?: true,
+            popupStaleThresholdMinutes = (prefs[Keys.POPUP_STALE_THRESHOLD_MINUTES] ?: 90).coerceIn(15, 720),
+            popupStaleDecayRatePerHour = (prefs[Keys.POPUP_STALE_DECAY_RATE_PER_HOUR] ?: 15).coerceIn(5, 60),
+            popupStaleFloorPolicy = prefs[Keys.POPUP_STALE_FLOOR_POLICY]
+                ?: com.neuroflow.app.domain.assistant.PopupStaleFloorPolicy.DROP_TO_INLINE.key,
+            popupStaleDecayExemptCritical = prefs[Keys.POPUP_STALE_DECAY_EXEMPT_CRITICAL] ?: false,
+            popupHabitTelemetryJson = prefs[Keys.POPUP_HABIT_TELEMETRY_JSON] ?: "{}",
+            deferredPopupQueueJson = prefs[Keys.DEFERRED_POPUP_QUEUE_JSON] ?: "[]",
+            focusEndedFlushPendingAtMillis = prefs[Keys.FOCUS_ENDED_FLUSH_PENDING_AT_MILLIS] ?: 0L,
+            distractionGuardEnabled = prefs[Keys.DISTRACTION_GUARD_ENABLED] ?: true,
+            distractionTriggerMode = prefs[Keys.DISTRACTION_TRIGGER_MODE]
+                ?: com.neuroflow.app.domain.assistant.DistractionTriggerMode.SMART_HYBRID.key,
+            distractionDwellThresholdMinutes = (prefs[Keys.DISTRACTION_DWELL_THRESHOLD_MINUTES] ?: 4).coerceIn(1, 15),
+            distractionMaxStrikesPerEpisode = (prefs[Keys.DISTRACTION_MAX_STRIKES_PER_EPISODE] ?: 2).coerceIn(1, 2),
+            distractionFollowUpGapMinutes = (prefs[Keys.DISTRACTION_FOLLOW_UP_GAP_MINUTES] ?: 3).coerceIn(2, 10),
+            distractionDailyBudgetCap = (prefs[Keys.DISTRACTION_DAILY_BUDGET_CAP] ?: 4).coerceIn(1, 12),
+            distractionDismissBackoffBaseMinutes = (prefs[Keys.DISTRACTION_DISMISS_BACKOFF_BASE_MINUTES] ?: 20).coerceIn(10, 60),
+            distractionOffDutyUntilMillis = prefs[Keys.DISTRACTION_OFF_DUTY_UNTIL_MILLIS] ?: 0L,
+            duolingoMaxUrgentEnabled = prefs[Keys.DUOLINGO_MAX_URGENT_ENABLED] ?: true,
+            duolingoMaxSnoozeCapMinutes = (prefs[Keys.DUOLINGO_MAX_SNOOZE_CAP_MINUTES] ?: 30).coerceIn(10, 30),
+            distractionGuardStateJson = prefs[Keys.DISTRACTION_GUARD_STATE_JSON] ?: "{}"
         )
     }
 
@@ -793,12 +873,12 @@ class UserPreferencesDataStore @Inject constructor(
                 lastWeeklyGoalHandledWeek = prefs[Keys.LAST_WEEKLY_GOAL_HANDLED_WEEK] ?: 0,
                 woopEnabled = prefs[Keys.WOOP_ENABLED] ?: true,
                 autoTrackerEnabled = prefs[Keys.AUTO_TRACKER_ENABLED] ?: false,
-                dailyPlanNotificationsEnabled = prefs[Keys.DAILY_PLAN_NOTIFICATIONS_ENABLED] ?: true,
-                streakNotificationsEnabled = prefs[Keys.STREAK_NOTIFICATIONS_ENABLED] ?: true,
-                autonomyNudgeNotificationsEnabled = prefs[Keys.AUTONOMY_NUDGE_NOTIFICATIONS_ENABLED] ?: true,
+                dailyPlanNotificationsEnabled = prefs[Keys.DAILY_PLAN_NOTIFICATIONS_ENABLED] ?: false,
+                streakNotificationsEnabled = prefs[Keys.STREAK_NOTIFICATIONS_ENABLED] ?: false,
+                autonomyNudgeNotificationsEnabled = prefs[Keys.AUTONOMY_NUDGE_NOTIFICATIONS_ENABLED] ?: false,
                 deadlineReminderNotificationsEnabled = prefs[Keys.DEADLINE_REMINDER_NOTIFICATIONS_ENABLED] ?: true,
                 deadlineEscalationNotificationsEnabled = prefs[Keys.DEADLINE_ESCALATION_NOTIFICATIONS_ENABLED] ?: true,
-                energyRecoveryAlertsEnabled = prefs[Keys.ENERGY_RECOVERY_ALERTS_ENABLED] ?: true,
+                energyRecoveryAlertsEnabled = prefs[Keys.ENERGY_RECOVERY_ALERTS_ENABLED] ?: false,
                 recoveryThresholdAutoPersonalized = prefs[Keys.RECOVERY_THRESHOLD_AUTO_PERSONALIZED] ?: true,
                 recoveryThresholdBasePercent = (prefs[Keys.RECOVERY_THRESHOLD_BASE_PERCENT] ?: 45).coerceIn(20, 75),
                 lastRecoveryAlertSentAtMillis = prefs[Keys.LAST_RECOVERY_ALERT_SENT_AT_MILLIS] ?: 0L,
@@ -819,6 +899,8 @@ class UserPreferencesDataStore @Inject constructor(
                 sleepPressureTrackingStartedAtMillis = prefs[Keys.SLEEP_PRESSURE_TRACKING_STARTED_AT] ?: 0L,
                 sleepPressureLastComputedAtMillis = prefs[Keys.SLEEP_PRESSURE_LAST_COMPUTED_AT] ?: 0L,
                 autoFallbackSleepInsertionEnabled = prefs[Keys.AUTO_FALLBACK_SLEEP_INSERTION_ENABLED] ?: true,
+                usageSmartSleepEnabled = prefs[Keys.USAGE_SMART_SLEEP_ENABLED] ?: true,
+                sleepScheduleShiftDismissedUntilMillis = prefs[Keys.SLEEP_SCHEDULE_SHIFT_DISMISSED_UNTIL] ?: 0L,
                 dismissedSleepFallbacks = prefs[Keys.DISMISSED_SLEEP_FALLBACKS] ?: emptySet(),
                 dailyDeepWorkTargetMinutes = (prefs[Keys.DAILY_DEEP_WORK_TARGET_MINUTES] ?: 240).coerceIn(30, 720),
                 distractingPackages = prefs[Keys.DISTRACTING_PACKAGES] ?: BehavioralSupportService.DEFAULT_DISTRACTING_PACKAGES,
@@ -880,7 +962,7 @@ class UserPreferencesDataStore @Inject constructor(
                 checkInConfigJson = prefs[Keys.CHECK_IN_CONFIG_JSON] ?: "",
                 dailyCheckInStateJson = prefs[Keys.DAILY_CHECK_IN_STATE_JSON] ?: "",
                 lastCheckInPromptAtMillis = prefs[Keys.LAST_CHECK_IN_PROMPT_AT_MILLIS] ?: 0L,
-                wellnessNudgesEnabled = prefs[Keys.WELLNESS_NUDGES_ENABLED] ?: true,
+                wellnessNudgesEnabled = prefs[Keys.WELLNESS_NUDGES_ENABLED] ?: false,
                 hydrationIntervalMinutes = (prefs[Keys.HYDRATION_INTERVAL_MINUTES] ?: 90).coerceIn(30, 180),
                 focusBreakThresholdMinutes = (prefs[Keys.FOCUS_BREAK_THRESHOLD_MINUTES] ?: 50).coerceIn(25, 120),
                 todayHydrationCount = (prefs[Keys.TODAY_HYDRATION_COUNT] ?: 0).coerceAtLeast(0),
@@ -916,7 +998,33 @@ class UserPreferencesDataStore @Inject constructor(
                 caffeineCutoffHoursBeforeBed = (prefs[Keys.CAFFEINE_CUTOFF_HOURS_BEFORE_BED] ?: 9).coerceIn(4, 14),
                 hydrationTargetCount = (prefs[Keys.HYDRATION_TARGET_COUNT] ?: 10).coerceIn(4, 20),
                 byokBannerDismissed = prefs[Keys.BYOK_BANNER_DISMISSED] ?: false,
-                notificationPrePrimerShown = prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] ?: false
+                notificationPrePrimerShown = prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] ?: false,
+                popupAggressivenessMode = prefs[Keys.POPUP_AGGRESSIVENESS_MODE]
+                    ?: com.neuroflow.app.domain.assistant.PopupAggressivenessMode.ASSERTIVE.key,
+                popupModalTakeoverEnabled = prefs[Keys.POPUP_MODAL_TAKEOVER_ENABLED] ?: true,
+                popupStickyCriticalNotificationsEnabled = prefs[Keys.POPUP_STICKY_CRITICAL_NOTIFICATIONS_ENABLED] ?: true,
+                popupHabitLearningEnabled = prefs[Keys.POPUP_HABIT_LEARNING_ENABLED] ?: true,
+                popupStaleDecayEnabled = prefs[Keys.POPUP_STALE_DECAY_ENABLED] ?: true,
+                popupStaleThresholdMinutes = (prefs[Keys.POPUP_STALE_THRESHOLD_MINUTES] ?: 90).coerceIn(15, 720),
+                popupStaleDecayRatePerHour = (prefs[Keys.POPUP_STALE_DECAY_RATE_PER_HOUR] ?: 15).coerceIn(5, 60),
+                popupStaleFloorPolicy = prefs[Keys.POPUP_STALE_FLOOR_POLICY]
+                    ?: com.neuroflow.app.domain.assistant.PopupStaleFloorPolicy.DROP_TO_INLINE.key,
+                popupStaleDecayExemptCritical = prefs[Keys.POPUP_STALE_DECAY_EXEMPT_CRITICAL] ?: false,
+                popupHabitTelemetryJson = prefs[Keys.POPUP_HABIT_TELEMETRY_JSON] ?: "{}",
+                deferredPopupQueueJson = prefs[Keys.DEFERRED_POPUP_QUEUE_JSON] ?: "[]",
+                focusEndedFlushPendingAtMillis = prefs[Keys.FOCUS_ENDED_FLUSH_PENDING_AT_MILLIS] ?: 0L,
+                distractionGuardEnabled = prefs[Keys.DISTRACTION_GUARD_ENABLED] ?: true,
+                distractionTriggerMode = prefs[Keys.DISTRACTION_TRIGGER_MODE]
+                    ?: com.neuroflow.app.domain.assistant.DistractionTriggerMode.SMART_HYBRID.key,
+                distractionDwellThresholdMinutes = (prefs[Keys.DISTRACTION_DWELL_THRESHOLD_MINUTES] ?: 4).coerceIn(1, 15),
+                distractionMaxStrikesPerEpisode = (prefs[Keys.DISTRACTION_MAX_STRIKES_PER_EPISODE] ?: 2).coerceIn(1, 2),
+                distractionFollowUpGapMinutes = (prefs[Keys.DISTRACTION_FOLLOW_UP_GAP_MINUTES] ?: 3).coerceIn(2, 10),
+                distractionDailyBudgetCap = (prefs[Keys.DISTRACTION_DAILY_BUDGET_CAP] ?: 4).coerceIn(1, 12),
+                distractionDismissBackoffBaseMinutes = (prefs[Keys.DISTRACTION_DISMISS_BACKOFF_BASE_MINUTES] ?: 20).coerceIn(10, 60),
+                distractionOffDutyUntilMillis = prefs[Keys.DISTRACTION_OFF_DUTY_UNTIL_MILLIS] ?: 0L,
+                duolingoMaxUrgentEnabled = prefs[Keys.DUOLINGO_MAX_URGENT_ENABLED] ?: true,
+                duolingoMaxSnoozeCapMinutes = (prefs[Keys.DUOLINGO_MAX_SNOOZE_CAP_MINUTES] ?: 30).coerceIn(10, 30),
+                distractionGuardStateJson = prefs[Keys.DISTRACTION_GUARD_STATE_JSON] ?: "{}"
             )
             val updated = update(current)
             val nextWakeHour = if (updated.wakeTimeHour != current.wakeTimeHour && updated.wakeUpHour == current.wakeUpHour) {
@@ -1021,6 +1129,8 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.SLEEP_PRESSURE_TRACKING_STARTED_AT] = updated.sleepPressureTrackingStartedAtMillis
             prefs[Keys.SLEEP_PRESSURE_LAST_COMPUTED_AT] = updated.sleepPressureLastComputedAtMillis
             prefs[Keys.AUTO_FALLBACK_SLEEP_INSERTION_ENABLED] = updated.autoFallbackSleepInsertionEnabled
+            prefs[Keys.USAGE_SMART_SLEEP_ENABLED] = updated.usageSmartSleepEnabled
+            prefs[Keys.SLEEP_SCHEDULE_SHIFT_DISMISSED_UNTIL] = updated.sleepScheduleShiftDismissedUntilMillis
             prefs[Keys.DISMISSED_SLEEP_FALLBACKS] = updated.dismissedSleepFallbacks
             prefs[Keys.DAILY_DEEP_WORK_TARGET_MINUTES] = updated.dailyDeepWorkTargetMinutes.coerceIn(30, 720)
             prefs[Keys.DISTRACTING_PACKAGES] = updated.distractingPackages
@@ -1119,6 +1229,180 @@ class UserPreferencesDataStore @Inject constructor(
             prefs[Keys.HYDRATION_TARGET_COUNT] = updated.hydrationTargetCount.coerceIn(4, 20)
             prefs[Keys.BYOK_BANNER_DISMISSED] = updated.byokBannerDismissed
             prefs[Keys.NOTIFICATION_PRE_PRIMER_SHOWN] = updated.notificationPrePrimerShown
+            prefs[Keys.POPUP_AGGRESSIVENESS_MODE] = updated.popupAggressivenessMode
+            prefs[Keys.POPUP_MODAL_TAKEOVER_ENABLED] = updated.popupModalTakeoverEnabled
+            prefs[Keys.POPUP_STICKY_CRITICAL_NOTIFICATIONS_ENABLED] = updated.popupStickyCriticalNotificationsEnabled
+            prefs[Keys.POPUP_HABIT_LEARNING_ENABLED] = updated.popupHabitLearningEnabled
+            prefs[Keys.POPUP_STALE_DECAY_ENABLED] = updated.popupStaleDecayEnabled
+            prefs[Keys.POPUP_STALE_THRESHOLD_MINUTES] = updated.popupStaleThresholdMinutes.coerceIn(15, 720)
+            prefs[Keys.POPUP_STALE_DECAY_RATE_PER_HOUR] = updated.popupStaleDecayRatePerHour.coerceIn(5, 60)
+            prefs[Keys.POPUP_STALE_FLOOR_POLICY] = updated.popupStaleFloorPolicy
+            prefs[Keys.POPUP_STALE_DECAY_EXEMPT_CRITICAL] = updated.popupStaleDecayExemptCritical
+            prefs[Keys.POPUP_HABIT_TELEMETRY_JSON] = updated.popupHabitTelemetryJson
+            prefs[Keys.DEFERRED_POPUP_QUEUE_JSON] = updated.deferredPopupQueueJson
+            prefs[Keys.FOCUS_ENDED_FLUSH_PENDING_AT_MILLIS] = updated.focusEndedFlushPendingAtMillis
+            prefs[Keys.DISTRACTION_GUARD_ENABLED] = updated.distractionGuardEnabled
+            prefs[Keys.DISTRACTION_TRIGGER_MODE] = updated.distractionTriggerMode
+            prefs[Keys.DISTRACTION_DWELL_THRESHOLD_MINUTES] = updated.distractionDwellThresholdMinutes.coerceIn(1, 15)
+            prefs[Keys.DISTRACTION_MAX_STRIKES_PER_EPISODE] = updated.distractionMaxStrikesPerEpisode.coerceIn(1, 2)
+            prefs[Keys.DISTRACTION_FOLLOW_UP_GAP_MINUTES] = updated.distractionFollowUpGapMinutes.coerceIn(2, 10)
+            prefs[Keys.DISTRACTION_DAILY_BUDGET_CAP] = updated.distractionDailyBudgetCap.coerceIn(1, 12)
+            prefs[Keys.DISTRACTION_DISMISS_BACKOFF_BASE_MINUTES] = updated.distractionDismissBackoffBaseMinutes.coerceIn(10, 60)
+            prefs[Keys.DISTRACTION_OFF_DUTY_UNTIL_MILLIS] = updated.distractionOffDutyUntilMillis
+            prefs[Keys.DUOLINGO_MAX_URGENT_ENABLED] = updated.duolingoMaxUrgentEnabled
+            prefs[Keys.DUOLINGO_MAX_SNOOZE_CAP_MINUTES] = updated.duolingoMaxSnoozeCapMinutes.coerceIn(10, 30)
+            prefs[Keys.DISTRACTION_GUARD_STATE_JSON] = updated.distractionGuardStateJson
+        }
+    }
+
+    suspend fun updateDistractionGuardState(stateJson: String) {
+        updatePreferences { prefs ->
+            prefs.copy(distractionGuardStateJson = stateJson)
+        }
+    }
+
+    suspend fun recordDistractionDismissOrSwipe(
+        isDuolingoTrack: Boolean,
+        taskId: String?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        var appliedBackoffMins = 0
+        updatePreferences { prefs ->
+            val (updatedJson, mins) = com.neuroflow.app.domain.assistant.DistractionGuardEngine.recordDismissOrSwipe(
+                existingStateJson = prefs.distractionGuardStateJson,
+                prefs = prefs,
+                isDuolingoTrack = isDuolingoTrack,
+                taskId = taskId,
+                nowMillis = nowMillis
+            )
+            appliedBackoffMins = mins
+            prefs.copy(distractionGuardStateJson = updatedJson)
+        }
+        return appliedBackoffMins
+    }
+
+    suspend fun recordDistractionFocusReset(
+        taskId: String? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        updatePreferences { prefs ->
+            val updatedJson = com.neuroflow.app.domain.assistant.DistractionGuardEngine.recordFocusOrActionReset(
+                existingStateJson = prefs.distractionGuardStateJson,
+                taskId = taskId,
+                nowMillis = nowMillis
+            )
+            prefs.copy(distractionGuardStateJson = updatedJson)
+        }
+    }
+
+    suspend fun setDistractionOffDutyHours(
+        hours: Int = 2,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val until = nowMillis + hours.coerceIn(1, 12) * 3_600_000L
+        updatePreferences { prefs ->
+            prefs.copy(distractionOffDutyUntilMillis = until)
+        }
+    }
+
+    suspend fun clearDistractionBackoffAndOffDuty(nowMillis: Long = System.currentTimeMillis()) {
+        updatePreferences { prefs ->
+            val resetJson = com.neuroflow.app.domain.assistant.DistractionGuardEngine.recordFocusOrActionReset(
+                existingStateJson = prefs.distractionGuardStateJson,
+                taskId = null,
+                nowMillis = nowMillis
+            )
+            prefs.copy(
+                distractionOffDutyUntilMillis = 0L,
+                distractionGuardStateJson = resetJson
+            )
+        }
+    }
+
+    suspend fun muteUrgentTaskToday(
+        taskId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        updatePreferences { prefs ->
+            val updatedJson = com.neuroflow.app.domain.assistant.DistractionGuardEngine.recordMuteUrgentTaskToday(
+                existingStateJson = prefs.distractionGuardStateJson,
+                taskId = taskId,
+                nowMillis = nowMillis
+            )
+            prefs.copy(distractionGuardStateJson = updatedJson)
+        }
+    }
+
+    suspend fun recordPopupInteraction(
+        category: com.neuroflow.app.domain.assistant.PopupCategory,
+        itemId: String,
+        outcome: com.neuroflow.app.domain.assistant.PopupInteractionOutcome,
+        nowMillis: Long = System.currentTimeMillis(),
+        snoozeUntilMillis: Long? = null
+    ) {
+        updatePreferences { prefs ->
+            val updatedJson = com.neuroflow.app.domain.assistant.PopupHabitTracker.recordInteraction(
+                existingJson = prefs.popupHabitTelemetryJson,
+                category = category,
+                itemId = itemId,
+                outcome = outcome,
+                nowMillis = nowMillis,
+                snoozeUntilMillis = snoozeUntilMillis
+            )
+            prefs.copy(popupHabitTelemetryJson = updatedJson)
+        }
+    }
+
+    suspend fun enqueueDeferredPopupAlert(
+        alert: com.neuroflow.app.domain.assistant.DeferredPopupAlert,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        updatePreferences { prefs ->
+            val updatedQueue = com.neuroflow.app.domain.assistant.DeferredPopupQueueCodec.enqueue(
+                existingJson = prefs.deferredPopupQueueJson,
+                alert = alert,
+                nowMillis = nowMillis
+            )
+            prefs.copy(deferredPopupQueueJson = updatedQueue)
+        }
+    }
+
+    suspend fun dequeueDeferredPopupAlert(
+        dedupKey: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        updatePreferences { prefs ->
+            val updatedQueue = com.neuroflow.app.domain.assistant.DeferredPopupQueueCodec.removeByDedupKey(
+                existingJson = prefs.deferredPopupQueueJson,
+                dedupKey = dedupKey,
+                nowMillis = nowMillis
+            )
+            prefs.copy(
+                deferredPopupQueueJson = updatedQueue,
+                focusEndedFlushPendingAtMillis = if (updatedQueue == "[]") 0L else prefs.focusEndedFlushPendingAtMillis
+            )
+        }
+    }
+
+    suspend fun clearDeferredPopupQueue() {
+        updatePreferences { prefs ->
+            prefs.copy(
+                deferredPopupQueueJson = "[]",
+                focusEndedFlushPendingAtMillis = 0L
+            )
+        }
+    }
+
+    suspend fun markFocusEndedFlushPending(nowMillis: Long = System.currentTimeMillis()) {
+        updatePreferences { prefs ->
+            prefs.copy(focusEndedFlushPendingAtMillis = nowMillis)
+        }
+    }
+
+    suspend fun clearFocusEndedFlushPending() {
+        updatePreferences { prefs ->
+            if (prefs.focusEndedFlushPendingAtMillis == 0L) prefs
+            else prefs.copy(focusEndedFlushPendingAtMillis = 0L)
         }
     }
 

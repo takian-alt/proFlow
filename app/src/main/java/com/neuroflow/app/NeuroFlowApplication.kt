@@ -135,17 +135,12 @@ class NeuroFlowApplication : Application(), Configuration.Provider {
     private fun scheduleDailyWorkers() {
         val workManager = WorkManager.getInstance(this)
 
-        // Notification workers (daily plan, streak, escalation) follow user-configured hours/toggles.
+        // Notification workers: purge legacy routine nags and keep deadlines + Distraction Guard in sync.
         applicationScope.launch {
             userPreferencesDataStore.preferencesFlow
                 .distinctUntilChanged { old, new ->
-                    old.dailyPlanNotificationsEnabled == new.dailyPlanNotificationsEnabled &&
-                    old.dailyPlanNotificationHour == new.dailyPlanNotificationHour &&
-                    old.streakNotificationsEnabled == new.streakNotificationsEnabled &&
-                    old.streakCheckNotificationHour == new.streakCheckNotificationHour &&
                     old.deadlineEscalationNotificationsEnabled == new.deadlineEscalationNotificationsEnabled &&
-                    old.energyRecoveryAlertsEnabled == new.energyRecoveryAlertsEnabled &&
-                    old.wellnessNudgesEnabled == new.wellnessNudgesEnabled
+                    old.distractionGuardEnabled == new.distractionGuardEnabled
                 }
                 .collect { prefs ->
                     scheduleNotificationWorkers(this@NeuroFlowApplication, prefs)

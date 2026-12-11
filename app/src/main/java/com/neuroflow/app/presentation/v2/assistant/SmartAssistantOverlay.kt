@@ -23,10 +23,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
@@ -44,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neuroflow.app.data.sleep.DetectedOvernightSleep
+import com.neuroflow.app.data.sleep.SleepScheduleShiftProposal
 import com.neuroflow.app.domain.assistant.ActiveBreakTimerState
 import com.neuroflow.app.domain.assistant.BurnoutRiskLevel
 import com.neuroflow.app.domain.assistant.CheckInLogType
@@ -262,7 +266,11 @@ fun SmartCheckInPopupCard(
     initialStep: Int = 0, // 0 = ASK, 1 = PICK_PAST_TIME (used when editing from Vault Logbook)
     proposal: DueCheckInProposal? = null,
     existingLoggedMillis: Long? = null,
-    onRemoveLog: (() -> Unit)? = null
+    onRemoveLog: (() -> Unit)? = null,
+    detectedSleep: DetectedOvernightSleep? = null,
+    sleepScheduleShiftProposal: SleepScheduleShiftProposal? = null,
+    onAcceptSleepScheduleShift: (SleepScheduleShiftProposal) -> Unit = {},
+    onDismissSleepScheduleShift: () -> Unit = {}
 ) {
     var step by remember(type, initialStep) {
         mutableStateOf(if (initialStep == 1) CheckInPromptStep.PICK_PAST_TIME else CheckInPromptStep.ASK)
@@ -286,11 +294,29 @@ fun SmartCheckInPopupCard(
         )
     }
 
-    // Sleep bedtime & wake time state seeded from user schedule defaults
-    var bedHour by remember(type, defaultBedHour) { mutableIntStateOf(defaultBedHour.coerceIn(0, 23)) }
-    var bedMinute by remember(type) { mutableIntStateOf(0) }
-    var wakeHour by remember(type, defaultWakeHour) { mutableIntStateOf(defaultWakeHour.coerceIn(0, 23)) }
-    var wakeMinute by remember(type) { mutableIntStateOf(0) }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val activeDetectedSleep = if (type == CheckInLogType.SLEEP_RECAP) detectedSleep else null
+    // Sleep bedtime & wake time state: prefer overnight Usage Access detection, else user schedule defaults
+    var bedHour by remember(type, defaultBedHour, activeDetectedSleep?.detectedBedtimeMillis) {
+        mutableIntStateOf(
+            (activeDetectedSleep?.bedtimeHour(zoneId) ?: defaultBedHour).coerceIn(0, 23)
+        )
+    }
+    var bedMinute by remember(type, activeDetectedSleep?.detectedBedtimeMillis) {
+        mutableIntStateOf(
+            (activeDetectedSleep?.bedtimeMinute(zoneId) ?: 0).coerceIn(0, 59)
+        )
+    }
+    var wakeHour by remember(type, defaultWakeHour, activeDetectedSleep?.detectedWakeMillis) {
+        mutableIntStateOf(
+            (activeDetectedSleep?.wakeHour(zoneId) ?: defaultWakeHour).coerceIn(0, 23)
+        )
+    }
+    var wakeMinute by remember(type, activeDetectedSleep?.detectedWakeMillis) {
+        mutableIntStateOf(
+            (activeDetectedSleep?.wakeMinute(zoneId) ?: 0).coerceIn(0, 59)
+        )
+    }
     var activeSleepPicker by remember(type) { mutableStateOf<SleepTimePickerTarget?>(null) }
 
     // Non-sleep explicit past timestamp & validation state (never frozen stale; pre-seeded when editing)
@@ -305,7 +331,6 @@ fun SmartCheckInPopupCard(
     var showExactTimePicker by remember { mutableStateOf(false) }
     var exactPickerIsFuture by remember { mutableStateOf(false) }
 
-    val zoneId = remember { ZoneId.systemDefault() }
     val accent = checkInSemanticAccent(type)
     val onAccent = NeuroFlowPaletteV2.onAccentColor(accent)
     val quickSnoozeMins = proposal?.suggestedSnoozeMinutes ?: ProactiveCheckInCoordinator.DEFAULT_QUICK_SNOOZE_MINUTES
@@ -385,6 +410,10 @@ fun SmartCheckInPopupCard(
                             val isValidSleep = durationMinutes in 15..SleepPressureRepository.MAX_SLEEP_LOG_DURATION_MINUTES
                             val compactDur = SmartAssistantCodecs.formatDurationCompact(durationMinutes)
 
+                            if (activeDetectedSleep != null) {
+                                SleepDetectionEvidencePill(detectedSleep = activeDetectedSleep)
+                            }
+
                             SleepIntervalEditorBlock(
                                 bedHour = bedHour,
                                 bedMinute = bedMinute,
@@ -398,6 +427,14 @@ fun SmartCheckInPopupCard(
                                 onPickBedtime = { activeSleepPicker = SleepTimePickerTarget.BEDTIME },
                                 onPickWakeTime = { activeSleepPicker = SleepTimePickerTarget.WAKE_TIME }
                             )
+
+                            if (sleepScheduleShiftProposal != null) {
+                                SleepScheduleShiftBanner(
+                                    proposal = sleepScheduleShiftProposal,
+                                    onAccept = { onAcceptSleepScheduleShift(sleepScheduleShiftProposal) },
+                                    onDismiss = onDismissSleepScheduleShift
+                                )
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -621,6 +658,10 @@ fun SmartCheckInPopupCard(
                             val durationMinutes = ((wakeMillis - bedMillis) / 60_000L).toInt()
                             val isValidSleep = durationMinutes in 15..SleepPressureRepository.MAX_SLEEP_LOG_DURATION_MINUTES
 
+                            if (activeDetectedSleep != null) {
+                                SleepDetectionEvidencePill(detectedSleep = activeDetectedSleep)
+                            }
+
                             SleepIntervalEditorBlock(
                                 bedHour = bedHour,
                                 bedMinute = bedMinute,
@@ -634,6 +675,14 @@ fun SmartCheckInPopupCard(
                                 onPickBedtime = { activeSleepPicker = SleepTimePickerTarget.BEDTIME },
                                 onPickWakeTime = { activeSleepPicker = SleepTimePickerTarget.WAKE_TIME }
                             )
+
+                            if (sleepScheduleShiftProposal != null) {
+                                SleepScheduleShiftBanner(
+                                    proposal = sleepScheduleShiftProposal,
+                                    onAccept = { onAcceptSleepScheduleShift(sleepScheduleShiftProposal) },
+                                    onDismiss = onDismissSleepScheduleShift
+                                )
+                            }
 
                             Button(
                                 onClick = {
@@ -1142,6 +1191,147 @@ fun SmartCheckInPopupCard(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SleepDetectionEvidencePill(
+    detectedSleep: DetectedOvernightSleep,
+    modifier: Modifier = Modifier
+) {
+    val pillAccent = NeuroFlowThemeV2Colors.BioMint
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = pillAccent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, pillAccent.copy(alpha = 0.35f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("checkin_sleep_detected_pill")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.PhoneAndroid,
+                contentDescription = "Detected from phone rest",
+                tint = pillAccent,
+                modifier = Modifier.size(16.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = detectedSleep.evidencePill,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = pillAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = detectedSleep.evidenceSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    color = NeuroFlowThemeV2Colors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepScheduleShiftBanner(
+    proposal: SleepScheduleShiftProposal,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bannerAccent = NeuroFlowPaletteV2.ReboundCyan
+    val onBannerAccent = NeuroFlowPaletteV2.onAccentColor(bannerAccent)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bannerAccent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.32f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("sleep_schedule_shift_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Sleep schedule shift suggestion",
+                    tint = bannerAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "SCHEDULE DRIFT · ${proposal.shiftedNightCount} NIGHTS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = bannerAccent
+                )
+            }
+            Text(
+                text = proposal.summaryText,
+                style = MaterialTheme.typography.bodySmall,
+                color = NeuroFlowThemeV2Colors.TextPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onAccept,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = bannerAccent,
+                        contentColor = onBannerAccent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("sleep_shift_accept_btn")
+                ) {
+                    Text(
+                        text = "Update Schedule",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .heightIn(min = 48.dp)
+                        .testTag("sleep_shift_dismiss_btn")
+                ) {
+                    Text(
+                        text = "Keep Current",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = NeuroFlowThemeV2Colors.TextPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2124,8 +2314,19 @@ fun SmartAssistantOverlayHost(
     onQuickLogGap: (SmartGapGuess, TimeBucket, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
     onEditSplitGap: (SmartGapGuess) -> Unit = {},
     onLeaveGapInvisible: (SmartGapGuess, Boolean) -> Unit = { _, _ -> },
-    onDismissGapCatchUp: (SmartGapGuess, Boolean) -> Unit = { _, _ -> }
+    onDismissGapCatchUp: (SmartGapGuess, Boolean) -> Unit = { _, _ -> },
+    onStartUrgentTaskFocus: (com.neuroflow.app.domain.assistant.UrgentTaskPopupProposal) -> Unit = {},
+    onCompleteUrgentTask: (String) -> Unit = {},
+    onRescheduleUrgentTask: (String) -> Unit = {},
+    onSnoozeUrgentTask: (com.neuroflow.app.domain.assistant.UrgentTaskPopupProposal) -> Unit = {},
+    onActDeferredAlert: (com.neuroflow.app.domain.assistant.DeferredPopupAlert) -> Unit = {},
+    onDismissDeferredAlert: (com.neuroflow.app.domain.assistant.DeferredPopupAlert) -> Unit = {},
+    onClearDeferredAlerts: () -> Unit = {},
+    onAcceptSleepScheduleShift: (SleepScheduleShiftProposal) -> Unit = {},
+    onDismissSleepScheduleShift: () -> Unit = {}
 ) {
+    val deferredAlert = state.deferredFocusAlerts.firstOrNull()
+    val urgentProposal = state.urgentTaskProposal
     val dueProposal = state.dueCheckInProposal
     val due = dueProposal?.config ?: state.dueCheckIn
     val missedProposal = state.missedCheckInsProposal
@@ -2135,10 +2336,10 @@ fun SmartAssistantOverlayHost(
     val boosterNudge = state.activeEnergyBoosterNudge
     val nudge = state.activeWellnessNudge
     val hasBreakTimer = state.breakTimer.isActive
-    val hasCard = visible && (
-        hasBreakTimer || due != null || missedProposal != null || dueSlot != null ||
-            gapCatchUp != null || restCheckIn != null || boosterNudge != null || nudge != null
-        )
+    val hasPopupCard = deferredAlert != null || urgentProposal != null || due != null ||
+        missedProposal != null || dueSlot != null || gapCatchUp != null ||
+        restCheckIn != null || boosterNudge != null || nudge != null
+    val hasCard = visible && (hasBreakTimer || hasPopupCard)
 
     var editingMissedItem by remember(missedProposal) { mutableStateOf<MissedCheckInItem?>(null) }
 
@@ -2160,111 +2361,152 @@ fun SmartAssistantOverlayHost(
                     onCancel = onCancelBreakTimer
                 )
             }
-            if (due != null) {
-                SmartCheckInPopupCard(
-                    type = due.type,
-                    proposal = dueProposal,
-                    onLogAtTime = { ts, detail, dur -> onLogCheckIn(due.type, ts, detail, dur) },
-                    onLogSleep = onLogSleep,
-                    onSnoozeUntil = { target -> onSnoozeCheckIn(due.type, target) },
-                    onSkipToday = { onSkipCheckIn(due.type) },
-                    onDismiss = { onDismissCheckIn(due.type) },
-                    defaultBedHour = state.preferences.sleepHour,
-                    defaultWakeHour = state.preferences.wakeUpHour
-                )
-            } else if (missedProposal != null && !hasBreakTimer) {
-                val activeEdit = editingMissedItem
-                if (activeEdit != null) {
-                    val zoneId = remember { ZoneId.systemDefault() }
-                    val nowMs = remember { System.currentTimeMillis() }
-                    val suggestedMs = remember(activeEdit, nowMs) {
-                        if (activeEdit.type == CheckInLogType.SLEEP_RECAP) {
-                            null
+            if (hasPopupCard) {
+                EscalatingPopupContainer(
+                    assessment = state.activePopupAssessment,
+                    queuedCount = state.queuedPopupCount
+                ) {
+                    if (deferredAlert != null && !hasBreakTimer) {
+                        PostFocusQueueFlushCard(
+                            alert = deferredAlert,
+                            totalQueuedCount = state.deferredFocusAlerts.size,
+                            onActPrimary = { onActDeferredAlert(deferredAlert) },
+                            onDismissNext = { onDismissDeferredAlert(deferredAlert) },
+                            onClearAll = onClearDeferredAlerts
+                        )
+                    } else if (urgentProposal != null && !hasBreakTimer &&
+                        urgentProposal.assessment.tier == com.neuroflow.app.domain.assistant.PopupEscalationTier.MODAL_TAKEOVER
+                    ) {
+                        UrgentTaskTakeoverCard(
+                            proposal = urgentProposal,
+                            onStartFocus = { onStartUrgentTaskFocus(urgentProposal) },
+                            onCompleteTask = urgentProposal.task?.let { t -> { onCompleteUrgentTask(t.id) } },
+                            onRescheduleOneHour = urgentProposal.task?.let { t -> { onRescheduleUrgentTask(t.id) } },
+                            onSnooze = { onSnoozeUrgentTask(urgentProposal) }
+                        )
+                    } else if (due != null) {
+                        SmartCheckInPopupCard(
+                            type = due.type,
+                            proposal = dueProposal,
+                            onLogAtTime = { ts, detail, dur -> onLogCheckIn(due.type, ts, detail, dur) },
+                            onLogSleep = onLogSleep,
+                            onSnoozeUntil = { target -> onSnoozeCheckIn(due.type, target) },
+                            onSkipToday = { onSkipCheckIn(due.type) },
+                            onDismiss = { onDismissCheckIn(due.type) },
+                            defaultBedHour = state.preferences.sleepHour,
+                            defaultWakeHour = state.preferences.wakeUpHour,
+                            detectedSleep = if (due.type == CheckInLogType.SLEEP_RECAP) state.detectedOvernightSleep else null,
+                            sleepScheduleShiftProposal = if (due.type == CheckInLogType.SLEEP_RECAP) state.sleepScheduleShiftProposal else null,
+                            onAcceptSleepScheduleShift = onAcceptSleepScheduleShift,
+                            onDismissSleepScheduleShift = onDismissSleepScheduleShift
+                        )
+                    } else if (urgentProposal != null && !hasBreakTimer) {
+                        UrgentTaskTakeoverCard(
+                            proposal = urgentProposal,
+                            onStartFocus = { onStartUrgentTaskFocus(urgentProposal) },
+                            onCompleteTask = urgentProposal.task?.let { t -> { onCompleteUrgentTask(t.id) } },
+                            onRescheduleOneHour = urgentProposal.task?.let { t -> { onRescheduleUrgentTask(t.id) } },
+                            onSnooze = { onSnoozeUrgentTask(urgentProposal) }
+                        )
+                    } else if (missedProposal != null && !hasBreakTimer) {
+                        val activeEdit = editingMissedItem
+                        if (activeEdit != null) {
+                            val zoneId = remember { ZoneId.systemDefault() }
+                            val nowMs = remember { System.currentTimeMillis() }
+                            val suggestedMs = remember(activeEdit, nowMs) {
+                                if (activeEdit.type == CheckInLogType.SLEEP_RECAP) {
+                                    null
+                                } else {
+                                    Instant.ofEpochMilli(nowMs)
+                                        .atZone(zoneId)
+                                        .toLocalDate()
+                                        .atTime(
+                                            (activeEdit.effectiveStartMinute / 60).coerceIn(0, 23),
+                                            (activeEdit.effectiveStartMinute % 60).coerceIn(0, 59)
+                                        )
+                                        .atZone(zoneId)
+                                        .toInstant()
+                                        .toEpochMilli()
+                                        .coerceAtMost(nowMs)
+                                }
+                            }
+                            SmartCheckInPopupCard(
+                                type = activeEdit.type,
+                                initialStep = if (activeEdit.type == CheckInLogType.SLEEP_RECAP) 0 else 1,
+                                existingLoggedMillis = suggestedMs,
+                                onLogAtTime = { ts, detail, dur ->
+                                    onLogMissedCheckInCustom(activeEdit.type, ts, detail, dur)
+                                    editingMissedItem = null
+                                },
+                                onLogSleep = { bed, wake ->
+                                    onLogMissedSleepCustom(bed, wake)
+                                    editingMissedItem = null
+                                },
+                                onSnoozeUntil = { editingMissedItem = null },
+                                onSkipToday = {
+                                    onSkipMissedCheckIn(activeEdit.type)
+                                    editingMissedItem = null
+                                },
+                                onDismiss = { editingMissedItem = null },
+                                defaultBedHour = state.preferences.sleepHour,
+                                defaultWakeHour = state.preferences.wakeUpHour,
+                                detectedSleep = if (activeEdit.type == CheckInLogType.SLEEP_RECAP) state.detectedOvernightSleep else null,
+                                sleepScheduleShiftProposal = if (activeEdit.type == CheckInLogType.SLEEP_RECAP) state.sleepScheduleShiftProposal else null,
+                                onAcceptSleepScheduleShift = onAcceptSleepScheduleShift,
+                                onDismissSleepScheduleShift = onDismissSleepScheduleShift
+                            )
                         } else {
-                            Instant.ofEpochMilli(nowMs)
-                                .atZone(zoneId)
-                                .toLocalDate()
-                                .atTime(
-                                    (activeEdit.effectiveStartMinute / 60).coerceIn(0, 23),
-                                    (activeEdit.effectiveStartMinute % 60).coerceIn(0, 59)
-                                )
-                                .atZone(zoneId)
-                                .toInstant()
-                                .toEpochMilli()
-                                .coerceAtMost(nowMs)
+                            MissedCheckInsCatchUpCard(
+                                proposal = missedProposal,
+                                onQuickLogItem = onQuickLogMissedCheckIn,
+                                onEditItemTime = { item -> editingMissedItem = item },
+                                onSkipItem = onSkipMissedCheckIn,
+                                onSnoozeAll = onSnoozeAllMissedCheckIns,
+                                onSkipAll = onSkipAllMissedCheckIns
+                            )
                         }
+                    } else if (dueSlot != null && !hasBreakTimer) {
+                        ProtectedSlotConfirmationCard(
+                            item = dueSlot,
+                            onConfirm = onConfirmProtectedSlot,
+                            onAdjust = onAdjustProtectedSlot,
+                            onSkip = onSkipProtectedSlot,
+                            onSnooze = onSnoozeProtectedSlot
+                        )
+                    } else if (restCheckIn != null && !hasBreakTimer) {
+                        BurnoutRestCheckInCard(
+                            proposal = restCheckIn,
+                            onLogRestBreak = onLogRestBreak,
+                            onStartBreakTimer = onStartBreakTimer,
+                            onNotYet = onSnoozeRestCheckIn
+                        )
+                    } else if (gapCatchUp != null && !hasBreakTimer) {
+                        SmartGapCatchUpCard(
+                            guess = gapCatchUp,
+                            isEveningWrapUp = state.isEveningGapWrapUp,
+                            onQuickLog = { g, bucket, label, subtype ->
+                                onQuickLogGap(g, bucket, label, subtype, state.isEveningGapWrapUp)
+                            },
+                            onEditSplit = onEditSplitGap,
+                            onLeaveInvisible = { g -> onLeaveGapInvisible(g, state.isEveningGapWrapUp) },
+                            onDismiss = { g -> onDismissGapCatchUp(g, state.isEveningGapWrapUp) }
+                        )
+                    } else if (boosterNudge != null && !hasBreakTimer) {
+                        EnergyBoosterNudgeCard(
+                            proposal = boosterNudge,
+                            onCompleteBooster = onCompleteEnergyBoosterNudge,
+                            onStartTimer = onStartBreakTimer,
+                            onSnoozeLater = onSnoozeEnergyBoosterNudge
+                        )
+                    } else if (nudge != null && !hasBreakTimer) {
+                        WellnessNudgePopupCard(
+                            nudge = nudge,
+                            onDrinkWater = onDrinkWater,
+                            onOpenEasyWins = onOpenEasyWins,
+                            onDismissLater = onDismissWellnessNudge
+                        )
                     }
-                    SmartCheckInPopupCard(
-                        type = activeEdit.type,
-                        initialStep = if (activeEdit.type == CheckInLogType.SLEEP_RECAP) 0 else 1,
-                        existingLoggedMillis = suggestedMs,
-                        onLogAtTime = { ts, detail, dur ->
-                            onLogMissedCheckInCustom(activeEdit.type, ts, detail, dur)
-                            editingMissedItem = null
-                        },
-                        onLogSleep = { bed, wake ->
-                            onLogMissedSleepCustom(bed, wake)
-                            editingMissedItem = null
-                        },
-                        onSnoozeUntil = { editingMissedItem = null },
-                        onSkipToday = {
-                            onSkipMissedCheckIn(activeEdit.type)
-                            editingMissedItem = null
-                        },
-                        onDismiss = { editingMissedItem = null },
-                        defaultBedHour = state.preferences.sleepHour,
-                        defaultWakeHour = state.preferences.wakeUpHour
-                    )
-                } else {
-                    MissedCheckInsCatchUpCard(
-                        proposal = missedProposal,
-                        onQuickLogItem = onQuickLogMissedCheckIn,
-                        onEditItemTime = { item -> editingMissedItem = item },
-                        onSkipItem = onSkipMissedCheckIn,
-                        onSnoozeAll = onSnoozeAllMissedCheckIns,
-                        onSkipAll = onSkipAllMissedCheckIns
-                    )
                 }
-            } else if (dueSlot != null && !hasBreakTimer) {
-                ProtectedSlotConfirmationCard(
-                    item = dueSlot,
-                    onConfirm = onConfirmProtectedSlot,
-                    onAdjust = onAdjustProtectedSlot,
-                    onSkip = onSkipProtectedSlot,
-                    onSnooze = onSnoozeProtectedSlot
-                )
-            } else if (restCheckIn != null && !hasBreakTimer) {
-                BurnoutRestCheckInCard(
-                    proposal = restCheckIn,
-                    onLogRestBreak = onLogRestBreak,
-                    onStartBreakTimer = onStartBreakTimer,
-                    onNotYet = onSnoozeRestCheckIn
-                )
-            } else if (gapCatchUp != null && !hasBreakTimer) {
-                SmartGapCatchUpCard(
-                    guess = gapCatchUp,
-                    isEveningWrapUp = state.isEveningGapWrapUp,
-                    onQuickLog = { g, bucket, label, subtype ->
-                        onQuickLogGap(g, bucket, label, subtype, state.isEveningGapWrapUp)
-                    },
-                    onEditSplit = onEditSplitGap,
-                    onLeaveInvisible = { g -> onLeaveGapInvisible(g, state.isEveningGapWrapUp) },
-                    onDismiss = { g -> onDismissGapCatchUp(g, state.isEveningGapWrapUp) }
-                )
-            } else if (boosterNudge != null && !hasBreakTimer) {
-                EnergyBoosterNudgeCard(
-                    proposal = boosterNudge,
-                    onCompleteBooster = onCompleteEnergyBoosterNudge,
-                    onStartTimer = onStartBreakTimer,
-                    onSnoozeLater = onSnoozeEnergyBoosterNudge
-                )
-            } else if (nudge != null && !hasBreakTimer) {
-                WellnessNudgePopupCard(
-                    nudge = nudge,
-                    onDrinkWater = onDrinkWater,
-                    onOpenEasyWins = onOpenEasyWins,
-                    onDismissLater = onDismissWellnessNudge
-                )
             }
         }
     }

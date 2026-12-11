@@ -8,6 +8,7 @@ import com.neuroflow.app.data.local.entity.SleepLogEntity
 import com.neuroflow.app.data.local.entity.TaskEntity
 import com.neuroflow.app.data.local.entity.TimeActivityLogEntity
 import com.neuroflow.app.data.local.entity.TimeSessionEntity
+import com.neuroflow.app.data.sleep.OvernightSleepDetector
 import com.neuroflow.app.domain.model.ProtectedTimeSlot
 import com.neuroflow.app.domain.model.TaskStatus
 import com.neuroflow.app.domain.scheduler.ProtectedSlotClock
@@ -748,19 +749,24 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             )
         }
 
-        // 3. SleepLogEntity rows (MANUAL / HEALTH_CONNECT at priority 500; AUTO_DEFAULT at priority 100)
+        // 3. SleepLogEntity rows (MANUAL / HEALTH_CONNECT at priority 500; AUTO_* estimates at priority 100)
         for (sleep in sleepLogs) {
             val cs = maxOf(sleep.startAt, windowStartMillis)
             val ce = minOf(sleep.endAt, windowEndMillis)
             if (ce <= cs) continue
-            val isEst = sleep.source.equals("AUTO_DEFAULT", ignoreCase = true)
+            val isEst = OvernightSleepDetector.isAutoEstimatedSource(sleep.source)
+            val isUsageEst = sleep.source.equals(OvernightSleepDetector.SOURCE_AUTO_USAGE_ESTIMATE, ignoreCase = true)
             intervals.add(
                 LedgerInterval(
                     startMillis = cs,
                     endMillis = ce,
                     bucket = TimeBucket.SLEEP_RECOVERY,
                     priority = if (isEst) PRIORITY_ESTIMATED_SLEEP else PRIORITY_CONFIRMED_SLEEP_RECOVERY,
-                    title = if (isEst) "Estimated Sleep" else "Sleep",
+                    title = when {
+                        isUsageEst -> "Phone-estimated Sleep"
+                        isEst -> "Estimated Sleep"
+                        else -> "Sleep"
+                    },
                     groupKey = if (isEst) "sleep::estimated" else "sleep::confirmed",
                     sourceRef = LedgerBlockRef.SleepLog(
                         sleepLogId = sleep.id,
@@ -1013,7 +1019,7 @@ class DefaultTimeUsageLedgerService @Inject constructor(
             totalMs += (ce - cs)
             val wakeDay = Instant.ofEpochMilli(log.endAt).atZone(zoneId).toLocalDate().toEpochDay()
             nights.add(wakeDay)
-            if (log.source.equals("AUTO_DEFAULT", ignoreCase = true)) {
+            if (OvernightSleepDetector.isAutoEstimatedSource(log.source)) {
                 estLog = log
             }
         }
@@ -1290,7 +1296,7 @@ class DefaultTimeUsageLedgerService @Inject constructor(
         timeSessions.minOfOrNull { it.startedAt }?.let {
             candidates.add(Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate().toEpochDay())
         }
-        sleepLogs.filter { it.source != "AUTO_DEFAULT" }.minOfOrNull { it.startAt }?.let {
+        sleepLogs.filter { OvernightSleepDetector.isConfirmedSleepSource(it.source) }.minOfOrNull { it.startAt }?.let {
             candidates.add(Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate().toEpochDay())
         }
         activityLogs.filter { it.status == TimeActivityLogEntity.STATUS_LOGGED }.minOfOrNull { it.startedAt }?.let {

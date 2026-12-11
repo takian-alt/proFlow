@@ -61,8 +61,9 @@ class ProactiveWellnessNotificationService @Inject constructor(
     fun dispatchNotification(
         payload: ProactiveWellnessNotificationPayload,
         context: Context = appContext,
-        prefs: UserPreferences? = null
-    ): Boolean = dispatch(context, payload, prefs)
+        prefs: UserPreferences? = null,
+        assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment? = null
+    ): Boolean = dispatch(context, payload, prefs, assessment)
 
     fun cancelActiveNotification(context: Context = appContext) {
         cancelNotification(context)
@@ -180,14 +181,24 @@ class ProactiveWellnessNotificationService @Inject constructor(
         fun dispatch(
             context: Context,
             payload: ProactiveWellnessNotificationPayload,
-            prefs: UserPreferences? = null
+            prefs: UserPreferences? = null,
+            assessment: com.neuroflow.app.domain.assistant.PopupUrgencyAssessment? = null
         ): Boolean {
             if (!hasNotificationPermission(context)) return false
-            val channelId = NotificationSoundManager.resolveLiveChannelId(
-                context = context,
-                category = NotificationCategory.CHECK_INS,
-                prefs = prefs
-            )
+            val channelId = if (prefs != null && assessment != null) {
+                NotificationSoundManager.resolveChannelForAssessment(
+                    context = context,
+                    prefs = prefs,
+                    category = NotificationCategory.CHECK_INS,
+                    assessment = assessment
+                )
+            } else {
+                NotificationSoundManager.resolveLiveChannelId(
+                    context = context,
+                    category = NotificationCategory.CHECK_INS,
+                    prefs = prefs
+                )
+            }
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return false
 
@@ -202,9 +213,11 @@ class ProactiveWellnessNotificationService @Inject constructor(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val snoozeMins = assessment?.suggestedSnoozeMinutes ?: DEFAULT_SNOOZE_FOLLOWUP_MINUTES.toInt()
             val snoozeIntent = Intent(context, WellnessNudgeActionReceiver::class.java).apply {
                 action = WellnessNudgeActionReceiver.ACTION_SNOOZE_45M
                 putExtra(WellnessNudgeActionReceiver.EXTRA_NOTIFICATION_ID, NOTIFICATION_ID_WELLNESS)
+                putExtra(WellnessNudgeActionReceiver.EXTRA_SNOOZE_MINUTES, snoozeMins)
             }
             val snoozePendingIntent = PendingIntent.getBroadcast(
                 context,
@@ -223,8 +236,16 @@ class ProactiveWellnessNotificationService @Inject constructor(
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(openPendingIntent)
                 .setAutoCancel(true)
-                .setOnlyAlertOnce(true)
-            if (prefs != null) {
+                .setOnlyAlertOnce(assessment?.escalatedSoundAndHaptics != true)
+            if (prefs != null && assessment != null) {
+                NotificationSoundManager.applyEscalatedAlertStyle(
+                    builder,
+                    context,
+                    prefs,
+                    NotificationCategory.CHECK_INS,
+                    assessment
+                )
+            } else if (prefs != null) {
                 NotificationSoundManager.applyAlertStyle(
                     builder,
                     context,
@@ -283,7 +304,7 @@ class ProactiveWellnessNotificationService @Inject constructor(
 
             builder.addAction(
                 android.R.drawable.ic_menu_recent_history,
-                "Snooze 45m",
+                "Snooze ${snoozeMins}m",
                 snoozePendingIntent
             )
 

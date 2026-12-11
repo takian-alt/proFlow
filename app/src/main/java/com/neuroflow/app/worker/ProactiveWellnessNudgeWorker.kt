@@ -152,14 +152,69 @@ class ProactiveWellnessNudgeWorker @AssistedInject constructor(
                 ignoreCooldownForPreview = forcePreview
             )
 
-            if (decision.shouldNotify && decision.payload != null) {
-                val dispatched = wellnessNotificationService.dispatchNotification(
-                    payload = decision.payload,
-                    context = applicationContext,
-                    prefs = prefs
+            val isUrgentRecoveryNeeded = burnoutRisk.isElevated ||
+                snapshot.phase == com.neuroflow.app.domain.service.EnergyPhase.CRASH ||
+                snapshot.usableEnergy <= 35
+
+            if (isFocusSessionActive && !forcePreview && isUrgentRecoveryNeeded) {
+                val deferredCategory = if (burnoutRisk.isElevated) {
+                    com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST
+                } else {
+                    com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY
+                }
+                val deferredAssessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = deferredCategory,
+                    itemId = "wellness_${dayStart}",
+                    nowMillis = nowMillis,
+                    burnoutRiskLevel = burnoutRisk.riskLevel,
+                    unbrokenLoadMinutes = burnoutRisk.unbrokenLoadMinutes,
+                    usableEnergy = snapshot.usableEnergy,
+                    energyPhase = snapshot.phase
                 )
-                if (dispatched && !forcePreview) {
-                    preferencesDataStore.recordWellnessNotificationSent(nowMillis)
+                preferencesDataStore.enqueueDeferredPopupAlert(
+                    com.neuroflow.app.domain.assistant.DeferredPopupAlert(
+                        category = deferredCategory,
+                        itemId = "wellness_${dayStart}",
+                        title = if (burnoutRisk.isElevated) "Burnout Guard · Break Needed" else "Energy Dip · Recharge",
+                        message = if (burnoutRisk.isElevated) {
+                            "${burnoutRisk.unbrokenLoadMinutes}m continuous load. Take a short recovery break now."
+                        } else {
+                            "Energy dropped to ${snapshot.usableEnergy}%. Hydrate or step away for 5m."
+                        },
+                        urgencyScore = deferredAssessment.score,
+                        retryCount = deferredAssessment.retryCount,
+                        primaryActionLabel = "Take 10m Break",
+                        actionPayload = "10"
+                    ),
+                    nowMillis = nowMillis
+                )
+            } else if (decision.shouldNotify && decision.payload != null) {
+                val popupCategory = if (burnoutRisk.isElevated) {
+                    com.neuroflow.app.domain.assistant.PopupCategory.BURNOUT_REST
+                } else {
+                    com.neuroflow.app.domain.assistant.PopupCategory.WELLNESS_ENERGY
+                }
+                val assessment = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.assessUrgency(
+                    prefs = prefs,
+                    category = popupCategory,
+                    itemId = decision.payload.category.name,
+                    nowMillis = nowMillis,
+                    burnoutRiskLevel = burnoutRisk.riskLevel,
+                    unbrokenLoadMinutes = burnoutRisk.unbrokenLoadMinutes,
+                    usableEnergy = snapshot.usableEnergy,
+                    energyPhase = snapshot.phase
+                )
+                if (!assessment.suppressedForQuietNoiseHour || forcePreview) {
+                    val dispatched = wellnessNotificationService.dispatchNotification(
+                        payload = decision.payload,
+                        context = applicationContext,
+                        prefs = prefs,
+                        assessment = assessment
+                    )
+                    if (dispatched && !forcePreview) {
+                        preferencesDataStore.recordWellnessNotificationSent(nowMillis)
+                    }
                 }
             }
             Result.success()

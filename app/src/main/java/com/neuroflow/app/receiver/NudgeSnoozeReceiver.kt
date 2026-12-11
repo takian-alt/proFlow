@@ -32,10 +32,20 @@ class NudgeSnoozeReceiver : BroadcastReceiver() {
             NotificationManagerCompat.from(context).cancel(notificationId)
         }
 
+        val retryCount = intent.getIntExtra("retryCount", 1).coerceAtLeast(1)
+        val snoozeMinutes = intent.getIntExtra(
+            "snoozeMinutes",
+            when {
+                retryCount >= 2 -> 10
+                retryCount == 1 -> 15
+                else -> 25
+            }
+        ).coerceIn(5, 60)
+
         val uniqueWorkName = AutonomyNudgeEngine.uniqueWorkName(taskId)
         val request = OneTimeWorkRequestBuilder<AutonomyNudgeWorker>()
-            .setInitialDelay(1, TimeUnit.HOURS)
-            .setInputData(workDataOf("taskId" to taskId))
+            .setInitialDelay(snoozeMinutes.toLong(), TimeUnit.MINUTES)
+            .setInputData(workDataOf("taskId" to taskId, "retryCount" to retryCount))
             .addTag(AutonomyNudgeEngine.workTag(taskId))
             .addTag(AutonomyNudgeEngine.globalTag())
             .build()

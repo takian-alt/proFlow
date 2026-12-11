@@ -18,8 +18,15 @@ import javax.inject.Singleton
 @Singleton
 class SleepPressureRepository @Inject constructor(
     private val preferencesDataStore: UserPreferencesDataStore,
-    private val sleepLogRepository: SleepLogRepository
+    private val sleepLogRepository: SleepLogRepository,
+    private val usageSleepDetectorService: com.neuroflow.app.data.sleep.UsageSleepDetectorService? = null
 ) {
+
+    // Test convenience constructor preserving 2-arg call sites
+    constructor(
+        preferencesDataStore: UserPreferencesDataStore,
+        sleepLogRepository: SleepLogRepository
+    ) : this(preferencesDataStore, sleepLogRepository, null)
 
     companion object {
         const val MIN_SLEEP_LOG_DURATION_MILLIS = 60_000L
@@ -92,7 +99,9 @@ class SleepPressureRepository @Inject constructor(
             return AddSleepLogResult.OverlapsExisting
         }
 
-        val autoOverlapping = overlapping.filter { it.source == "AUTO_DEFAULT" }
+        val autoOverlapping = overlapping.filter {
+            com.neuroflow.app.data.sleep.OvernightSleepDetector.isAutoEstimatedSource(it.source)
+        }
         if (autoOverlapping.isNotEmpty()) {
             val dismissedKeys = autoOverlapping.map { "${it.startAt}_${it.endAt}" }.toSet()
             dismissedFallbackIntervals.addAll(dismissedKeys)
@@ -129,7 +138,7 @@ class SleepPressureRepository @Inject constructor(
 
     suspend fun deleteSleepLog(logId: String): Snapshot {
         val existing = sleepLogRepository.getById(logId)
-        if (existing != null && existing.source == "AUTO_DEFAULT") {
+        if (existing != null && com.neuroflow.app.data.sleep.OvernightSleepDetector.isAutoEstimatedSource(existing.source)) {
             val key = "${existing.startAt}_${existing.endAt}"
             dismissedFallbackIntervals.add(key)
             preferencesDataStore.updatePreferences { prefs ->
@@ -196,17 +205,32 @@ class SleepPressureRepository @Inject constructor(
             .map { SleepInterval(it.startAt, it.endAt) }
             .toMutableList()
 
-        buildAutoFallbackSleepIntervals(
+        val upgradedAutoCandidates = buildAutoFallbackSleepIntervals(
             prefs = prefs,
             trackingStart = trackingStart,
             nowMillis = nowMillis
-        ).forEach { fallback ->
-            val persisted = sleepLogRepository.addLog(
-                startAt = fallback.startAt,
-                endAt = fallback.endAt,
-                source = "AUTO_DEFAULT"
-            )
-            sleepIntervals += SleepInterval(persisted.startAt, persisted.endAt)
+        )
+        if (upgradedAutoCandidates.isNotEmpty()) {
+            upgradedAutoCandidates.forEach { fallback ->
+                // If upgrading a blind AUTO_DEFAULT with a usage-detected estimate, remove the old blind record
+                if (fallback.replacedAutoDefaultIds.isNotEmpty()) {
+                    fallback.replacedAutoDefaultIds.forEach { oldId ->
+                        sleepLogRepository.deleteById(oldId)
+                    }
+                    sleepIntervals.removeAll { interval ->
+                        fallback.replacedAutoDefaultIntervals.any { old ->
+                            old.startAt == interval.startAt && old.endAt == interval.endAt
+                        }
+                    }
+                }
+                val persisted = sleepLogRepository.addLog(
+                    startAt = fallback.startAt,
+                    endAt = fallback.endAt,
+                    source = fallback.source,
+                    notes = fallback.notes
+                )
+                sleepIntervals += SleepInterval(persisted.startAt, persisted.endAt)
+            }
         }
 
         sleepIntervals.sortBy { it.startAt }
@@ -310,11 +334,20 @@ class SleepPressureRepository @Inject constructor(
         return anchor.toInstant().toEpochMilli()
     }
 
+    private data class AutoSleepCandidate(
+        val startAt: Long,
+        val endAt: Long,
+        val source: String,
+        val notes: String = "",
+        val replacedAutoDefaultIds: List<String> = emptyList(),
+        val replacedAutoDefaultIntervals: List<SleepInterval> = emptyList()
+    )
+
     private suspend fun buildAutoFallbackSleepIntervals(
         prefs: UserPreferences,
         trackingStart: Long,
         nowMillis: Long
-    ): List<SleepInterval> {
+    ): List<AutoSleepCandidate> {
         if (!prefs.autoFallbackSleepInsertionEnabled) {
             return emptyList()
         }
@@ -324,9 +357,9 @@ class SleepPressureRepository @Inject constructor(
         val wakeHour = prefs.wakeUpHour.coerceIn(0, 23)
         val sleepHour = prefs.sleepHour.coerceIn(0, 23)
 
-        val result = mutableListOf<SleepInterval>()
+        val result = mutableListOf<AutoSleepCandidate>()
 
-        // Check up to 7 past days for missing automatic fallback sleep logs
+        // Check up to 7 past days for missing or upgradeable automatic sleep logs
         for (dayOffset in 0..7) {
             val targetDate = now.toLocalDate().minusDays(dayOffset.toLong())
 
@@ -341,8 +374,63 @@ class SleepPressureRepository @Inject constructor(
             } else {
                 targetDate.atTime(wakeHour, 0).atZone(zoneId).toInstant().toEpochMilli()
             }
+            val wakeLocalDate = Instant.ofEpochMilli(defaultWakeEnd).atZone(zoneId).toLocalDate()
 
-            // 12-hour post-wake delay check relative to actual default wake time
+            // Try phone-accurate Usage Access overnight sleep detection first when enabled
+            val usageDetected = if (prefs.usageSmartSleepEnabled &&
+                usageSleepDetectorService != null &&
+                !wakeLocalDate.isAfter(now.toLocalDate())
+            ) {
+                runCatching {
+                    usageSleepDetectorService?.detectForWakeDate(
+                        wakeDate = wakeLocalDate,
+                        nowMillis = nowMillis,
+                        zoneId = zoneId
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            if (usageDetected != null && usageDetected.detectedWakeMillis <= nowMillis) {
+                val detStart = usageDetected.detectedBedtimeMillis
+                val detEnd = minOf(nowMillis, usageDetected.detectedWakeMillis)
+                if (detEnd >= trackingStart &&
+                    detEnd - detStart in MIN_SLEEP_LOG_DURATION_MILLIS..MAX_SLEEP_LOG_DURATION_MILLIS
+                ) {
+                    val queryStart = minOf(defaultSleepStart, detStart) - 4 * HOUR_MILLIS
+                    val queryEnd = maxOf(defaultWakeEnd, detEnd) + 4 * HOUR_MILLIS
+                    val logsInWindow = sleepLogRepository.getOverlapping(queryStart, queryEnd)
+                    val hasRealLog = logsInWindow.any {
+                        com.neuroflow.app.data.sleep.OvernightSleepDetector.isConfirmedSleepSource(it.source)
+                    }
+                    val hasExistingUsageEstimate = logsInWindow.any {
+                        it.source == com.neuroflow.app.data.sleep.OvernightSleepDetector.SOURCE_AUTO_USAGE_ESTIMATE
+                    }
+                    val intervalKey = "${detStart}_${detEnd}"
+                    val isDismissed = dismissedFallbackIntervals.contains(intervalKey) ||
+                        prefs.dismissedSleepFallbacks.contains(intervalKey)
+
+                    if (!hasRealLog && !hasExistingUsageEstimate && !isDismissed) {
+                        val blindDefaultsToUpgrade = logsInWindow.filter { it.source == "AUTO_DEFAULT" }
+                        result.add(
+                            AutoSleepCandidate(
+                                startAt = detStart,
+                                endAt = detEnd,
+                                source = com.neuroflow.app.data.sleep.OvernightSleepDetector.SOURCE_AUTO_USAGE_ESTIMATE,
+                                notes = usageDetected.evidenceSummary,
+                                replacedAutoDefaultIds = blindDefaultsToUpgrade.map { it.id },
+                                replacedAutoDefaultIntervals = blindDefaultsToUpgrade.map { SleepInterval(it.startAt, it.endAt) }
+                            )
+                        )
+                        continue
+                    } else if (hasRealLog || hasExistingUsageEstimate) {
+                        continue
+                    }
+                }
+            }
+
+            // Fallback: static schedule AUTO_DEFAULT only after 12-hour post-wake delay
             if (nowMillis < defaultWakeEnd + (AUTO_FALLBACK_AFTER_WAKE_MINUTES * 60_000L)) {
                 continue
             }
@@ -384,7 +472,13 @@ class SleepPressureRepository @Inject constructor(
                 continue
             }
 
-            result.add(SleepInterval(startAt = boundedStart, endAt = boundedEnd))
+            result.add(
+                AutoSleepCandidate(
+                    startAt = boundedStart,
+                    endAt = boundedEnd,
+                    source = "AUTO_DEFAULT"
+                )
+            )
         }
 
         result.sortBy { it.startAt }

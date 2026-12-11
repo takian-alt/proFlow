@@ -42,27 +42,618 @@ internal fun SettingsNotificationsSubPage(
     onPreviewSound: (NotificationSoundProfile) -> Unit,
     onPreviewVibration: (NotificationVibrationMode) -> Unit,
     onSendTestNotification: (NotificationCategory) -> Boolean,
+    onSendEscalatedTestNotification: () -> Boolean = { false },
+    onSendDuolingoPreviewNotification: (com.neuroflow.app.domain.assistant.DuolingoEscalationStage) -> Boolean = { false },
+    onPauseDistractionGuardOffDuty2h: () -> Unit = {},
+    onResetDistractionGuardBackoff: () -> Unit = {},
+    onOpenDistractingApps: () -> Unit = {},
     onClearTestStatus: () -> Unit
 ) {
     val context = LocalContext.current
     var selectedTestCategory by remember { mutableStateOf(NotificationCategory.DEADLINES) }
     var pendingTestAfterGrant by remember { mutableStateOf(false) }
+    var pendingEscalatedTestAfterGrant by remember { mutableStateOf(false) }
+    var pendingDuolingoStageAfterGrant by remember {
+        mutableStateOf<com.neuroflow.app.domain.assistant.DuolingoEscalationStage?>(null)
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted && pendingTestAfterGrant) {
-            onSendTestNotification(selectedTestCategory)
+        if (granted) {
+            val duolingoStage = pendingDuolingoStageAfterGrant
+            if (duolingoStage != null) {
+                onSendDuolingoPreviewNotification(duolingoStage)
+            } else if (pendingEscalatedTestAfterGrant) {
+                onSendEscalatedTestNotification()
+            } else if (pendingTestAfterGrant) {
+                onSendTestNotification(selectedTestCategory)
+            }
         }
         pendingTestAfterGrant = false
+        pendingEscalatedTestAfterGrant = false
+        pendingDuolingoStageAfterGrant = null
     }
 
     val activeVibration = NotificationSoundManager.resolveVibrationMode(prefs)
     val deadlinesProfile = NotificationSoundManager.resolveProfileForCategory(prefs, NotificationCategory.DEADLINES)
     val focusProfile = NotificationSoundManager.resolveProfileForCategory(prefs, NotificationCategory.FOCUS)
     val checkInsProfile = NotificationSoundManager.resolveProfileForCategory(prefs, NotificationCategory.CHECK_INS)
+    val activePopupMode = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.resolveMode(prefs)
+    val habitInsight = remember(prefs.popupHabitTelemetryJson) {
+        com.neuroflow.app.domain.assistant.PopupHabitTracker.buildInsightSummary(prefs.popupHabitTelemetryJson)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 0A. Android Signal Readiness (Usage Access, Notifications, Optional Accessibility Boost)
+        AndroidSignalReadinessCard(
+            onRequestNotificationPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        )
+
+        // 0B. Track 1 — Zero-Nag Distraction Guard (Anti-Anger Safety)
+        DistractionGuardSettingsCard(
+            prefs = prefs,
+            onUpdatePreferences = onUpdatePreferences,
+            onPauseOffDuty2h = onPauseDistractionGuardOffDuty2h,
+            onResetBackoffAndOffDuty = onResetDistractionGuardBackoff,
+            onOpenDistractingApps = onOpenDistractingApps
+        )
+
+        // 0C. Track 2 — Duolingo Max Mode for Urgent & Important Tasks
+        DuolingoMaxUrgentCard(
+            prefs = prefs,
+            onUpdatePreferences = onUpdatePreferences,
+            onSendDuolingoPreviewNotification = { stage ->
+                if (!NotificationSoundManager.hasNotificationPermission(context) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ) {
+                    pendingDuolingoStageAfterGrant = stage
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    false
+                } else {
+                    onSendDuolingoPreviewNotification(stage)
+                }
+            }
+        )
+
+        // 0D. Smart Popup Aggressiveness & Escalation Card
+        SettingsV2Card {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Bolt,
+                        contentDescription = null,
+                        tint = NeuroFlowThemeV2Colors.RoseCoral,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Smart Popup Aggressiveness",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Text(
+                        text = activePopupMode.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.neuroflow.app.domain.assistant.PopupAggressivenessMode.entries.forEach { mode ->
+                    val selected = activePopupMode == mode
+                    val modeAccent = when (mode) {
+                        com.neuroflow.app.domain.assistant.PopupAggressivenessMode.BALANCED ->
+                            NeuroFlowThemeV2Colors.ElectricIndigo
+                        com.neuroflow.app.domain.assistant.PopupAggressivenessMode.ASSERTIVE ->
+                            NeuroFlowThemeV2Colors.WarmAmber
+                        com.neuroflow.app.domain.assistant.PopupAggressivenessMode.RELENTLESS ->
+                            NeuroFlowThemeV2Colors.RoseCoral
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdatePreferences { it.copy(popupAggressivenessMode = mode.key) }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("popup_mode_${mode.key.lowercase()}"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (selected) modeAccent.copy(alpha = 0.18f) else Color.Transparent,
+                            contentColor = if (selected) modeAccent else NeuroFlowThemeV2Colors.TextPrimary
+                        ),
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) modeAccent else NeuroFlowThemeV2Colors.SlateBorder
+                        )
+                    ) {
+                        Text(
+                            text = mode.label,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingsV2Divider()
+
+            SettingsToggleRow(
+                label = "Modal takeovers",
+                description = "Lock critical deadlines, avoided Frogs & repeatedly ignored popups into full-attention modals",
+                checked = prefs.popupModalTakeoverEnabled,
+                testTag = "toggle_popup_modal_takeover",
+                onCheckedChange = { enabled ->
+                    onUpdatePreferences { it.copy(popupModalTakeoverEnabled = enabled) }
+                }
+            )
+
+            SettingsV2Divider()
+
+            SettingsToggleRow(
+                label = "Sticky critical notifications",
+                description = "Pin overdue, streak-at-risk & high-burnout alerts in the shade until acted on or acknowledged",
+                checked = prefs.popupStickyCriticalNotificationsEnabled,
+                testTag = "toggle_popup_sticky_critical",
+                onCheckedChange = { enabled ->
+                    onUpdatePreferences { it.copy(popupStickyCriticalNotificationsEnabled = enabled) }
+                }
+            )
+
+            SettingsV2Divider()
+
+            SettingsToggleRow(
+                label = "Habit-aware smart timing",
+                description = "Learn your response hours to boost timely nudges and silence low-priority noise",
+                checked = prefs.popupHabitLearningEnabled,
+                testTag = "toggle_popup_habit_learning",
+                onCheckedChange = { enabled ->
+                    onUpdatePreferences { it.copy(popupHabitLearningEnabled = enabled) }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoGraph,
+                        contentDescription = null,
+                        tint = NeuroFlowThemeV2Colors.ElectricIndigo,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = habitInsight,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !NotificationSoundManager.hasNotificationPermission(context)
+                    ) {
+                        pendingEscalatedTestAfterGrant = true
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        onSendEscalatedTestNotification()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("send_escalated_test_button"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.RoseCoral.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = NeuroFlowThemeV2Colors.RoseCoral
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.NotificationImportant,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Test Escalated Sticky Alert",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 0b. Customizable Stale Alert Decay Rules Card
+        val activeFloorPolicy = com.neuroflow.app.domain.assistant.PopupStaleFloorPolicy.fromKey(
+            prefs.popupStaleFloorPolicy
+        )
+        val decayPreview = remember(
+            prefs.popupAggressivenessMode,
+            prefs.popupStaleDecayEnabled,
+            prefs.popupStaleThresholdMinutes,
+            prefs.popupStaleDecayRatePerHour,
+            prefs.popupStaleFloorPolicy
+        ) {
+            com.neuroflow.app.domain.assistant.PopupIntelligenceEngine.previewDecayTrajectory(prefs)
+        }
+        val thresholdPresets = remember { listOf(30, 60, 90, 180, 360) }
+
+        SettingsV2Card {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.TrendingDown,
+                        contentDescription = null,
+                        tint = NeuroFlowThemeV2Colors.WarmAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Stale Alert Decay Rules",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Text(
+                        text = "Automatically lower priority for unresolved alerts past your threshold",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingsToggleRow(
+                label = "Auto-decay stale alerts",
+                description = "Drop urgency score & step down escalation tiers once an alert goes stale",
+                checked = prefs.popupStaleDecayEnabled,
+                testTag = "toggle_popup_stale_decay",
+                onCheckedChange = { enabled ->
+                    onUpdatePreferences { it.copy(popupStaleDecayEnabled = enabled) }
+                }
+            )
+
+            if (prefs.popupStaleDecayEnabled) {
+                SettingsV2Divider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Stale threshold",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "After ${
+                                com.neuroflow.app.domain.assistant.PopupIntelligenceEngine
+                                    .formatDurationCompactMinutes(prefs.popupStaleThresholdMinutes)
+                            }",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = NeuroFlowThemeV2Colors.WarmAmber,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("popup_decay_threshold_value")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    thresholdPresets.forEach { presetMins ->
+                        val selected = prefs.popupStaleThresholdMinutes == presetMins
+                        OutlinedButton(
+                            onClick = {
+                                onUpdatePreferences { it.copy(popupStaleThresholdMinutes = presetMins) }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("popup_decay_threshold_$presetMins"),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selected) {
+                                    NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.18f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                contentColor = if (selected) {
+                                    NeuroFlowThemeV2Colors.WarmAmber
+                                } else {
+                                    NeuroFlowThemeV2Colors.TextPrimary
+                                }
+                            ),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) {
+                                    NeuroFlowThemeV2Colors.WarmAmber
+                                } else {
+                                    NeuroFlowThemeV2Colors.SlateBorder
+                                }
+                            )
+                        ) {
+                            Text(
+                                text = com.neuroflow.app.domain.assistant.PopupIntelligenceEngine
+                                    .formatDurationCompactMinutes(presetMins),
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Slider(
+                    value = prefs.popupStaleThresholdMinutes.coerceIn(15, 360).toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 15f).toInt() * 15).coerceIn(15, 360)
+                        onUpdatePreferences { it.copy(popupStaleThresholdMinutes = snapped) }
+                    },
+                    valueRange = 15f..360f,
+                    steps = 22,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("popup_decay_threshold_slider")
+                )
+
+                SettingsV2Divider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Priority decay speed",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = NeuroFlowThemeV2Colors.TextPrimary
+                    )
+                    Text(
+                        text = "-${prefs.popupStaleDecayRatePerHour} pts/hr",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = NeuroFlowThemeV2Colors.ElectricIndigo
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.neuroflow.app.domain.assistant.PopupDecayRatePreset.entries.forEach { preset ->
+                        val selected = prefs.popupStaleDecayRatePerHour == preset.pointsPerHour
+                        OutlinedButton(
+                            onClick = {
+                                onUpdatePreferences {
+                                    it.copy(popupStaleDecayRatePerHour = preset.pointsPerHour)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("popup_decay_rate_${preset.name.lowercase()}"),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selected) {
+                                    NeuroFlowThemeV2Colors.ElectricIndigo.copy(alpha = 0.18f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                contentColor = if (selected) {
+                                    NeuroFlowThemeV2Colors.ElectricIndigo
+                                } else {
+                                    NeuroFlowThemeV2Colors.TextPrimary
+                                }
+                            ),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) {
+                                    NeuroFlowThemeV2Colors.ElectricIndigo
+                                } else {
+                                    NeuroFlowThemeV2Colors.SlateBorder
+                                }
+                            )
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = preset.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "-${preset.pointsPerHour}/h",
+                                    fontSize = 10.sp,
+                                    color = if (selected) {
+                                        NeuroFlowThemeV2Colors.ElectricIndigo
+                                    } else {
+                                        NeuroFlowThemeV2Colors.TextTertiary
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingsV2Divider()
+
+                Text(
+                    text = "When stale, drop priority to",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = NeuroFlowThemeV2Colors.TextPrimary
+                )
+                Text(
+                    text = activeFloorPolicy.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NeuroFlowThemeV2Colors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.neuroflow.app.domain.assistant.PopupStaleFloorPolicy.entries.forEach { policy ->
+                        val selected = activeFloorPolicy == policy
+                        OutlinedButton(
+                            onClick = {
+                                onUpdatePreferences { it.copy(popupStaleFloorPolicy = policy.key) }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("popup_decay_floor_${policy.key.lowercase()}"),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selected) {
+                                    NeuroFlowThemeV2Colors.WarmAmber.copy(alpha = 0.18f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                contentColor = if (selected) {
+                                    NeuroFlowThemeV2Colors.WarmAmber
+                                } else {
+                                    NeuroFlowThemeV2Colors.TextPrimary
+                                }
+                            ),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) {
+                                    NeuroFlowThemeV2Colors.WarmAmber
+                                } else {
+                                    NeuroFlowThemeV2Colors.SlateBorder
+                                }
+                            )
+                        ) {
+                            Text(
+                                text = policy.label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingsV2Divider()
+
+                SettingsToggleRow(
+                    label = "Exempt critical deadlines & streaks",
+                    description = "Keep overdue deadlines and streak-at-risk alerts at full priority even when stale",
+                    checked = prefs.popupStaleDecayExemptCritical,
+                    testTag = "toggle_popup_decay_exempt_critical",
+                    onCheckedChange = { exempt ->
+                        onUpdatePreferences { it.copy(popupStaleDecayExemptCritical = exempt) }
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = NeuroFlowThemeV2Colors.SlateSurfaceAlt.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, NeuroFlowThemeV2Colors.SlateBorder.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Schedule,
+                        contentDescription = null,
+                        tint = NeuroFlowThemeV2Colors.WarmAmber,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = decayPreview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeuroFlowThemeV2Colors.TextSecondary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("popup_decay_preview_text")
+                    )
+                }
+            }
+        }
+
         // 1. Alert Strength, Heads-Up & Live Test Card
         SettingsV2Card {
             Row(
@@ -332,71 +923,16 @@ internal fun SettingsNotificationsSubPage(
             )
         }
 
-        // 3. Notification Schedules & Alert Toggles
-        SettingsV2GroupHeader("Schedules & Triggers")
+        // 3. Explicit User Deadlines Only (fixed-time routine nags retired)
+        SettingsV2GroupHeader("Explicit Deadlines")
 
         SettingsSection(
-            title = "Scheduled Alerts",
-            subtitle = "Choose which automated reminders neuroFlow sends"
+            title = "User-Set Deadlines Only",
+            subtitle = "Fixed-time 7 AM / 9 PM and periodic routine nags are retired so alerts stay high-signal"
         ) {
             SettingsToggleRow(
-                label = "Daily plan notification",
-                description = "Send your top-3 planning notification each morning",
-                checked = prefs.dailyPlanNotificationsEnabled,
-                onCheckedChange = {
-                    onUpdatePreferences { p -> p.copy(dailyPlanNotificationsEnabled = it) }
-                }
-            )
-            if (prefs.dailyPlanNotificationsEnabled) {
-                SettingsNumberRow(
-                    label = "Daily plan hour",
-                    value = prefs.dailyPlanNotificationHour,
-                    min = 0,
-                    max = 23,
-                    formatHour = true
-                ) {
-                    onUpdatePreferences { p -> p.copy(dailyPlanNotificationHour = it) }
-                }
-            }
-
-            SettingsV2Divider()
-
-            SettingsToggleRow(
-                label = "Streak check notification",
-                description = "Warn when your streak is at risk in the evening",
-                checked = prefs.streakNotificationsEnabled,
-                onCheckedChange = {
-                    onUpdatePreferences { p -> p.copy(streakNotificationsEnabled = it) }
-                }
-            )
-            if (prefs.streakNotificationsEnabled) {
-                SettingsNumberRow(
-                    label = "Streak check hour",
-                    value = prefs.streakCheckNotificationHour,
-                    min = 0,
-                    max = 23,
-                    formatHour = true
-                ) {
-                    onUpdatePreferences { p -> p.copy(streakCheckNotificationHour = it) }
-                }
-            }
-
-            SettingsV2Divider()
-
-            SettingsToggleRow(
-                label = "Autonomy nudge notifications",
-                description = "Allow 2-hour nudges for untouched tasks",
-                checked = prefs.autonomyNudgeNotificationsEnabled,
-                onCheckedChange = {
-                    onUpdatePreferences { p -> p.copy(autonomyNudgeNotificationsEnabled = it) }
-                }
-            )
-
-            SettingsV2Divider()
-
-            SettingsToggleRow(
                 label = "Deadline reminder notifications",
-                description = "Allow 15m/30m/1h/1d deadline reminders",
+                description = "Fire explicit 15m/30m/1h/1d reminders you set on tasks & events",
                 checked = prefs.deadlineReminderNotificationsEnabled,
                 onCheckedChange = {
                     onUpdatePreferences { p -> p.copy(deadlineReminderNotificationsEnabled = it) }
@@ -407,46 +943,12 @@ internal fun SettingsNotificationsSubPage(
 
             SettingsToggleRow(
                 label = "Deadline escalation alerts",
-                description = "Allow schedule-to-do-first escalation notifications",
+                description = "Escalate approaching hard deadlines (uses Duolingo Max tone for Urgent & Important tasks)",
                 checked = prefs.deadlineEscalationNotificationsEnabled,
                 onCheckedChange = {
                     onUpdatePreferences { p -> p.copy(deadlineEscalationNotificationsEnabled = it) }
                 }
             )
-
-            SettingsV2Divider()
-
-            SettingsToggleRow(
-                label = "Energy recovery break alerts",
-                description = "Notify with a short break suggestion when your predicted energy drops below threshold",
-                checked = prefs.energyRecoveryAlertsEnabled,
-                onCheckedChange = {
-                    onUpdatePreferences { p -> p.copy(energyRecoveryAlertsEnabled = it) }
-                }
-            )
-            if (prefs.energyRecoveryAlertsEnabled) {
-                Spacer(modifier = Modifier.height(4.dp))
-                SettingsToggleRow(
-                    label = "Auto-personalize recovery threshold",
-                    description = "Adapt the break threshold using your circadian dip floor, sleep pressure, and completion history",
-                    checked = prefs.recoveryThresholdAutoPersonalized,
-                    onCheckedChange = {
-                        onUpdatePreferences { p -> p.copy(recoveryThresholdAutoPersonalized = it) }
-                    }
-                )
-                SettingsNumberRow(
-                    label = if (prefs.recoveryThresholdAutoPersonalized) {
-                        "Baseline recovery threshold (%)"
-                    } else {
-                        "Recovery threshold (%)"
-                    },
-                    value = prefs.recoveryThresholdBasePercent,
-                    min = 25,
-                    max = 75
-                ) {
-                    onUpdatePreferences { p -> p.copy(recoveryThresholdBasePercent = it) }
-                }
-            }
         }
     }
 }

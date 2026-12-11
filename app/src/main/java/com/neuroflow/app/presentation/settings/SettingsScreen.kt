@@ -194,6 +194,14 @@ fun SettingsScreen(
                             onPreviewSound = { profile -> viewModel.previewNotificationSound(profile) },
                             onPreviewVibration = { mode -> viewModel.previewVibrationMode(mode) },
                             onSendTestNotification = { category -> viewModel.sendTestNotification(category) },
+                            onSendEscalatedTestNotification = { viewModel.sendEscalatedTestNotification() },
+                            onSendDuolingoPreviewNotification = { stage -> viewModel.sendDuolingoPreviewNotification(stage) },
+                            onPauseDistractionGuardOffDuty2h = { viewModel.pauseDistractionGuardOffDuty2h() },
+                            onResetDistractionGuardBackoff = { viewModel.resetDistractionGuardBackoff() },
+                            onOpenDistractingApps = {
+                                viewModel.loadLaunchableApps()
+                                showDistractingAppsDialog = true
+                            },
                             onClearTestStatus = { viewModel.clearNotificationTestStatus() }
                         )
 

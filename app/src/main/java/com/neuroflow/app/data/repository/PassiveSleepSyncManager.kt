@@ -110,8 +110,10 @@ class PassiveSleepSyncManager @Inject constructor(
                     continue
                 }
 
-                // 3. Health Connect measured sleep supersedes AUTO_DEFAULT fallback estimations
-                val autoOverlapping = overlapping.filter { it.source == "AUTO_DEFAULT" }
+                // 3. Health Connect measured sleep supersedes auto-estimated fallback logs
+                val autoOverlapping = overlapping.filter {
+                    com.neuroflow.app.data.sleep.OvernightSleepDetector.isAutoEstimatedSource(it.source)
+                }
                 autoOverlapping.forEach { autoLog ->
                     sleepLogRepository.deleteById(autoLog.id)
                     replacedFallback++
