@@ -100,6 +100,7 @@ class NeuroFlowApplication : Application(), Configuration.Provider {
             userPreferencesDataStore.mergeTagCatalog(allTags)
         }
 
+        com.neuroflow.app.worker.ExactReminderAlarmScheduler.bindApplicationContext(this)
         createNotificationChannels(this)
         scheduleDailyWorkers()
 

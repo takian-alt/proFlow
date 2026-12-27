@@ -253,6 +253,21 @@ class EventReminderWorker @AssistedInject constructor(
                     val alertKey = spec.storageKey()
                     val isExact = spec is ReminderAlertSpec.ExactTime
                     val offsetMin = (spec as? ReminderAlertSpec.BeforeMinutes)?.minutes ?: 0L
+                    val uniqueWorkName = "event_reminder_${reminder.id}_$alertKey"
+                    val exactArmed = ExactReminderAlarmScheduler.scheduleEventReminder(
+                        uniqueWorkName = uniqueWorkName,
+                        triggerAtMillis = triggerMs,
+                        reminderId = reminder.id,
+                        offsetMinutes = offsetMin,
+                        targetMillis = targetMs,
+                        alertKey = alertKey,
+                        isExactTime = isExact
+                    )
+                    if (exactArmed) {
+                        workManager.cancelUniqueWork(uniqueWorkName)
+                        return@forEach
+                    }
+
                     val request = OneTimeWorkRequestBuilder<EventReminderWorker>()
                         .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
                         .addTag(tagFor(reminder.id))
@@ -268,7 +283,7 @@ class EventReminderWorker @AssistedInject constructor(
                         )
                         .build()
                     workManager.enqueueUniqueWork(
-                        "event_reminder_${reminder.id}_$alertKey",
+                        uniqueWorkName,
                         ExistingWorkPolicy.REPLACE,
                         request
                     )
@@ -277,6 +292,7 @@ class EventReminderWorker @AssistedInject constructor(
         }
 
         fun cancelAlerts(workManager: WorkManager, reminderId: String) {
+            ExactReminderAlarmScheduler.cancelEventAlertsForReminder(reminderId)
             workManager.cancelAllWorkByTag(tagFor(reminderId))
         }
 

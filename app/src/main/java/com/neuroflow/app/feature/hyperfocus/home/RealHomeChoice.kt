@@ -14,6 +14,21 @@ fun parseComponentKey(key: String?): ComponentName? {
 }
 
 /**
+ * Excludes non-user system HOME stubs (e.g., FallbackHome during direct boot / encryption unlock,
+ * setup wizards, or cryptkeeper) so hand-off never traps the user on a blank system screen.
+ */
+fun isSystemFallbackHomeKey(key: String): Boolean {
+    val pkg = key.substringBefore('/').lowercase()
+    val cls = key.substringAfter('/', "").lowercase()
+    return cls.contains("fallbackhome") ||
+        cls.contains("cryptkeeper") ||
+        pkg == "com.android.provision" ||
+        pkg == "com.google.android.setupwizard" ||
+        pkg == "com.android.setupwizard" ||
+        pkg == "com.samsung.android.setupwizard"
+}
+
+/**
  * Chooses which launcher to hand the device to when Hyper Focus is off, in string form so the choice
  * is testable without an Android runtime: this is the whole loop-breaker — returning this package's
  * own component means `onResume -> startActivity(HOME) -> onResume` on a `singleTask` activity, which
@@ -24,7 +39,9 @@ fun pickHandoffKey(
     storedKey: String?,
     selfPackage: String
 ): String? {
-    val others = candidateKeys.filterNot { it.substringBefore('/') == selfPackage }
+    val others = candidateKeys
+        .filterNot { it.substringBefore('/') == selfPackage }
+        .filterNot(::isSystemFallbackHomeKey)
     return others.firstOrNull { it == storedKey } ?: others.firstOrNull()
 }
 

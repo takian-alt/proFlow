@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -34,13 +36,15 @@ import com.neuroflow.app.domain.assistant.DistractionTriggerMode
 import com.neuroflow.app.domain.assistant.DuolingoEscalationStage
 import com.neuroflow.app.domain.service.BehavioralSupportService
 import com.neuroflow.app.feature.hyperfocus.util.AccessibilityUtil
+import com.neuroflow.app.feature.hyperfocus.util.HomeRoleUtil
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowPaletteV2
 import com.neuroflow.app.presentation.v2.theme.NeuroFlowThemeV2Colors
+import com.neuroflow.app.worker.EcosystemReliabilityHelper
 import com.neuroflow.app.worker.NotificationSoundManager
 
 /**
- * Live Android permission & signal readiness panel for Zero-Nag Distraction Guard:
- * refreshes automatically on ON_RESUME after visiting Android Special App Access settings.
+ * Live Android 12-16+ ecosystem reliability & signal readiness panel:
+ * refreshes automatically on ON_RESUME after visiting system permission/role screens.
  */
 @Composable
 internal fun AndroidSignalReadinessCard(
@@ -51,19 +55,33 @@ internal fun AndroidSignalReadinessCard(
 
     var hasUsageAccess by remember { mutableStateOf(BehavioralSupportService.hasUsagePermission(context)) }
     var hasNotifications by remember { mutableStateOf(NotificationSoundManager.hasNotificationPermission(context)) }
+    var hasExactAlarms by remember { mutableStateOf(EcosystemReliabilityHelper.canScheduleExactAlarms(context)) }
+    var hasUnrestrictedBattery by remember { mutableStateOf(EcosystemReliabilityHelper.isIgnoringBatteryOptimizations(context)) }
+    var hasHomeRole by remember { mutableStateOf(HomeRoleUtil.holdsHomeRole(context)) }
     var hasAccessibility by remember { mutableStateOf(AccessibilityUtil.isAppBlockingServiceEnabled(context)) }
+
+    val homeRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasHomeRole = HomeRoleUtil.holdsHomeRole(context)
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasUsageAccess = BehavioralSupportService.hasUsagePermission(context)
                 hasNotifications = NotificationSoundManager.hasNotificationPermission(context)
+                hasExactAlarms = EcosystemReliabilityHelper.canScheduleExactAlarms(context)
+                hasUnrestrictedBattery = EcosystemReliabilityHelper.isIgnoringBatteryOptimizations(context)
+                hasHomeRole = HomeRoleUtil.holdsHomeRole(context)
                 hasAccessibility = AccessibilityUtil.isAppBlockingServiceEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    val coreReady = hasUsageAccess && hasNotifications && hasExactAlarms && hasUnrestrictedBattery
 
     SettingsV2Card {
         Row(
@@ -76,7 +94,7 @@ internal fun AndroidSignalReadinessCard(
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(
-                        (if (hasUsageAccess && hasNotifications) NeuroFlowThemeV2Colors.BioMint
+                        (if (coreReady) NeuroFlowThemeV2Colors.BioMint
                         else NeuroFlowThemeV2Colors.WarmAmber).copy(alpha = 0.16f)
                     ),
                 contentAlignment = Alignment.Center
@@ -84,20 +102,20 @@ internal fun AndroidSignalReadinessCard(
                 Icon(
                     imageVector = Icons.Filled.Radar,
                     contentDescription = null,
-                    tint = if (hasUsageAccess && hasNotifications) NeuroFlowThemeV2Colors.BioMint
+                    tint = if (coreReady) NeuroFlowThemeV2Colors.BioMint
                     else NeuroFlowThemeV2Colors.WarmAmber,
                     modifier = Modifier.size(20.dp)
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Android Signal Readiness",
+                    text = "Android Ecosystem Readiness",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = NeuroFlowThemeV2Colors.TextPrimary
                 )
                 Text(
-                    text = "Used strictly to fire ONLY when distracted — zero clock-based nagging",
+                    text = "Keeps reminders exact, focus sessions alive & Android 16+ Doze from delaying alerts",
                     style = MaterialTheme.typography.bodySmall,
                     color = NeuroFlowThemeV2Colors.TextSecondary
                 )
@@ -145,9 +163,54 @@ internal fun AndroidSignalReadinessCard(
         SettingsV2Divider()
 
         SignalPermissionRow(
+            icon = Icons.Filled.Alarm,
+            title = "Exact Alarms",
+            subtitle = if (hasExactAlarms) "Active · Fires task, event & focus alerts to the second in Doze"
+            else "Recommended · Prevents Android 16 from delaying reminders by 15–45m",
+            isGranted = hasExactAlarms,
+            actionLabel = if (hasExactAlarms) "Active" else "Allow",
+            testTag = "signal_exact_alarms_button",
+            onAction = { EcosystemReliabilityHelper.openExactAlarmSettings(context) }
+        )
+
+        SettingsV2Divider()
+
+        SignalPermissionRow(
+            icon = Icons.Filled.BatteryChargingFull,
+            title = "Unrestricted Battery",
+            subtitle = if (hasUnrestrictedBattery) "Active · OS will not throttle background timers & workers"
+            else "Recommended · Set battery usage to Unrestricted for reliable always-on alerts",
+            isGranted = hasUnrestrictedBattery,
+            actionLabel = if (hasUnrestrictedBattery) "Active" else "Set",
+            testTag = "signal_battery_unrestricted_button",
+            onAction = { EcosystemReliabilityHelper.openBatteryOptimizationSettings(context) }
+        )
+
+        SettingsV2Divider()
+
+        SignalPermissionRow(
+            icon = Icons.Filled.Home,
+            title = "HyperFocus Home Role (Optional)",
+            subtitle = if (hasHomeRole) "Active · Calm focus home appears when pressing Home in focus mode"
+            else "Optional · Uses Android 16 Home Role prompt for the distraction-free launcher",
+            isGranted = hasHomeRole,
+            actionLabel = if (hasHomeRole) "Active" else "Set",
+            testTag = "signal_home_role_button",
+            onAction = {
+                val intent = HomeRoleUtil.createHomeRoleIntent(context)
+                val launched = runCatching { homeRoleLauncher.launch(intent) }.isSuccess
+                if (!launched) {
+                    HomeRoleUtil.openHomeSettingsSafely(context)
+                }
+            }
+        )
+
+        SettingsV2Divider()
+
+        SignalPermissionRow(
             icon = Icons.Filled.FlashOn,
             title = "Accessibility Boost (Optional)",
-            subtitle = if (hasAccessibility) "Active · Sub-second instant intercept for Urgent & Important"
+            subtitle = if (hasAccessibility) "Active · Sub-second instant intercept & OS-bound persistence"
             else "Optional · Enables instant detection without waiting for UsageStats polling",
             isGranted = hasAccessibility,
             actionLabel = if (hasAccessibility) "Active" else "Boost",
@@ -164,6 +227,22 @@ internal fun AndroidSignalReadinessCard(
         )
 
         Spacer(modifier = Modifier.height(8.dp))
+
+        TextButton(
+            onClick = { EcosystemReliabilityHelper.openAppInfoSettings(context) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("signal_open_app_info_button")
+        ) {
+            Text(
+                text = "Open App Info (OEM Auto-start & Unused App pause)",
+                style = MaterialTheme.typography.labelMedium,
+                color = NeuroFlowThemeV2Colors.ElectricIndigo
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
 
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -183,7 +262,7 @@ internal fun AndroidSignalReadinessCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "Automatic: Screen-lock, Do Not Disturb & active Focus sessions always silence background alerts.",
+                    text = "Android 16 doesn't allow hidden 24/7 services. Exact Alarms + Unrestricted Battery keeps the ecosystem instant with near-zero battery drain.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NeuroFlowThemeV2Colors.TextSecondary,
                     modifier = Modifier.weight(1f)

@@ -10,12 +10,18 @@ import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import android.app.AlarmManager
 import androidx.work.*
 import com.neuroflow.app.data.local.UserPreferencesDataStore
+import com.neuroflow.app.data.repository.EventReminderRepository
+import com.neuroflow.app.data.repository.TaskRepository
 import com.neuroflow.app.feature.hyperfocus.data.HyperFocusDataStore
 import com.neuroflow.app.feature.hyperfocus.domain.HyperFocusManager
+import com.neuroflow.app.worker.EventReminderWorker
+import com.neuroflow.app.worker.ExactReminderAlarmScheduler
 import com.neuroflow.app.worker.FocusWidgetUpdateWorker
 import com.neuroflow.app.kiosk.DeviceOwnerKioskManager
+import com.neuroflow.app.worker.TaskReminderWorker
 import com.neuroflow.app.worker.scheduleNotificationWorkers
 import com.neuroflow.app.worker.scheduleSleepPressureRefreshWorker
 import dagger.hilt.android.AndroidEntryPoint
@@ -50,6 +56,12 @@ class BootReceiver : BroadcastReceiver() {
     @Inject
     lateinit var userPreferencesDataStore: UserPreferencesDataStore
 
+    @Inject
+    lateinit var taskRepository: TaskRepository
+
+    @Inject
+    lateinit var eventReminderRepository: EventReminderRepository
+
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         val supportedAction = action == Intent.ACTION_BOOT_COMPLETED ||
@@ -57,9 +69,12 @@ class BootReceiver : BroadcastReceiver() {
             action == Intent.ACTION_USER_UNLOCKED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == ACTION_QUICKBOOT_POWERON ||
-            action == ACTION_QUICKBOOT_POWERON_HTC
+            action == ACTION_QUICKBOOT_POWERON_HTC ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)
         if (!supportedAction) return
 
+        ExactReminderAlarmScheduler.bindApplicationContext(context)
         val wm = WorkManager.getInstance(context)
 
         DeviceOwnerKioskManager.migrateStrictModeDefault(context)
@@ -92,6 +107,29 @@ class BootReceiver : BroadcastReceiver() {
 
                 DeviceOwnerKioskManager.setHyperFocusSelfProtection(context, isSessionActive)
                 hyperFocusManager.resyncSuspension(isSessionActive)
+
+                // Re-arm exact Doze-safe alarms (or WorkManager fallback) after reboot, update, or permission grant.
+                runCatching {
+                    taskRepository.getActiveTasks().forEach { task ->
+                        TaskReminderWorker.scheduleReminder(wm, task)
+                    }
+                }
+                runCatching {
+                    eventReminderRepository.observeActiveReminders().first().forEach { reminder ->
+                        EventReminderWorker.scheduleAlerts(wm, reminder, now)
+                    }
+                }
+                if (isSessionActive &&
+                    hfPrefs.sessionMode == com.neuroflow.app.domain.model.HyperFocusSessionMode.TIME_BASED &&
+                    hfPrefs.sessionEndsAtMillis != null &&
+                    hfPrefs.sessionEndsAtMillis > now
+                ) {
+                    ExactReminderAlarmScheduler.scheduleTimedHyperFocusExpiry(
+                        triggerAtMillis = hfPrefs.sessionEndsAtMillis,
+                        contextOverride = context
+                    )
+                }
+
                 if (isSessionActive) {
                     val serviceEnabled = isAccessibilityServiceEnabled(context)
                     val heartbeatStale = (System.currentTimeMillis() - hfPrefs.lastServiceHeartbeat) > 60_000L

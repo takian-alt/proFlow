@@ -64,4 +64,30 @@ class RealHomeChoiceTest : StringSpec({
     "RH-7: the key carries both halves, which is what makes the self-filter work" {
         componentKey(component("com.example.app", "MainActivity")) shouldBe "com.example.app/MainActivity"
     }
+
+    "RH-8: Android FallbackHome and SetupWizard stubs are never picked as hand-off target" {
+        val fallback = component("com.android.settings", "com.android.settings.FallbackHome")
+        val provision = component("com.android.provision", ".DefaultActivity")
+        val realLauncher = component("com.google.android.apps.nexuslauncher", ".NexusLauncherActivity")
+        isSystemFallbackHomeKey(componentKey(fallback)) shouldBe true
+        isSystemFallbackHomeKey(componentKey(provision)) shouldBe true
+        isSystemFallbackHomeKey(componentKey(realLauncher)) shouldBe false
+        pickHandoff(
+            candidates = listOf(fallback, provision, realLauncher),
+            storedKey = componentKey(fallback),
+            selfPackage = SELF
+        ) shouldBe realLauncher
+    }
+
+    "RH-9: if only fallback stubs exist besides self, return null instead of launching FallbackHome" {
+        val fallback = component("com.android.settings", "com.android.settings.FallbackHome")
+        pickHandoff(
+            candidates = listOf(
+                component(SELF, "com.neuroflow.app.feature.hyperfocus.home.HyperFocusHomeActivity"),
+                fallback
+            ),
+            storedKey = componentKey(fallback),
+            selfPackage = SELF
+        ).shouldBeNull()
+    }
 })

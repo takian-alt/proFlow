@@ -99,6 +99,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 
@@ -120,6 +121,11 @@
         <!-- Handles 1-tap reschedule, complete, escalated snooze, and sticky-ack actions from escalated notifications -->
         <receiver
             android:name=".receiver.PopupNotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- Dispatches immediate reminders & timed HyperFocus expiry when exact Doze-safe alarms fire -->
+        <receiver
+            android:name=".receiver.ExactReminderAlarmReceiver"
             android:exported="false" />
 
            <!-- Device admin receiver used for fully managed device-owner provisioning -->

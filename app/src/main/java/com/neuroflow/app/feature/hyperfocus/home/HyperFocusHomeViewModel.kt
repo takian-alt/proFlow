@@ -175,19 +175,32 @@ class HyperFocusHomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Called from the activity's `onCreate`, `onNewIntent`, and `onResume`; runs off the main thread. */
-    fun resolveHandoff() {
+    fun resolveHandoff(forceRefresh: Boolean = false) {
         viewModelScope.launch {
             val prefs = hyperFocusDataStore.current()
             val known = prefs.realHomeComponent
             storedHome = known
             val target = withContext(Dispatchers.IO) {
-                realHomeResolver.handoff(known)
+                if (forceRefresh) {
+                    realHomeResolver.invalidateCache()
+                }
+                realHomeResolver.handoff(known, forceRefresh = forceRefresh)
             }
             _handoffTarget.value = target
             _handoffResolved.value = true
-            if (known == null && target != null) {
+            if (target != null && (known == null || isSystemFallbackHomeKey(known))) {
                 hyperFocusDataStore.update { it.copy(realHomeComponent = componentKey(target)) }
             }
+        }
+    }
+
+    /** Clears a failing hand-off target so the user sees recovery controls instead of a frozen black screen. */
+    fun markHandoffFailed() {
+        realHomeResolver.invalidateCache()
+        _handoffTarget.value = null
+        _handoffResolved.value = true
+        viewModelScope.launch {
+            hyperFocusDataStore.update { it.copy(realHomeComponent = null) }
         }
     }
 
@@ -262,11 +275,6 @@ class HyperFocusHomeViewModel @Inject constructor(
     }
 
     fun openHomeAppSettings() {
-        runCatching {
-            context.startActivity(
-                Intent("android.settings.HOME_SETTINGS")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
+        com.neuroflow.app.feature.hyperfocus.util.HomeRoleUtil.openHomeSettingsSafely(context)
     }
 }

@@ -1000,6 +1000,20 @@ class TaskReminderWorker @AssistedInject constructor(
             if (effectiveMinutesBefore == 0L) {
                 workManager.cancelUniqueWork("task_reminder_${task.id}_15")
             }
+            val uniqueWorkName = "task_reminder_${task.id}_$effectiveMinutesBefore"
+            val exactArmed = ExactReminderAlarmScheduler.scheduleTaskReminder(
+                uniqueWorkName = uniqueWorkName,
+                triggerAtMillis = effectiveTriggerMs,
+                taskId = task.id,
+                taskTitle = task.title,
+                minutesBefore = effectiveMinutesBefore,
+                targetMs = targetMs
+            )
+            if (exactArmed) {
+                workManager.cancelUniqueWork(uniqueWorkName)
+                return
+            }
+
             val initialDelayMs = maxOf(0L, effectiveTriggerMs - now)
 
             val workRequest = OneTimeWorkRequestBuilder<TaskReminderWorker>()
@@ -1017,17 +1031,19 @@ class TaskReminderWorker @AssistedInject constructor(
                 .build()
 
             workManager.enqueueUniqueWork(
-                "task_reminder_${task.id}_$effectiveMinutesBefore",
+                uniqueWorkName,
                 ExistingWorkPolicy.REPLACE,
                 workRequest
             )
         }
 
         fun cancelReminder(context: Context, taskId: String) {
+            ExactReminderAlarmScheduler.cancelTaskReminder(taskId, contextOverride = context)
             cancelReminder(WorkManager.getInstance(context), taskId)
         }
 
         fun cancelReminder(workManager: WorkManager, taskId: String) {
+            ExactReminderAlarmScheduler.cancelTaskReminder(taskId)
             workManager.cancelUniqueWork("task_reminder_${taskId}_15")
             workManager.cancelAllWorkByTag("task_reminder_$taskId")
         }

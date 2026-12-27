@@ -125,6 +125,7 @@ class HyperFocusHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handoffGuard.set(false)
+        didRetryFreshHandoff = false
         showEndConfirmation.value = false
         homePressSignal.intValue += 1
         if (viewModel.state.value is HomeSurfaceState.HandOff && viewModel.handoffTarget.value != null) {
@@ -136,6 +137,7 @@ class HyperFocusHomeActivity : ComponentActivity() {
         super.onResume()
         DeviceOwnerKioskManager.syncLockTaskMode(this)
         handoffGuard.set(false)
+        didRetryFreshHandoff = false
         viewModel.resolveHandoff()
         viewModel.refresh()
         if (viewModel.state.value is HomeSurfaceState.HandOff && viewModel.handoffTarget.value != null) {
@@ -157,7 +159,10 @@ class HyperFocusHomeActivity : ComponentActivity() {
 
     private fun handOffIfAllowed() {
         val target = viewModel.handoffTarget.value ?: return
-        if (target.packageName == packageName) return
+        if (target.packageName == packageName) {
+            viewModel.markHandoffFailed()
+            return
+        }
         if (!handoffGuard.compareAndSet(false, true)) return
         runCatching {
             // setComponent is load-bearing: a bare HOME intent re-resolves through the
@@ -175,10 +180,19 @@ class HyperFocusHomeActivity : ComponentActivity() {
             startActivity(intent, noAnimOptions)
             finishWithoutAnimation()
         }.onFailure {
-            handoffGuard.set(false)
             Log.w(TAG, "Hand-off to ${componentKey(target)} failed", it)
+            if (!didRetryFreshHandoff) {
+                didRetryFreshHandoff = true
+                handoffGuard.set(false)
+                viewModel.resolveHandoff(forceRefresh = true)
+            } else {
+                handoffGuard.set(false)
+                viewModel.markHandoffFailed()
+            }
         }
     }
+
+    private var didRetryFreshHandoff: Boolean = false
 
     private fun finishWithoutAnimation() {
         finish()

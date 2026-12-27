@@ -134,6 +134,7 @@ class HyperFocusManagerImpl @Inject constructor(
             )
         }
         runCatching {
+            com.neuroflow.app.worker.ExactReminderAlarmScheduler.cancelTimedHyperFocusExpiry(context)
             val wm = WorkManager.getInstance(context)
             wm.cancelUniqueWork(AccessibilityWatchdogWorker.WORK_NAME)
             wm.cancelUniqueWork(TimeBasedHyperFocusExpiryWorker.WORK_NAME)
@@ -326,6 +327,15 @@ class HyperFocusManagerImpl @Inject constructor(
     private fun scheduleTimedExpiryWork(delayMillis: Long) {
         runCatching {
             val safeDelay = delayMillis.coerceAtLeast(1_000L)
+            val triggerAt = System.currentTimeMillis() + safeDelay
+            val exactArmed = com.neuroflow.app.worker.ExactReminderAlarmScheduler.scheduleTimedHyperFocusExpiry(
+                triggerAtMillis = triggerAt,
+                contextOverride = context
+            )
+            if (exactArmed) {
+                WorkManager.getInstance(context).cancelUniqueWork(TimeBasedHyperFocusExpiryWorker.WORK_NAME)
+                return@runCatching
+            }
             val expiryRequest = OneTimeWorkRequestBuilder<TimeBasedHyperFocusExpiryWorker>()
                 .setInitialDelay(safeDelay, TimeUnit.MILLISECONDS)
                 .build()

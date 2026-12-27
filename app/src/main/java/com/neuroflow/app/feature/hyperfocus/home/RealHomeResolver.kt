@@ -40,7 +40,11 @@ class RealHomeResolver @Inject constructor(
             .ifEmpty { context.packageManager.queryIntentActivities(home, 0) }
         val resolved = queried
             .mapNotNull { info ->
-                info.activityInfo?.let { ComponentName(it.packageName, it.name) }
+                val activityInfo = info.activityInfo ?: return@mapNotNull null
+                if (!activityInfo.exported || !activityInfo.enabled) return@mapNotNull null
+                val component = ComponentName(activityInfo.packageName, activityInfo.name)
+                if (isSystemFallbackHomeKey(componentKey(component))) return@mapNotNull null
+                component
             }
             .distinctBy { it.packageName }
         cachedCandidates = resolved
@@ -48,8 +52,10 @@ class RealHomeResolver @Inject constructor(
         return resolved
     }
 
-    fun handoff(storedKey: String?): ComponentName? =
-        pickHandoff(candidates(), storedKey, context.packageName)
+    fun handoff(storedKey: String?, forceRefresh: Boolean = false): ComponentName? {
+        val list = if (forceRefresh) queryFreshCandidates() else candidates()
+        return pickHandoff(list, storedKey, context.packageName)
+    }
 
     fun invalidateCache() {
         cachedAtElapsedMs = 0L
